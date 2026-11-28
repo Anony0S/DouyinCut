@@ -75,7 +75,7 @@ class ProductImagesRequest(Model):
 
 
 class LogLocation(Model):
-    category: Literal["runtime", "task"]
+    category: Literal["runtime", "task", "live"]
     name: str | None = Field(None, max_length=200)
 
 
@@ -253,7 +253,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         return {"files": logs.files(), "runtime_available": logs.runtime_dir is not None}
 
     @app.get("/api/v1/logs/{category}/{name}")
-    def read_log(category: Literal["runtime", "task"], name: str, after: int | None = Query(None, ge=0)):
+    def read_log(category: Literal["runtime", "task", "live"], name: str, after: int | None = Query(None, ge=0)):
         return logs.read(category, name, after)
 
     @app.post("/api/v1/logs/open")

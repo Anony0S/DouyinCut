@@ -39,6 +39,25 @@ class MediaProcessStdinTests(unittest.TestCase):
         self.assertEqual((info['width'], info['height']), (1080, 1920))
         self.assertEqual(timing, {'video_start_us': 1_400_000, 'audio_start_us': 1_380_000})
 
+    def test_probe_prefers_real_video_stream_over_attached_cover_pic(self):
+        metadata = {
+            'format': {'duration': '12.5'},
+            'streams': [
+                {'codec_type': 'video', 'codec_name': 'mjpeg', 'width': 600, 'height': 600,
+                 'start_time': '0.0', 'disposition': {'attached_pic': 1}},
+                {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920,
+                 'start_time': '0.04', 'duration': '12.5', 'disposition': {'attached_pic': 0}},
+                {'codec_type': 'audio', 'codec_name': 'aac', 'start_time': '0.0'},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = Settings(Path(temporary))
+            with patch('app.media.processing.run_process', return_value=json.dumps(metadata)):
+                info = probe(Path('with-cover.mp4'), settings)
+                timing = probe_stream_timing(Path('with-cover.mp4'), settings)
+        self.assertEqual((info['width'], info['height']), (1080, 1920))
+        self.assertEqual(timing, {'video_start_us': 40_000, 'audio_start_us': 0})
+
     def test_stdout_stays_separate_while_logs_keep_both_streams(self):
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / 'media.log'

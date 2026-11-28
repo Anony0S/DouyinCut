@@ -77,10 +77,10 @@
 | `GET /settings/cleanup-unused-files` | 只读统计到期数据，接受 `clear_expired_data`（默认 false）和 `retention_days`（默认 7，正整数）。返回 `file_count`、`directory_count`、`record_count`、`original_videos`、`estimated_bytes` 和 `preview_id`。 |
 | `POST /settings/cleanup-unused-files` | 确认后提交 `clear_expired_data`、`retention_days` 和 `preview_id`。按选项、天数及文件和记录重新核对预览，变化时返回 409，数据正在写入时返回 423。返回 `deleted_files`、`deleted_directories`、`deleted_records`、`retained_files`、`retained_directories`、`retained_records`、`bytes_reclaimed` 和 `cutoff_timestamp`。 |
 | `GET /health`（无前缀）、`GET /diagnostics` | 服务存活检查与本机环境诊断 |
-| `GET /logs` | 返回 files（非空日志文件：category=runtime / task、name、size、modified，任务日志另含 group、group_type=job / product_clip、job_kind、product_name）与 runtime_available；应用运行日志在前，任务日志按修改时间倒序 |
-| `GET /logs/{category}/{name}?after=…` | 读取日志内容。不带 after 时返回末尾最多 512 KB 并从整行开始；带 after（字节偏移）时返回其后的新增内容。返回 text、start、next（下次读取的偏移）、size、truncated、reset（文件短于 after，已改为返回新内容末尾）。只接受两处日志目录内的 `.log` 文件名，运行日志仅限当前与上一份；名称无效返回 422，文件不存在返回 404 |
-| `POST /logs/open` | body 的 category 必填、name 可选：提供 name 时在资源管理器中选中该日志文件，否则打开对应日志目录；仅支持 Windows |
-| `DELETE /logs` | 清空应用运行日志、删除上一份运行日志及非活动任务的日志文件；返回 runtime_cleared、deleted_files、retained_files、bytes_reclaimed |
+| `GET /logs` | 返回 files（非空日志文件：category=runtime / live / task、name、size、modified，直播录制日志含 group=monitor_id、group_type=live_session、monitor_name、session_started、session_status，任务日志含 group、group_type=job / product_clip、job_kind、product_name）与 runtime_available；应用运行日志在前，直播录制与任务日志按修改时间倒序 |
+| `GET /logs/{category}/{name}?after=…` | 读取日志内容。不带 after 时返回末尾最多 512 KB 并从整行开始；带 after（字节偏移）时返回其后的新增内容。返回 text、start、next（下次读取的偏移）、size、truncated、reset（文件短于 after，已改为返回新内容末尾）。只接受三处受控日志目录内的有效 `.log` 文件名（运行日志仅限当前与上一份，直播录制日志限 `session_<id>.log` 并自动脱敏签名流地址）；名称无效返回 422，文件不存在返回 404 |
+| `POST /logs/open` | body 的 category（runtime / live / task）必填、name 可选：提供 name 时在资源管理器中选中该日志文件，否则打开对应日志目录；仅支持 Windows |
+| `DELETE /logs` | 清空应用运行日志、删除上一份运行日志、已结束直播录制的 `ffmpeg.log`（保留视频文件及录制中日志）及非活动任务的日志文件；返回 runtime_cleared、deleted_files、retained_files、bytes_reclaimed |
 | `GET /products`、`GET /candidates`、`GET /assets/{id}/batches` | 辅助查询：商品、候选及素材 ASR 分段，编辑页不依赖 |
 
 导入拒绝不支持后缀、空文件；使用随机存储名与原显示名，路径不接受文件名目录跳转，失败清理副本 / 临时文件。分析前校验商品名称、音轨、文本与语音各自的模型密钥和 OSS 配置。同素材活动分析返回 409。
@@ -96,7 +96,7 @@
 | `#/jobs` | 后台任务 | 全局任务状态和控制 |
 | `#/settings` | 云端设置 | 模型、OSS 存储、直播登录和商品平台独立管理。cloudTab=product-platform 打开平台页，默认星斗，platform=daduoduo 或 platform=xingdongli 定位对应平台 |
 | `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题和窗口偏好 |
-| `#/logs` | 运行日志 | 查看、搜索、跟随和清理应用运行日志与任务日志 |
+| `#/logs` | 运行日志 | 查看、搜索、跟随和清理应用运行日志、直播录制日志与任务日志 |
 
 进入受保护页面先建立本地会话；路由切换会保存当前商品资料草稿。当前项目存在未保存片段调整时，切换到其他项目或新建视频会被阻止；保存失败时地址和编辑内容保持不变。导航中的异步项目加载使用序号校验，旧请求不能覆盖较新的页面。直接打开不存在的项目保留地址并显示可重试错误，不触发分析或其他付费请求。刷新页面只恢复已保存资料和方案，未保存片段不写入浏览器存储。
 

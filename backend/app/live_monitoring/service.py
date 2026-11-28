@@ -1538,7 +1538,11 @@ class DouyinResolver:
         if not room_id:
             live_url = str(raw.get("live_url") or getattr(data, "live_url", "") or "")
             room_id = urlparse(live_url).path.rstrip("/").rsplit("/", 1)[-1]
-        return {"is_live": bool(data.is_live), "stream_url": data.record_url,
+        # Prefer FLV over HLS: Douyin edge-sliced HLS playlists can switch PMT
+        # mid-stream (e.g. h264 -> broken hevc 0x0 / NALU type 50), causing
+        # FFmpeg stream-copy to drop the video track while audio keeps recording.
+        stream_url = getattr(data, "flv_url", None) or data.record_url
+        return {"is_live": bool(data.is_live), "stream_url": stream_url,
                 "anchor_name": getattr(data, "anchor_name", "") or "", "room_id": room_id}
 
 
@@ -1650,7 +1654,12 @@ class LiveMonitorWorker:
         safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", monitor["name"]).strip(" ._")[:60] or "douyin"
         prefix = f"{safe_name}_{datetime.now():%Y%m%d-%H%M%S}"
         pattern = directory / f"{prefix}-%06d.ts"
+        input_options = (
+            ["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+            if stream_url.lower().startswith(("http://", "https://")) else []
+        )
         args = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+                *input_options,
                 "-i", stream_url, "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
                 "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-reset_timestamps", "1",
                 "-segment_format", "mpegts", str(pattern)]
@@ -1680,6 +1689,13 @@ class LiveMonitorWorker:
                 process.wait(timeout=5)
             raise
         self.processes[monitor["id"]] = (process, session_id)
+        protocol = ("FLV" if ".flv" in stream_url.lower()
+                    else "HLS" if ".m3u8" in stream_url.lower()
+                    else "其他")
+        logging.getLogger("douyincut.live-monitor").info(
+            "开始录制直播间：%s（session=%s，协议=%s，pid=%s）",
+            monitor.get("name") or monitor["id"], session_id, protocol, process.pid,
+        )
         self._start_python_product_listener(monitor, session_id)
 
     def _stop_product_listener(self, monitor_id: str):
@@ -2032,17 +2048,36 @@ class LiveMonitorWorker:
         self._stop_process(process)
         if returncode is None:
             returncode = process.poll()
-        self._sanitize_ffmpeg_log(monitor["id"], session_id)
+        sanitized_log = self._sanitize_ffmpeg_log(monitor["id"], session_id)
         self._scan_segments(monitor["id"], session_id, final=True)
         abnormal = status == "error" and returncode != 0
         self.live.stop_session(monitor["id"], session_id, "failed" if abnormal else "stopped")
+        room_label = monitor.get("name") or monitor["id"]
+        log_summary = " ".join(sanitized_log.strip().split())[-300:] if sanitized_log.strip() else ""
+        live_logger = logging.getLogger("douyincut.live-monitor")
         if abnormal:
             detail = self._ffmpeg_exit_detail(monitor["id"], session_id, returncode)
+            live_logger.error("直播录制异常退出：%s（session=%s，退出码=%s）%s",
+                              room_label, session_id, returncode,
+                              f"：{log_summary}" if log_summary else "")
             self.live.set_monitor_state(monitor["id"], "error",
                                         f"{detail}；直播间离线后恢复自动录制，当前直播可手动开始录制",
                                         retry_blocked=True)
         elif status == "error":
+            if log_summary:
+                live_logger.warning("直播录制进程已结束（含 FFmpeg 诊断输出）：%s（session=%s，退出码=%s）：%s",
+                                    room_label, session_id, returncode, log_summary)
+            else:
+                live_logger.info("直播录制进程正常结束：%s（session=%s，退出码=%s）",
+                                 room_label, session_id, returncode)
             self.live.set_monitor_state(monitor["id"], "live", retry_blocked=False)
+        else:
+            if log_summary:
+                live_logger.warning("直播录制已停止（含 FFmpeg 诊断输出）：%s（session=%s，原因=%s）：%s",
+                                    room_label, session_id, status, log_summary)
+            else:
+                live_logger.info("直播录制已停止：%s（session=%s，原因=%s）",
+                                 room_label, session_id, status)
 
     def _notify_live(self, monitor: dict):
         from .notifications import show_toast

@@ -69,10 +69,10 @@ class Worker:
         payload = job["payload"]
         objects, followup = [], None
         if job["kind"] == "import":
-            source_path = Path(payload["path"])
+            original_source = Path(payload["path"])
+            source_path = original_source
             display_name = payload.get("display_name")
-            if (source_path.suffix.lower() == ".ts"
-                    and (payload.get("live_segment_id") or payload.get("live_product_clip_id"))):
+            if source_path.suffix.lower() == ".ts":
                 converted_path = settings.data_dir / "recordings" / "imports" / f"{job['id']}.mp4"
                 convert_to_mp4(source_path, converted_path, settings, ctx.checkpoint)
                 source_path = converted_path
@@ -202,6 +202,14 @@ class Worker:
         else:
             raise ValueError("未知任务类型")
         store.commit_result(key, result, objects, followup, job_id=job["id"], owner=self.owner)
+        if job["kind"] == "import":
+            original_source = Path(payload["path"]).resolve()
+            imports_root = (settings.data_dir / "recordings" / "imports").resolve()
+            converted_path = (settings.data_dir / "recordings" / "imports" / f"{job['id']}.mp4").resolve()
+            if (original_source.suffix.lower() == ".ts"
+                    and original_source != converted_path
+                    and original_source.is_relative_to(imports_root)):
+                original_source.unlink(missing_ok=True)
         if job["kind"] == "import" and payload.get("live_product_clip_id") and payload.get("product_name"):
             from .projects.service import new_project_draft, save_draft
             save_draft(store, result["asset_id"], new_project_draft(store, product_name=payload["product_name"]))
@@ -265,7 +273,7 @@ class Worker:
             if job["kind"] == "import" and job["payload"].get("live_product_clip_id"):
                 from .live_monitoring import LiveStore
                 LiveStore(self.store).retry_product_clip_import(job["payload"]["live_product_clip_id"])
-            logger.error("job %s failed: %s", job["id"], type(exc).__name__,
+            logger.error("job %s (%s) failed: %s: %s", job["id"], job["kind"], type(exc).__name__, message[:300],
                          exc_info=isinstance(exc, OSError) and job['kind'] in {'export', 'preview'})
         finally:
             stop.set()

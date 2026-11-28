@@ -328,6 +328,84 @@ class MediaIntegrationTests(unittest.TestCase):
             self.assertEqual({stream["codec_type"]: stream["codec_name"] for stream in streams},
                              {"video": "h264", "audio": "aac"})
 
+    def test_preview_export_handles_long_gop_ts_between_keyframes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = Settings(root / "data"); settings.prepare()
+            source = root / "long-gop.ts"
+            run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                         "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=10",
+                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
+                         "-c:v", "libx264", "-g", "150", "-pix_fmt", "yuv420p",
+                         "-c:a", "aac", "-f", "mpegts", str(source)])
+            asset = import_asset(source, settings)
+            product = Product(name="TS 片段预览", confirmed=True)
+            candidate = Candidate(product_id=product.id, source_asset_id=asset.id,
+                                  start_us=2_000_000, end_us=3_200_000)
+            plan = build_plan(product, [candidate], {asset.id: asset}, [], target_us=1_200_000,
+                              ordered_ids=[candidate.id])
+            result = export_plan(plan, {asset.id: asset}, settings, "ts-preview", package=False, preview=True)
+            info = probe(Path(result["video_path"]), settings)
+            self.assertLess(abs(info["duration_us"] - 1_200_000), 150_000)
+            self.assertTrue(info["has_audio"])
+
+    def test_preview_export_handles_audio_tail_past_video_end_and_head_before_video_start(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = Settings(root / "data"); settings.prepare()
+            short_video = root / "short-video.mp4"
+            run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                         "-f", "lavfi", "-i", "color=c=red:s=160x120:r=25:d=2",
+                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(short_video)])
+            tail_asset = import_asset(short_video, settings)
+            tail_product = Product(name="尾段音频超长", confirmed=True)
+            tail_cand = Candidate(product_id=tail_product.id, source_asset_id=tail_asset.id,
+                                  start_us=2_500_000, end_us=3_500_000)
+            tail_plan = build_plan(tail_product, [tail_cand], {tail_asset.id: tail_asset}, [],
+                                   target_us=1_000_000, ordered_ids=[tail_cand.id])
+            tail_result = export_plan(tail_plan, {tail_asset.id: tail_asset}, settings,
+                                      "tail-preview", package=False, preview=True)
+            tail_info = probe(Path(tail_result["video_path"]), settings)
+            self.assertLess(abs(tail_info["duration_us"] - 1_000_000), 150_000)
+            self.assertTrue(tail_info["has_audio"])
+
+            delayed_video = root / "delayed-head.mp4"
+            run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                         "-itsoffset", "1.5", "-f", "lavfi", "-i", "color=c=green:s=160x120:r=25:d=3",
+                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4.5",
+                         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                         "-c:a", "aac", str(delayed_video)])
+            head_asset = import_asset(delayed_video, settings)
+            head_product = Product(name="首段视频延迟", confirmed=True)
+            head_cand = Candidate(product_id=head_product.id, source_asset_id=head_asset.id,
+                                  start_us=0, end_us=1_000_000)
+            head_plan = build_plan(head_product, [head_cand], {head_asset.id: head_asset}, [],
+                                   target_us=1_000_000, ordered_ids=[head_cand.id])
+            head_result = export_plan(head_plan, {head_asset.id: head_asset}, settings,
+                                      "head-preview", package=False, preview=True)
+            head_info = probe(Path(head_result["video_path"]), settings)
+            self.assertLess(abs(head_info["duration_us"] - 1_000_000), 150_000)
+            self.assertTrue(head_info["has_audio"])
+
+    def test_local_ts_import_converts_to_mp4_and_removes_temporary_import_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Settings(Path(temp) / "data"); settings.prepare()
+            import_copy = settings.data_dir / "recordings" / "imports" / "uploaded.ts"
+            import_copy.parent.mkdir(parents=True, exist_ok=True)
+            run_process([settings.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                         "color=s=160x120:r=25:d=1", "-f", "lavfi", "-i",
+                         "sine=frequency=440:sample_rate=48000:duration=1", "-c:v", "libx264",
+                         "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts", str(import_copy)])
+            store = Store(settings.database)
+            job = store.enqueue("import", {"path": str(import_copy), "display_name": "本地录制.ts"})
+            self.assertTrue(Worker(settings).run_once())
+            asset = store.get("asset", store.job(job["id"])["result"]["asset_id"])
+            self.assertEqual(Path(asset["path"]).suffix, ".mp4")
+            self.assertEqual(asset["name"], "本地录制.mp4")
+            self.assertTrue(Path(asset["path"]).is_file())
+            self.assertFalse(import_copy.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

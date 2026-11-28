@@ -91,29 +91,37 @@ def prepare_cover_jpeg(source: Path, target: Path, settings: Settings, checkpoin
     return out_width, out_height
 
 
+def _primary_video_stream(streams: list[dict]) -> dict | None:
+    videos = [s for s in streams if s.get("codec_type") == "video"]
+    return next((s for s in videos if not (s.get("disposition") or {}).get("attached_pic")),
+                videos[0] if videos else None)
+
+
+def _timestamp_us(value) -> int:
+    try:
+        return round(float(value) * 1_000_000)
+    except (TypeError, ValueError):
+        return 0
+
+
 def probe(path: Path, settings: Settings, *, timeout: int = 60) -> dict:
     result = run_process([settings.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=timeout)
     data = json.loads(result)
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = _primary_video_stream(streams)
     if not video:
         raise MediaError("素材没有可用视频轨")
     duration = data.get("format", {}).get("duration") or video.get("duration")
     if duration is None or float(duration) <= 0:
         raise MediaError("无法确定素材时长")
-    def timestamp_us(value) -> int:
-        try:
-            return round(float(value) * 1_000_000)
-        except (TypeError, ValueError):
-            return 0
 
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     return {
         "duration_us": round(float(duration) * 1_000_000),
         "width": int(video["width"]), "height": int(video["height"]),
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
-        "video_start_us": timestamp_us(video.get("start_time")),
-        "audio_start_us": timestamp_us(audio.get("start_time")) if audio else 0,
+        "video_start_us": _timestamp_us(video.get("start_time")),
+        "audio_start_us": _timestamp_us(audio.get("start_time")) if audio else 0,
     }
 
 
@@ -121,16 +129,34 @@ def probe_stream_timing(path: Path, settings: Settings) -> dict[str, int]:
     result = run_process([settings.ffprobe, "-v", "error", "-show_streams", "-of", "json", str(path)], timeout=60)
     streams = json.loads(result).get("streams", [])
 
-    def timestamp_us(value) -> int:
-        try:
-            return round(float(value) * 1_000_000)
-        except (TypeError, ValueError):
-            return 0
-
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = _primary_video_stream(streams)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-    return {"video_start_us": timestamp_us(video.get("start_time")) if video else 0,
-            "audio_start_us": timestamp_us(audio.get("start_time")) if audio else 0}
+    return {"video_start_us": _timestamp_us(video.get("start_time")) if video else 0,
+            "audio_start_us": _timestamp_us(audio.get("start_time")) if audio else 0}
+
+
+def probe_stream_bounds(path: Path, settings: Settings, *, timeout: int = 60) -> dict:
+    result = run_process([settings.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=timeout)
+    data = json.loads(result)
+    streams = data.get("streams", [])
+    video = _primary_video_stream(streams)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    video_start_us = _timestamp_us(video.get("start_time")) if video else 0
+    video_end_us = None
+    if video is not None:
+        raw_duration = video.get("duration") or data.get("format", {}).get("duration")
+        try:
+            duration_s = float(raw_duration)
+        except (TypeError, ValueError):
+            duration_s = 0.0
+        if duration_s > 0:
+            video_end_us = video_start_us + round(duration_s * 1_000_000)
+    return {
+        "has_video": video is not None,
+        "video_start_us": video_start_us,
+        "video_end_us": video_end_us,
+        "audio_start_us": _timestamp_us(audio.get("start_time")) if audio else 0,
+    }
 
 
 def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = None) -> Asset:
@@ -166,12 +192,12 @@ def convert_to_mp4(source: Path, target: Path, settings: Settings,
         details = json.loads(run_process([
             settings.ffprobe, "-v", "error", "-show_streams", "-of", "json", str(source),
         ], timeout=60))
-        video = next((stream for stream in details.get("streams", [])
-                      if stream.get("codec_type") == "video"), None)
+        video = _primary_video_stream(details.get("streams", []))
         audio = next((stream for stream in details.get("streams", [])
                       if stream.get("codec_type") == "audio"), None)
         if video is None:
             raise MediaError("素材没有可用视频轨")
+        video_map = "0:v:0" if (video.get("disposition") or {}).get("attached_pic") else "0:V:0"
         copy_video = video.get("codec_name") == "h264"
         copy_audio = audio is None or audio.get("codec_name") == "aac"
         codecs = ["-c:v", "copy" if copy_video else "libx264"]
@@ -181,7 +207,7 @@ def convert_to_mp4(source: Path, target: Path, settings: Settings,
         if not copy_audio:
             codecs += ["-b:a", "128k"]
         base = [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-map", "0:v:0", "-map", "0:a?", *codecs,
+                "-i", str(source), "-map", video_map, "-map", "0:a?", *codecs,
                 "-movflags", "+faststart", "-f", "mp4", str(temporary)]
         try:
             run_process(base, checkpoint=checkpoint)
@@ -189,7 +215,7 @@ def convert_to_mp4(source: Path, target: Path, settings: Settings,
             temporary.unlink(missing_ok=True)
             run_process([
                 settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-map", "0:v:0", "-map", "0:a?",
+                "-i", str(source), "-map", video_map, "-map", "0:a?",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4", str(temporary),
             ], checkpoint=checkpoint)

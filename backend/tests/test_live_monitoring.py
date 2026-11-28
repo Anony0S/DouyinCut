@@ -385,8 +385,48 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertIn("1200", args)
         self.assertIn("copy", args)
         self.assertIn("segment", args)
+        self.assertIn("-rw_timeout", args)
+        self.assertIn("-reconnect", args)
+        self.assertIn("-reconnect_streamed", args)
+        self.assertLess(args.index("-rw_timeout"), args.index("-i"))
         self.assertTrue(args[-1].endswith("-%06d.ts"))
         self.assertEqual(self.live.monitor(monitor["id"])["live_state"], "recording")
+
+    def test_douyin_resolver_prefers_flv_stream_over_hls_record_url(self):
+        import asyncio
+        import sys
+        from types import SimpleNamespace
+        from app.live_monitoring.service import DouyinResolver
+
+        class FakeLive:
+            async def fetch_web_stream_data(self, url):
+                return {"id_str": "123456"}
+
+            async def fetch_stream_url(self, raw, quality):
+                return SimpleNamespace(
+                    is_live=True,
+                    anchor_name="米妮mini",
+                    flv_url="http://pull-flv.example/stream.flv",
+                    m3u8_url="http://pull-hls.example/stream.m3u8",
+                    record_url="http://pull-hls.example/stream.m3u8",
+                )
+
+        class FakeFallbackLive(FakeLive):
+            async def fetch_stream_url(self, raw, quality):
+                return SimpleNamespace(
+                    is_live=True,
+                    anchor_name="米妮mini",
+                    flv_url=None,
+                    record_url="http://pull-hls.example/stream.m3u8",
+                )
+
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeLive)}):
+            resolved = asyncio.run(DouyinResolver().resolve("https://live.douyin.com/82092028193"))
+        self.assertEqual(resolved["stream_url"], "http://pull-flv.example/stream.flv")
+
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeFallbackLive)}):
+            fallback = asyncio.run(DouyinResolver().resolve("https://live.douyin.com/82092028193"))
+        self.assertEqual(fallback["stream_url"], "http://pull-hls.example/stream.m3u8")
 
     def test_recorder_exit_code_distinguishes_failure_and_clean_close(self):
         monitor = self.live.create_monitor("https://live.douyin.com/room-exit-diagnostic", "room")

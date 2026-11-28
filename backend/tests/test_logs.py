@@ -177,6 +177,40 @@ class LogApiTests(unittest.TestCase):
         with patch.object(logs_module.os, "name", "posix"):
             self.assertEqual(self.client.post(url, headers=self.headers, json={"category": "task"}).status_code, 422)
 
+    def test_live_recording_logs_are_listed_sanitized_opened_and_cleaned_safely(self):
+        live = LiveStore(self.store)
+        monitor = live.create_monitor("https://live.douyin.com/82092028193", "米妮mini")
+        live_root = self.settings.data_dir / "recordings" / "live" / monitor["id"]
+        ended_session = live.start_session(monitor["id"], live_root)
+        live.stop_session(monitor["id"], ended_session, "stopped")
+        recording_session = live.start_session(monitor["id"], live_root)
+        rec_log = live_root / recording_session / "ffmpeg.log"
+        end_log = live_root / ended_session / "ffmpeg.log"
+        rec_log.parent.mkdir(parents=True, exist_ok=True)
+        end_log.parent.mkdir(parents=True, exist_ok=True)
+        rec_log.write_text("active https://pull.example/live.flv?sign=secret1\n", encoding="utf-8")
+        end_log.write_text("[extract_extradata] Failed to parse header of NALU (type 50)\n", encoding="utf-8")
+        video_file = live_root / ended_session / "recording.ts"
+        video_file.write_bytes(b"keep-media")
+
+        listed = {item["name"]: item for item in self.get("").json()["files"]}
+        self.assertIn(f"{recording_session}.log", listed)
+        self.assertIn(f"{ended_session}.log", listed)
+        item = listed[f"{ended_session}.log"]
+        self.assertEqual((item["category"], item["group"], item["group_type"], item["monitor_name"], item["session_status"]),
+                         ("live", monitor["id"], "live_session", "米妮mini", "stopped"))
+
+        read_rec = self.get(f"/live/{recording_session}.log").json()
+        self.assertNotIn("secret1", read_rec["text"])
+        self.assertIn("<stream-url>", read_rec["text"])
+        self.assertEqual(self.get("/live/invalid.log").status_code, 422)
+
+        cleared = self.client.delete("/api/v1/logs", headers=self.headers).json()
+        self.assertEqual((cleared["deleted_files"], cleared["retained_files"]), (1, 1))
+        self.assertTrue(rec_log.exists(), "recording session log must be retained")
+        self.assertFalse(end_log.exists(), "ended session ffmpeg.log is removed")
+        self.assertTrue(video_file.exists(), "clearing logs must never delete recorded video files")
+
 
 class ProcessLogTests(unittest.TestCase):
     def test_silent_process_leaves_no_log_and_removes_a_stale_one(self):

@@ -9,7 +9,8 @@ from pathlib import Path
 
 from ...core.config import Settings
 from ...core.domain import Asset, Plan
-from ...media.processing import MediaError, prepare_cover_jpeg, probe, probe_stream_timing, run_process
+from ...media.exporting import render_clip
+from ...media.processing import MediaError, prepare_cover_jpeg, probe, run_process
 from ..._vendor.pyJianYingDraft import (
     ClipSettings,
     DraftFolder,
@@ -218,20 +219,10 @@ def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settin
             if not source.is_file():
                 raise MediaError(f"源素材已移动，无法生成第 {index + 1} 段剪映素材")
             output = resources / f"DouyinCut_{index + 1:03}.mp4"
-            timing = probe_stream_timing(source, settings)
-            start = timing["audio_start_us"] if asset.has_audio else timing["video_start_us"]
-            args = [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-seek_timestamp", "1",
-                    "-ss", f"{(clip.source_start_us + start) / 1_000_000:.6f}", "-i", str(source)]
-            if not asset.has_audio:
-                args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-            args += ["-t", f"{clip.duration_us / 1_000_000:.6f}", "-map", "0:v:0",
-                     "-map", "0:a:0" if asset.has_audio else "1:a:0",
-                     "-vf", f"scale={plan.canvas.width}:{plan.canvas.height}:force_original_aspect_ratio=decrease,pad={plan.canvas.width}:{plan.canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={plan.canvas.fps}",
-                     "-af", f"aresample=48000,volume={clip.audio_gain_db}dB,apad",
-                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(output)]
-            run_process(args, checkpoint, log_path=settings.data_dir / "logs" / f"{job_id}-jianying-{index}.log")
-            media = probe(output, settings)
+            media = render_clip(source, output, clip=clip, has_audio=asset.has_audio, canvas=plan.canvas,
+                                settings=settings, checkpoint=checkpoint,
+                                log_path=settings.data_dir / "logs" / f"{job_id}-jianying-{index}.log",
+                                clip_index=index)
             tolerance = max(200_000, 2_000_000 // plan.canvas.fps)
             if abs(media["duration_us"] - clip.duration_us) > tolerance:
                 raise MediaError(f"第 {index + 1} 段剪映素材时长与方案不一致")

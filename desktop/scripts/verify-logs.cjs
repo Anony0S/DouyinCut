@@ -13,12 +13,13 @@ const originalSetInterval = global.setInterval, originalClearInterval = global.c
 global.setInterval = callback => { polls.add(callback); return callback }
 global.clearInterval = callback => { polls.delete(callback) }
 
-const job = `job_${'a'.repeat(32)}`, clipId = `product_clip_${'b'.repeat(32)}`
-const file = (category, name, extra = {}) => ({ category, name, size: 2048, modified: 1792700000, group: null, group_type: null, job_kind: null, product_name: null, ...extra })
+const job = `job_${'a'.repeat(32)}`, clipId = `product_clip_${'b'.repeat(32)}`, liveSession = `session_${'c'.repeat(32)}`
+const file = (category, name, extra = {}) => ({ category, name, size: 2048, modified: 1792700000, group: null, group_type: null, job_kind: null, product_name: null, monitor_name: null, session_started: null, session_status: null, ...extra })
 let files, contents, requests, clearResult, failList, opened, copied
 function reset() {
   files = [
     file('runtime', 'desktop-runtime.log'),
+    file('live', `${liveSession}.log`, { group: 'live_1', group_type: 'live_session', monitor_name: '米妮mini', session_started: 1792700000, session_status: 'failed' }),
     file('task', `${job}-10.log`, { group: job, group_type: 'job', job_kind: 'export' }),
     file('task', `${job}-2.log`, { group: job, group_type: 'job', job_kind: 'export' }),
     file('task', `${job}-concat.log`, { group: job, group_type: 'job', job_kind: 'export' }),
@@ -33,6 +34,7 @@ function reset() {
       '2026-11-11 10:00:02 WARNING  [live_monitor] app.live_monitoring.notifications: 无法发送提醒',
       '2026-11-11 10:00:03 INFO     [api] douyincut.runtime: api 已启动',
     ].join('\n') + '\n',
+    [`live/${liveSession}.log`]: '[extract_extradata @ 0x1] Failed to parse header of NALU (type 50)\n[in#0/hls] skipping 2 segments ahead\n',
     [`task/${job}-2.log`]: '[h264 @ 000001] Missing reference picture\n',
   }
   requests = []; clearResult = { runtime_cleared: true, deleted_files: 3, retained_files: 1, bytes_reclaimed: 4096 }
@@ -46,7 +48,7 @@ const api = async (url, method = 'GET', body) => {
   }
   if (url === '/logs' && method === 'DELETE') { files = files.slice(1, 2); return clearResult }
   if (url === '/logs/open') { opened.push(body); return { opened: true } }
-  const read = /^\/logs\/(runtime|task)\/([^?]+)(?:\?after=(\d+))?$/.exec(url)
+  const read = /^\/logs\/(runtime|live|task)\/([^?]+)(?:\?after=(\d+))?$/.exec(url)
   if (read) {
     const text = contents[`${read[1]}/${decodeURIComponent(read[2])}`]
     if (text === undefined) throw new Error('找不到对应记录')
@@ -187,6 +189,12 @@ async function verify() {
     assert.equal(requests.length, hiddenBefore, 'following can be switched off')
     await setModel(toggle(root, '自动跟随'), true)
 
+    const liveFile = fileButtons(root).find(el => text(el).includes('异常结束'))
+    await click(liveFile)
+    assert.equal(lines(root).length, 2, 'live recording ffmpeg log is readable')
+    assert.ok(text(root).includes('米妮mini'), 'live log header displays monitor name')
+    assert.ok(text(root).includes('1 错误') && text(root).includes('1 告警'), 'FFmpeg error and warning counts are summarised')
+
     const taskFile = fileButtons(root).find(el => text(el).includes('片段 3'))
     await click(taskFile)
     assert.deepEqual(lines(root), ['[h264 @ 000001] Missing reference picture'])
@@ -203,7 +211,7 @@ async function verify() {
 
     await click(button(root, '清理日志'))
     const dialog = all(body, el => el.props.role === 'dialog')[0]
-    assert.ok(text(dialog).includes('进行中任务的日志会保留'))
+    assert.ok(text(dialog).includes('进行中的录制和任务日志会保留'))
     assert.ok(!requests.includes('DELETE /logs'), 'clearing waits for confirmation')
     await click(button(dialog, '确定清理'))
     assert.ok(requests.includes('DELETE /logs'))

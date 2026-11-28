@@ -18,6 +18,8 @@ ACTIVE_JOB_STATES = ("queued", "running", "pause_requested", "paused", "cancel_r
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.log")
 _JOB_LOG = re.compile(r"(job_[0-9a-f]{32})-")
 _CLIP_LOG = re.compile(r"product-clip-(product_clip_[0-9a-f]{32})-")
+_LIVE_LOG = re.compile(r"(session_[0-9a-f]{32})\.log")
+_SIGNED_URL = re.compile(r"https?://\S+")
 _configured = False
 
 
@@ -61,26 +63,66 @@ def _owner(name: str) -> tuple[str, str] | None:
 
 
 class LogLibrary:
-    """The two places diagnostics are written.
+    """The places diagnostics are written.
 
-    `runtime` is the application log beside the workspace locator; `task` is per-task
-    FFmpeg output under the work directory. Only plain `.log` names inside those two
-    directories are ever read, opened or removed.
+    `runtime` is the application log beside the workspace locator; `live` is per-session
+    FFmpeg recording output under `recordings/live`; `task` is per-task FFmpeg output
+    under the work directory. Only validated `.log` files inside those roots are read,
+    opened or removed.
     """
 
     def __init__(self, settings: Settings, store: Store):
         self.store = store
         self.task_dir = settings.data_dir / "logs"
+        self.live_dir = settings.data_dir / "recordings" / "live"
         self.runtime_dir = settings.runtime_log.parent if settings.runtime_log else None
 
     def _directory(self, category: str) -> Path:
         if category == "task":
             return self.task_dir
+        if category == "live":
+            return self.live_dir
         if category == "runtime" and self.runtime_dir is not None:
             return self.runtime_dir
         raise KeyError(category)
 
+    def _live_sessions(self) -> list[dict]:
+        try:
+            with self.store.connection() as conn:
+                rows = conn.execute(
+                    "SELECT s.id, s.monitor_id, s.status, s.started, m.name AS monitor_name "
+                    "FROM live_sessions s LEFT JOIN live_monitors m ON m.id=s.monitor_id"
+                ).fetchall()
+        except Exception:
+            return []
+        return [dict(row) for row in rows]
+
+    def _live_log_path(self, monitor_id: str, session_id: str) -> Path | None:
+        if not self.live_dir.is_dir():
+            return None
+        path = self.live_dir / monitor_id / session_id / "ffmpeg.log"
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            if not path.resolve().is_relative_to(self.live_dir.resolve()):
+                return None
+        except OSError:
+            return None
+        return path
+
     def _path(self, category: str, name: str) -> Path:
+        if category == "live":
+            match = _LIVE_LOG.fullmatch(name)
+            if not match:
+                raise ValueError("日志文件名无效")
+            session_id = match.group(1)
+            for row in self._live_sessions():
+                if row["id"] == session_id:
+                    path = self._live_log_path(row["monitor_id"], session_id)
+                    if path is not None:
+                        return path
+                    break
+            raise KeyError(name)
         directory = self._directory(category)
         valid = name in (RUNTIME_LOG, PREVIOUS_RUNTIME_LOG) if category == "runtime" else _NAME.fullmatch(name)
         if not valid:
@@ -109,15 +151,36 @@ class LogLibrary:
         return rows
 
     def files(self) -> list[dict]:
-        """Non-empty log files: runtime first, then task logs, newest first."""
-        runtime, tasks = [], []
+        """Non-empty log files: runtime first, then live recordings and task logs, newest first."""
+        runtime, live_logs, tasks = [], [], []
         if self.runtime_dir is not None:
             for name in (RUNTIME_LOG, PREVIOUS_RUNTIME_LOG):
                 path = self.runtime_dir / name
                 if path.is_file() and not path.is_symlink() and (stat := path.stat()).st_size:
                     runtime.append({"category": "runtime", "name": name, "size": stat.st_size,
                                     "modified": stat.st_mtime, "group": None, "group_type": None,
-                                    "job_kind": None, "product_name": None})
+                                    "job_kind": None, "product_name": None,
+                                    "monitor_name": None, "session_started": None, "session_status": None})
+        for session in self._live_sessions():
+            path = self._live_log_path(session["monitor_id"], session["id"])
+            if path is None:
+                continue
+            stat = path.stat()
+            if not stat.st_size:
+                continue
+            live_logs.append({
+                "category": "live",
+                "name": f"{session['id']}.log",
+                "size": stat.st_size,
+                "modified": stat.st_mtime,
+                "group": session["monitor_id"],
+                "group_type": "live_session",
+                "job_kind": None,
+                "product_name": None,
+                "monitor_name": session.get("monitor_name") or None,
+                "session_started": session.get("started"),
+                "session_status": session.get("status"),
+            })
         for entry in self._task_entries():
             stat = entry.stat()
             if not stat.st_size:
@@ -125,7 +188,8 @@ class LogLibrary:
             owner = _owner(entry.name)
             tasks.append({"category": "task", "name": entry.name, "size": stat.st_size,
                           "modified": stat.st_mtime, "group": owner[1] if owner else None,
-                          "group_type": owner[0] if owner else None, "job_kind": None, "product_name": None})
+                          "group_type": owner[0] if owner else None, "job_kind": None, "product_name": None,
+                          "monitor_name": None, "session_started": None, "session_status": None})
         kinds = {row["id"]: row["kind"] for row in self._rows(
             "SELECT id,kind FROM jobs WHERE id IN ({})",
             sorted({item["group"] for item in tasks if item["group_type"] == "job"}))}
@@ -135,8 +199,9 @@ class LogLibrary:
         for item in tasks:
             item["job_kind"] = kinds.get(item["group"])
             item["product_name"] = names.get(item["group"])
+        live_logs.sort(key=lambda item: (-item["modified"], item["name"]))
         tasks.sort(key=lambda item: (-item["modified"], item["name"]))
-        return runtime + tasks
+        return runtime + live_logs + tasks
 
     def read(self, category: str, name: str, after: int | None = None) -> dict:
         """The end of a file, or what was appended after byte offset `after`.
@@ -161,6 +226,8 @@ class LogLibrary:
         text = decoder.decode(data)
         # Bytes of a character still being written stay for the next read.
         pending = len(decoder.getstate()[0])
+        if category == "live":
+            text = _SIGNED_URL.sub("<stream-url>", text)
         return {"text": text, "start": start, "next": start + len(data) - pending, "size": size,
                 "truncated": truncated, "reset": reset}
 
@@ -203,6 +270,14 @@ class LogLibrary:
                 result["retained_files"] += 1
             else:
                 self._remove(Path(entry.path), result)
+        for session in self._live_sessions():
+            path = self._live_log_path(session["monitor_id"], session["id"])
+            if path is None:
+                continue
+            if session.get("status") == "recording":
+                result["retained_files"] += 1
+            else:
+                self._remove(path, result)
         return result
 
     @staticmethod

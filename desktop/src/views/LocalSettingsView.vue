@@ -302,10 +302,21 @@ function confirmCleanup() {
 
 .local-settings-list :deep(.list-row) {
   display: grid;
+  grid-auto-flow: row;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 20px;
+  gap: 14px 20px;
   padding: 20px 24px;
+}
+
+.local-settings-list :deep(.list-row > *) {
+  grid-row-start: auto;
+}
+
+.local-settings-list :deep(.local-setting-extra) {
+  grid-column: 1 / -1;
+  grid-row-start: 2;
+  min-width: 0;
 }
 
 :deep(.local-setting-copy) {

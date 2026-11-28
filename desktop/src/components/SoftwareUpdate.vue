@@ -51,9 +51,15 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
 
 <template>
   <li class="list-row">
-    <div class="local-setting-copy list-col-grow">
-      <h2>版本更新</h2>
-      <p>当前版本 <strong>v{{ appVersion }}</strong>，从 GitHub Releases 获取正式版本。</p>
+    <div class="local-setting-copy">
+      <div class="update-heading">
+        <h2>版本更新</h2>
+        <span class="badge badge-ghost badge-sm update-version-badge">v{{ appVersion }}</span>
+        <span v-if="status?.hasUpdate && status?.latestVersion" class="badge badge-soft badge-primary badge-sm update-version-badge">
+          新版本 v{{ status.latestVersion }}
+        </span>
+      </div>
+      <p>从 GitHub Releases 获取正式版本。</p>
       <p v-if="!desktop">请在 Windows 桌面应用中检查和安装更新。</p>
       <p v-else-if="development">开发模式可以检查和下载更新，安装请使用正式安装版。</p>
     </div>
@@ -61,33 +67,247 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
       <button class="btn btn-outline" type="button" :disabled="!desktop || busy" @click="perform('check_for_update')">
         {{ status?.phase === 'checking' ? '检查中…' : '检查更新' }}
       </button>
-      <button v-if="canDownload" class="btn" type="button" @click="perform('download_update')">下载 v{{ status?.latestVersion }}</button>
-      <button v-if="status?.phase === 'downloading'" class="btn" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
+      <button v-if="canDownload" class="btn btn-primary" type="button" @click="perform('download_update')">下载 v{{ status?.latestVersion }}</button>
+      <button v-if="status?.phase === 'downloading'" class="btn btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
       <button v-if="status?.phase === 'ready'" class="btn btn-primary" type="button" :disabled="development || busy" @click="install">退出并安装</button>
     </div>
-    <div v-if="status?.message || error" class="list-col-wrap min-w-0" aria-live="polite">
-      <p :class="{ 'text-error': error || status?.phase === 'error' }" role="status">{{ error || status?.message }}</p>
-      <template v-if="status?.phase === 'downloading'">
-        <progress class="progress mt-2 w-full" :value="status.downloadedBytes" :max="status.totalBytes || 1" aria-label="安装包下载进度"></progress>
-        <p>{{ percent }}% · {{ megabytes(status.downloadedBytes) }} / {{ megabytes(status.totalBytes) }} MB</p>
-      </template>
-      <details v-if="notes.trim()" class="mt-3">
-        <summary class="cursor-pointer">v{{ status?.latestVersion }} 更新说明</summary>
-        <div class="update-notes mt-2 max-h-64 overflow-auto rounded-box bg-base-200 p-3 text-sm" v-html="notesHtml"></div>
+    <div
+      v-if="status?.message || error || notes.trim()"
+      class="local-setting-extra update-panel"
+      :class="{
+        'is-error': Boolean(error || status?.phase === 'error'),
+        'is-ready': status?.phase === 'ready',
+        'is-available': Boolean(status?.hasUpdate && !error && status?.phase !== 'error' && status?.phase !== 'ready'),
+      }"
+      aria-live="polite">
+      <div class="update-status-row">
+        <span
+          class="update-dot"
+          :class="{
+            'bg-error': Boolean(error || status?.phase === 'error'),
+            'bg-success': status?.phase === 'ready',
+            'bg-primary': Boolean(status?.hasUpdate && !error && status?.phase !== 'error' && status?.phase !== 'ready'),
+            'bg-base-content/35': !error && status?.phase !== 'error' && status?.phase !== 'ready' && !status?.hasUpdate,
+          }"
+          aria-hidden="true"></span>
+        <p class="update-status-text" :class="{ 'text-error': error || status?.phase === 'error' }" role="status">
+          {{ error || status?.message }}
+        </p>
+        <span v-if="status?.phase === 'downloading'" class="update-progress-meta">
+          {{ percent }}% · {{ megabytes(status.downloadedBytes) }} / {{ megabytes(status.totalBytes) }} MB
+        </span>
+      </div>
+      <progress
+        v-if="status?.phase === 'downloading'"
+        class="progress progress-primary mt-2.5 w-full"
+        :value="status.downloadedBytes"
+        :max="status.totalBytes || 1"
+        aria-label="安装包下载进度"></progress>
+      <details v-if="notes.trim()" class="collapse collapse-arrow update-notes-card">
+        <summary class="collapse-title update-notes-summary">
+          <span class="update-notes-title">v{{ status?.latestVersion }} 更新说明</span>
+          <span class="update-notes-hint">展开查看完整变更</span>
+        </summary>
+        <div class="collapse-content update-notes-body">
+          <div class="update-notes" v-html="notesHtml"></div>
+        </div>
       </details>
     </div>
   </li>
 </template>
 
 <style scoped>
-.update-notes { overflow-wrap: anywhere; }
-.update-notes :deep(:is(h1, h2, h3, h4, h5, h6)) { margin: 0; font-size: 1em; font-weight: 650; }
-.update-notes > :deep(* + *) { margin-block-start: .65rem; }
-.update-notes :deep(ul) { list-style: disc; padding-inline-start: 1.3em; }
-.update-notes :deep(ol) { list-style: decimal; padding-inline-start: 1.3em; }
-.update-notes :deep(li + li) { margin-block-start: .25rem; }
-.update-notes :deep(blockquote) { border-inline-start: 2px solid var(--color-base-300); padding-inline-start: .75rem; }
-.update-notes :deep(pre) { overflow-x: auto; padding: .5rem; background: var(--color-base-100); border-radius: var(--radius-field); }
-.update-notes :deep(:not(pre) > code) { padding: .1em .3em; background: var(--color-base-100); border-radius: var(--radius-field); }
-.update-notes :deep(:is(th, td)) { padding: .25rem .5rem; border: 1px solid var(--color-base-300); }
+.update-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-version-badge {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-weight: 500;
+}
+
+.update-panel {
+  padding: 12px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.update-panel.is-available {
+  border-color: color-mix(in oklab, var(--color-primary) 26%, var(--app-border));
+  background: color-mix(in oklab, var(--color-primary) 4%, var(--color-base-100));
+}
+
+.update-panel.is-ready {
+  border-color: color-mix(in oklab, var(--color-success) 32%, var(--app-border));
+  background: color-mix(in oklab, var(--color-success) 5%, var(--color-base-100));
+}
+
+.update-panel.is-error {
+  border-color: color-mix(in oklab, var(--color-error) 32%, var(--app-border));
+  background: color-mix(in oklab, var(--color-error) 5%, var(--color-base-100));
+}
+
+.update-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.update-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+}
+
+.update-status-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-base-content);
+}
+
+.update-progress-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-notes-card {
+  margin-top: 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--color-base-100);
+}
+
+.update-notes-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 0;
+  padding: 9px 36px 9px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+.update-notes-summary::-webkit-details-marker {
+  display: none;
+}
+
+.update-notes-title {
+  color: var(--color-base-content);
+}
+
+.update-notes-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.update-notes-card[open] .update-notes-hint {
+  display: none;
+}
+
+.update-notes-card[open] .update-notes-summary {
+  border-bottom: 1px solid var(--app-border);
+}
+
+.update-notes-body {
+  padding: 0 !important;
+}
+
+.update-notes {
+  max-height: 17rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-base-content);
+  overflow-wrap: anywhere;
+}
+
+.update-notes :deep(h1),
+.update-notes :deep(h2) {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--color-base-content);
+}
+
+.update-notes :deep(h3),
+.update-notes :deep(h4),
+.update-notes :deep(h5),
+.update-notes :deep(h6) {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-base-content);
+}
+
+.update-notes > :deep(* + *) {
+  margin-block-start: 0.65rem;
+}
+
+.update-notes :deep(ul) {
+  margin: 0;
+  list-style: disc;
+  padding-inline-start: 1.25rem;
+}
+
+.update-notes :deep(ol) {
+  margin: 0;
+  list-style: decimal;
+  padding-inline-start: 1.25rem;
+}
+
+.update-notes :deep(li) {
+  color: var(--text-secondary);
+}
+
+.update-notes :deep(li + li) {
+  margin-block-start: 0.3rem;
+}
+
+.update-notes :deep(strong) {
+  color: var(--color-base-content);
+  font-weight: 600;
+}
+
+.update-notes :deep(blockquote) {
+  border-inline-start: 2px solid var(--color-base-300);
+  padding-inline-start: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.update-notes :deep(pre) {
+  overflow-x: auto;
+  padding: 0.5rem 0.65rem;
+  background: var(--surface-soft);
+  border-radius: 6px;
+}
+
+.update-notes :deep(:not(pre) > code) {
+  padding: 0.1em 0.38em;
+  background: var(--surface-soft);
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  font-size: 0.9em;
+  color: var(--color-base-content);
+}
+
+.update-notes :deep(:is(th, td)) {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--color-base-300);
+}
 </style>

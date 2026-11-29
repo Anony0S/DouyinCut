@@ -150,6 +150,89 @@ const hasUnsavedChanges = computed(
       Object.values(secretDrafts.value).some((value) => value.trim()),
     ),
 );
+
+type SectionStatus = "ready" | "partial" | "empty";
+type SectionMeta = { status: SectionStatus; dirty: boolean };
+
+function fieldChanged(keys: (keyof CloudConfig)[]) {
+  if (!savedConfig.value) return false;
+  return keys.some((key) => config.value[key] !== savedConfig.value?.[key]);
+}
+
+function summarizeStatus(items: boolean[]): SectionStatus {
+  const done = items.filter(Boolean).length;
+  if (done === items.length) return "ready";
+  return done > 0 ? "partial" : "empty";
+}
+
+function filled(value: string | undefined) {
+  return Boolean((value || "").trim());
+}
+
+const sectionMeta = computed<Record<CloudSectionId, SectionMeta>>(() => ({
+  text: {
+    status: summarizeStatus([
+      filled(config.value.base_url),
+      filled(config.value.planner_model),
+      modelKeyConfigured.value,
+    ]),
+    dirty:
+      fieldChanged(["base_url", "planner_model", "chat_timeout_seconds"]) ||
+      filled(modelKey.value),
+  },
+  cover: {
+    status: summarizeStatus([
+      filled(config.value.image_base_url),
+      filled(config.value.image_model),
+      imageKeyConfigured.value,
+    ]),
+    dirty:
+      fieldChanged(["image_base_url", "image_model", "image_timeout_seconds"]) ||
+      filled(imageKey.value),
+  },
+  asr: {
+    status: summarizeStatus([
+      filled(config.value.asr_base_url),
+      filled(config.value.asr_model),
+      asrKeyConfigured.value,
+    ]),
+    dirty:
+      fieldChanged(["asr_base_url", "asr_model", "asr_timeout_seconds"]) ||
+      filled(asrKey.value),
+  },
+  oss: {
+    status: summarizeStatus([
+      filled(config.value.oss_endpoint),
+      filled(config.value.oss_bucket),
+      Boolean(secrets.value.oss_access_key_id),
+      Boolean(secrets.value.oss_access_key_secret),
+    ]),
+    dirty:
+      fieldChanged(["oss_endpoint", "oss_bucket"]) ||
+      filled(secretDrafts.value.oss_access_key_id) ||
+      filled(secretDrafts.value.oss_access_key_secret),
+  },
+  douyin: {
+    status: secrets.value.douyin_cookie ? "ready" : "empty",
+    dirty: filled(douyinCookie.value),
+  },
+  "product-platform": {
+    status: "empty",
+    dirty: false,
+  },
+}));
+
+function statusLabel(status: SectionStatus) {
+  if (status === "ready") return "已配置";
+  if (status === "partial") return "未完整配置";
+  return "未配置";
+}
+
+function statusBadgeClass(status: SectionStatus) {
+  if (status === "ready") return "badge-success";
+  if (status === "partial") return "badge-warning";
+  return "badge-ghost";
+}
 let unregisterExitGuard: (() => void) | undefined;
 watch(
   [
@@ -348,7 +431,12 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <section class="settings-panel mx-auto w-full min-w-0 max-w-[768px]">
+  <section class="settings-panel mx-auto w-full min-w-0 max-w-[768px] pb-8">
+    <div class="cloud-page-heading">
+      <h1>云端设置</h1>
+      <p class="cloud-page-subtitle">各卡片独立保存，模型与存储密钥仅保存在本机凭据管理器。</p>
+    </div>
+
     <div class="settings-tabs" role="tablist" aria-label="云端设置">
       <button
         v-for="(section, index) in cloudSections"
@@ -362,300 +450,451 @@ onUnmounted(() => {
         :class="{ active: activeCloudSection === section.id }"
         @click="activeCloudSection = section.id"
         @keydown="onCloudTabKeydown($event, index)">
-        {{ section.label }}
+        <span>{{ section.label }}</span>
+        <span
+          v-if="sectionMeta[section.id].dirty"
+          class="tab-status-dot bg-primary"
+          title="有未保存的更改"
+          aria-hidden="true"></span>
+        <span
+          v-else-if="sectionMeta[section.id].status === 'ready'"
+          class="tab-status-dot bg-success"
+          title="已配置"
+          aria-hidden="true"></span>
       </button>
     </div>
+
     <div class="cloud-settings-panels">
       <section
         id="settings-panel-text"
         v-show="activeCloudSection === 'text'"
         role="tabpanel"
         aria-labelledby="settings-tab-text"
-        class="card card-border bg-base-100 settings-card settings-model-card">
-        <form @submit.prevent="saveModelConnection">
-          <label for="model-base-url">Base URL</label>
-          <input
-            id="model-base-url"
-            v-model="config.base_url"
-            type="url"
-            required
-            placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
-          <p class="hint">
-            使用兼容 Chat Completions 的接口，不含 /chat/completions。
-          </p>
-          <label for="model-api-key">
-            API Key · {{ modelKeyConfigured ? "已配置" : "未配置" }}
-          </label>
-          <SecretInput
-            id="model-api-key"
-            v-model="modelKey"
-            :saved="modelKeyConfigured"
-            secret-name="llm_api_key"
-            :preview="modelKeyPreview"
-            :disabled="busy"
-            placeholder="填写文本模型服务的 API Key" />
-          <p class="hint">
-            仅用于文本剪辑。输入新密钥可替换，留空保留已保存的密钥。
-          </p>
-          <div class="settings-model-fields">
-            <div>
-              <label for="planner-model">模型 API ID</label>
-              <input id="planner-model" v-model="config.planner_model" required maxlength="100" />
-            </div>
-            <div>
-              <label for="chat-timeout">请求等待时间 / 秒</label>
-              <input id="chat-timeout" v-model.number="config.chat_timeout_seconds"
-                type="number" min="30" max="900" required />
-            </div>
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="min-w-0">
+            <h2>文本剪辑模型</h2>
+            <p>用于根据全量口播转写筛选高光片段与叙事顺序，新分析和失败重试即时生效。</p>
           </div>
-          <p class="hint">
-            默认 300 秒。新分析、组片和失败任务重试使用保存后的文本配置。
-          </p>
-          <p class="hint">
-            测试会向当前文本模型发送一条简短请求，可能产生少量费用；不测试语音识别或
-            OSS。
-          </p>
-          <div class="settings-actions settings-model-actions">
-            <button
-              type="button"
-              class="btn"
-              :disabled="!canTestModel"
-              @click="testModelConnection">
-              <span
-                v-if="testingModel"
-                class="loading loading-spinner loading-xs"
-                aria-hidden="true"></span>
-              {{ testingModel ? "测试中…" : "测试模型" }}
-            </button>
-            <button
-              class="btn btn-primary"
-              :disabled="busy || testingModel || !connected">
-              保存文本模型
-            </button>
-          </div>
-          <p v-if="testingModel" role="status" class="hint">
-            正在测试文本模型，请稍候…
-          </p>
-          <div
-            v-if="modelTestResult"
-            :role="modelTestResult.ok ? 'status' : 'alert'"
-            class="alert alert-soft mt-3 text-sm"
-            :class="modelTestResult.ok ? 'alert-success' : 'alert-error'">
-            <span>
-              {{ modelTestResult.message }} · {{ modelTestResult.model }} ·
-              {{ (modelTestResult.elapsed_ms / 1000).toFixed(2) }} 秒
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span v-if="sectionMeta.text.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.text.status)">
+              {{ statusLabel(sectionMeta.text.status) }}
             </span>
           </div>
-        </form>
+        </div>
+        <div class="settings-card-body">
+          <form class="settings-form" @submit.prevent="saveModelConnection">
+            <div class="settings-field">
+              <label for="model-base-url">Base URL</label>
+              <input
+                id="model-base-url"
+                v-model="config.base_url"
+                type="url"
+                required
+                placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+              <p class="hint">使用兼容 Chat Completions 的接口，不含 /chat/completions。</p>
+            </div>
+
+            <div class="settings-field">
+              <label for="model-api-key">
+                <span>API Key</span>
+                <span class="secret-field-status" :class="{ 'is-configured': modelKeyConfigured }">
+                  {{ modelKeyConfigured ? "已配置" : "未配置" }}
+                </span>
+              </label>
+              <SecretInput
+                id="model-api-key"
+                v-model="modelKey"
+                :saved="modelKeyConfigured"
+                secret-name="llm_api_key"
+                :preview="modelKeyPreview"
+                :disabled="busy"
+                placeholder="填写文本模型服务的 API Key" />
+              <p class="hint">仅用于文本剪辑；输入新密钥可替换，留空保留已保存的密钥。</p>
+            </div>
+
+            <div class="settings-model-fields">
+              <div class="settings-field">
+                <label for="planner-model">模型 API ID</label>
+                <input id="planner-model" v-model="config.planner_model" required maxlength="100" />
+              </div>
+              <div class="settings-field">
+                <label for="chat-timeout">等待时间 / 秒</label>
+                <input
+                  id="chat-timeout"
+                  v-model.number="config.chat_timeout_seconds"
+                  type="number"
+                  min="30"
+                  max="900"
+                  required />
+              </div>
+            </div>
+
+            <div class="settings-card-footer">
+              <p class="settings-footer-note">
+                测试仅向当前文本模型发一次简短请求，可能产生少量费用；不测试语音或 OSS。
+              </p>
+              <div class="settings-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  :disabled="!canTestModel"
+                  @click="testModelConnection">
+                  <span
+                    v-if="testingModel"
+                    class="loading loading-spinner loading-xs"
+                    aria-hidden="true"></span>
+                  {{ testingModel ? "测试中…" : "测试模型" }}
+                </button>
+                <button
+                  class="btn btn-sm btn-primary"
+                  :disabled="busy || testingModel || !connected">
+                  保存文本模型
+                </button>
+              </div>
+            </div>
+
+            <p v-if="testingModel" role="status" class="hint mt-0!">
+              正在测试文本模型，请稍候…
+            </p>
+            <div
+              v-if="modelTestResult"
+              :role="modelTestResult.ok ? 'status' : 'alert'"
+              class="alert alert-soft py-2.5 text-[13px]"
+              :class="modelTestResult.ok ? 'alert-success' : 'alert-error'">
+              <span>
+                {{ modelTestResult.message }} · {{ modelTestResult.model }} ·
+                {{ (modelTestResult.elapsed_ms / 1000).toFixed(2) }} 秒
+              </span>
+            </div>
+          </form>
+        </div>
       </section>
+
       <section
         id="settings-panel-cover"
         v-show="activeCloudSection === 'cover'"
         role="tabpanel"
         aria-labelledby="settings-tab-cover"
-        class="card card-border bg-base-100 settings-card settings-model-card">
-        <form @submit.prevent="saveImageConnection">
-          <label for="image-base-url">Base URL</label>
-          <input id="image-base-url" v-model="config.image_base_url" type="url" required
-            placeholder="https://api.example.com/v1" />
-          <p class="hint">填写服务要求的 API Base URL（包含版本前缀，例如 /v1，不含 /images/edits）。请求会上传选中的商品参考图。</p>
-          <label for="image-api-key">API Key · {{ imageKeyConfigured ? "已配置" : "未配置" }}</label>
-          <SecretInput id="image-api-key" v-model="imageKey" :saved="imageKeyConfigured"
-            secret-name="image_generation_api_key" :preview="imageKeyPreview" :disabled="busy"
-            placeholder="填写独立生图服务的 API Key" />
-          <p class="hint">密钥单独保存到 Windows 凭据管理器，不与文本剪辑模型共用。</p>
-          <div class="settings-model-fields">
-            <div>
-              <label for="image-model">模型 API ID</label>
-              <input id="image-model" v-model="config.image_model" required maxlength="100" />
-            </div>
-            <div>
-              <label for="image-timeout">请求等待时间 / 秒</label>
-              <input id="image-timeout" v-model.number="config.image_timeout_seconds"
-                type="number" min="30" max="900" required />
-            </div>
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="min-w-0">
+            <h2>封面生图</h2>
+            <p>使用独立 OpenAI Images API 兼容服务生成 3:4 竖版商品封面，密钥独立保存。</p>
           </div>
-          <p class="hint">封面固定输出 3:4 竖版图片。图片生成会产生服务调用费用，任务可在后台查看状态。</p>
-          <div class="settings-actions">
-            <button class="btn btn-primary" :disabled="busy || !connected">保存封面生图</button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span v-if="sectionMeta.cover.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.cover.status)">
+              {{ statusLabel(sectionMeta.cover.status) }}
+            </span>
           </div>
-        </form>
+        </div>
+        <div class="settings-card-body">
+          <form class="settings-form" @submit.prevent="saveImageConnection">
+            <div class="settings-field">
+              <label for="image-base-url">Base URL</label>
+              <input
+                id="image-base-url"
+                v-model="config.image_base_url"
+                type="url"
+                required
+                placeholder="https://api.example.com/v1" />
+              <p class="hint">填写 API Base URL（含版本前缀如 /v1，不含 /images/edits），请求会上传选中的商品参考图。</p>
+            </div>
+
+            <div class="settings-field">
+              <label for="image-api-key">
+                <span>API Key</span>
+                <span class="secret-field-status" :class="{ 'is-configured': imageKeyConfigured }">
+                  {{ imageKeyConfigured ? "已配置" : "未配置" }}
+                </span>
+              </label>
+              <SecretInput
+                id="image-api-key"
+                v-model="imageKey"
+                :saved="imageKeyConfigured"
+                secret-name="image_generation_api_key"
+                :preview="imageKeyPreview"
+                :disabled="busy"
+                placeholder="填写独立生图服务的 API Key" />
+              <p class="hint">单独保存在 Windows 凭据管理器，不与文本或语音模型共用。</p>
+            </div>
+
+            <div class="settings-model-fields">
+              <div class="settings-field">
+                <label for="image-model">模型 API ID</label>
+                <input id="image-model" v-model="config.image_model" required maxlength="100" />
+              </div>
+              <div class="settings-field">
+                <label for="image-timeout">等待时间 / 秒</label>
+                <input
+                  id="image-timeout"
+                  v-model.number="config.image_timeout_seconds"
+                  type="number"
+                  min="30"
+                  max="900"
+                  required />
+              </div>
+            </div>
+
+            <div class="settings-card-footer">
+              <p class="settings-footer-note">生图会产生服务调用费用，任务状态可在后台任务页查看。</p>
+              <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" :disabled="busy || !connected">保存封面生图</button>
+              </div>
+            </div>
+          </form>
+        </div>
       </section>
+
       <section
         id="settings-panel-asr"
         v-show="activeCloudSection === 'asr'"
         role="tabpanel"
         aria-labelledby="settings-tab-asr"
-        class="card card-border bg-base-100 settings-card settings-model-card">
-        <form @submit.prevent="saveAsrConnection">
-          <label for="asr-base-url">Base URL</label>
-          <input
-            id="asr-base-url"
-            v-model="config.asr_base_url"
-            type="url"
-            required
-            placeholder="https://dashscope.aliyuncs.com" />
-          <p class="hint">
-            使用 Qwen 原生多模态音频接口的服务地址，不含完整识别接口路径。
-          </p>
-          <label for="asr-api-key">
-            API Key · {{ asrKeyConfigured ? "已配置" : "未配置" }}
-          </label>
-          <SecretInput
-            id="asr-api-key"
-            v-model="asrKey"
-            :saved="asrKeyConfigured"
-            secret-name="asr_api_key"
-            :preview="asrKeyPreview"
-            :disabled="busy"
-            placeholder="填写语音识别服务的 API Key" />
-          <p class="hint">
-            仅用于语音识别，需单独保存。输入新密钥可替换，留空保留已保存的密钥。
-          </p>
-          <div class="settings-model-fields">
-            <div>
-              <label for="asr-model">模型 API ID</label>
-              <input id="asr-model" v-model="config.asr_model" required maxlength="100"
-                placeholder="qwen-audio-3.1-asr-flash" />
-            </div>
-            <div>
-              <label for="asr-timeout">请求等待时间 / 秒</label>
-              <input id="asr-timeout" v-model.number="config.asr_timeout_seconds"
-                type="number" min="30" max="900" required />
-            </div>
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="min-w-0">
+            <h2>语音识别模型</h2>
+            <p>使用 Qwen 原生多模态音频接口提取带句级时间戳的全量口播（每段最多 2 分钟）。</p>
           </div>
-          <p class="hint">
-            默认 300
-            秒。新分析和失败任务重试使用保存后的语音配置，进行中的任务保持提交时配置。
-          </p>
-          <p class="hint">
-            每段音频最多 2
-            分钟；模型必须支持此接口并返回句级时间戳，只有整段文本时无法精确粗剪。
-          </p>
-          <div class="settings-actions">
-            <button class="btn btn-primary" :disabled="busy || !connected">
-              保存语音模型
-            </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span v-if="sectionMeta.asr.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.asr.status)">
+              {{ statusLabel(sectionMeta.asr.status) }}
+            </span>
           </div>
-        </form>
+        </div>
+        <div class="settings-card-body">
+          <form class="settings-form" @submit.prevent="saveAsrConnection">
+            <div class="settings-field">
+              <label for="asr-base-url">Base URL</label>
+              <input
+                id="asr-base-url"
+                v-model="config.asr_base_url"
+                type="url"
+                required
+                placeholder="https://dashscope.aliyuncs.com" />
+              <p class="hint">填写语音识别服务域名地址，不含完整识别接口路径。</p>
+            </div>
+
+            <div class="settings-field">
+              <label for="asr-api-key">
+                <span>API Key</span>
+                <span class="secret-field-status" :class="{ 'is-configured': asrKeyConfigured }">
+                  {{ asrKeyConfigured ? "已配置" : "未配置" }}
+                </span>
+              </label>
+              <SecretInput
+                id="asr-api-key"
+                v-model="asrKey"
+                :saved="asrKeyConfigured"
+                secret-name="asr_api_key"
+                :preview="asrKeyPreview"
+                :disabled="busy"
+                placeholder="填写语音识别服务的 API Key" />
+              <p class="hint">仅用于语音识别，需单独保存；输入新密钥可替换，留空保留原值。</p>
+            </div>
+
+            <div class="settings-model-fields">
+              <div class="settings-field">
+                <label for="asr-model">模型 API ID</label>
+                <input
+                  id="asr-model"
+                  v-model="config.asr_model"
+                  required
+                  maxlength="100"
+                  placeholder="qwen-audio-3.1-asr-flash" />
+              </div>
+              <div class="settings-field">
+                <label for="asr-timeout">等待时间 / 秒</label>
+                <input
+                  id="asr-timeout"
+                  v-model.number="config.asr_timeout_seconds"
+                  type="number"
+                  min="30"
+                  max="900"
+                  required />
+              </div>
+            </div>
+
+            <div class="settings-card-footer">
+              <p class="settings-footer-note">模型需返回句级时间戳；新分析与失败重试生效，进行中任务沿用提交快照。</p>
+              <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" :disabled="busy || !connected">
+                  保存语音模型
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       </section>
+
       <section
         id="settings-panel-oss"
         v-show="activeCloudSection === 'oss'"
         role="tabpanel"
         aria-labelledby="settings-tab-oss"
-        class="card card-border bg-base-100 settings-card">
-        <form @submit.prevent="saveSettings">
-          <p class="hint">
-            语音识别使用私有 Bucket
-            的音频与临时签名地址，请为音频对象配置生命周期清理。
-          </p>
-          <label for="oss-endpoint">OSS Endpoint</label>
-          <input
-            id="oss-endpoint"
-            v-model="config.oss_endpoint"
-            placeholder="https://oss-cn-beijing.aliyuncs.com" />
-          <div>
-            <label for="oss-bucket">OSS Bucket</label>
-            <input
-              id="oss-bucket"
-              v-model="config.oss_bucket"
-              placeholder="私有 Bucket 名称" />
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="min-w-0">
+            <h2>OSS 存储</h2>
+            <p>语音识别依赖私有 Bucket 上传分段音频并生成临时签名地址，建议配置 7 天生命周期自动清理。</p>
           </div>
-          <div class="secret-fields">
-            <div
-              v-for="field in ossSecretFields"
-              :key="field.name"
-              class="secret-field">
-              <label :for="field.name">
-                {{ field.label }}
-                <span class="secret-field-status">
-                  {{ secrets[field.name] ? "已配置" : "未配置" }}
-                </span>
-              </label>
-              <div class="secret-field-controls">
-                <SecretInput
-                  :id="field.name"
-                  v-model="secretDrafts[field.name]"
-                  :saved="Boolean(secrets[field.name])"
-                  :secret-name="field.name"
-                  :preview="secretPreviews[field.name] || ''"
-                  :disabled="busy"
-                  :placeholder="field.placeholder" />
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span v-if="sectionMeta.oss.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.oss.status)">
+              {{ statusLabel(sectionMeta.oss.status) }}
+            </span>
+          </div>
+        </div>
+        <div class="settings-card-body">
+          <form class="settings-form" @submit.prevent="saveSettings">
+            <div class="settings-field">
+              <label for="oss-endpoint">OSS Endpoint</label>
+              <input
+                id="oss-endpoint"
+                v-model="config.oss_endpoint"
+                placeholder="https://oss-cn-beijing.aliyuncs.com" />
+            </div>
+
+            <div class="settings-field">
+              <label for="oss-bucket">OSS Bucket</label>
+              <input
+                id="oss-bucket"
+                v-model="config.oss_bucket"
+                placeholder="私有 Bucket 名称" />
+            </div>
+
+            <div class="secret-fields">
+              <div
+                v-for="field in ossSecretFields"
+                :key="field.name"
+                class="settings-field secret-field">
+                <label :for="field.name">
+                  <span>{{ field.label }}</span>
+                  <span class="secret-field-status" :class="{ 'is-configured': Boolean(secrets[field.name]) }">
+                    {{ secrets[field.name] ? "已配置" : "未配置" }}
+                  </span>
+                </label>
+                <div class="secret-field-controls">
+                  <SecretInput
+                    :id="field.name"
+                    v-model="secretDrafts[field.name]"
+                    :saved="Boolean(secrets[field.name])"
+                    :secret-name="field.name"
+                    :preview="secretPreviews[field.name] || ''"
+                    :disabled="busy"
+                    :placeholder="field.placeholder" />
+                </div>
               </div>
             </div>
-          </div>
-          <div class="settings-actions">
-            <button type="button" class="btn" :disabled="!canTestOss" @click="testOssConnection">
-              {{ testingOss ? "测试中…" : "测试 OSS" }}
-            </button>
-            <button class="btn btn-primary" :disabled="busy || testingOss || !connected">
-              保存 OSS 配置
-            </button>
-          </div>
-          <p class="hint">测试会上传一个很小的测试对象，按 Bucket 生命周期规则清理；不保存表单，不上传用户音视频。最长等待 30 秒。</p>
-          <p v-if="testingOss" role="status" class="hint">正在测试 OSS，请稍候…</p>
-          <div v-if="ossTestResult" :role="ossTestResult.ok ? 'status' : 'alert'" class="alert alert-soft mt-3 text-sm"
-            :class="ossTestResult.ok ? 'alert-success' : 'alert-error'">
-            <span>{{ ossTestResult.message }} · {{ (ossTestResult.elapsed_ms / 1000).toFixed(1) }} 秒</span>
-          </div>
-        </form>
+
+            <div class="settings-card-footer">
+              <p class="settings-footer-note">
+                测试仅上传极小测试对象并由生命周期清理，不保存表单或上传音视频（最多等待 30 秒）。
+              </p>
+              <div class="settings-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  :disabled="!canTestOss"
+                  @click="testOssConnection">
+                  <span
+                    v-if="testingOss"
+                    class="loading loading-spinner loading-xs"
+                    aria-hidden="true"></span>
+                  {{ testingOss ? "测试中…" : "测试 OSS" }}
+                </button>
+                <button class="btn btn-sm btn-primary" :disabled="busy || testingOss || !connected">
+                  保存 OSS 配置
+                </button>
+              </div>
+            </div>
+
+            <p v-if="testingOss" role="status" class="hint mt-0!">正在测试 OSS，请稍候…</p>
+            <div
+              v-if="ossTestResult"
+              :role="ossTestResult.ok ? 'status' : 'alert'"
+              class="alert alert-soft py-2.5 text-[13px]"
+              :class="ossTestResult.ok ? 'alert-success' : 'alert-error'">
+              <span>{{ ossTestResult.message }} · {{ (ossTestResult.elapsed_ms / 1000).toFixed(1) }} 秒</span>
+            </div>
+          </form>
+        </div>
       </section>
+
       <section
         id="settings-panel-douyin"
         v-show="activeCloudSection === 'douyin'"
         role="tabpanel"
         aria-labelledby="settings-tab-douyin"
-        class="card card-border bg-base-100 settings-card">
-        <div class="settings-card-heading">
-          <h2 class="card-title">
-            抖音登录
-            <span class="secret-field-status">
-              {{ secrets.douyin_cookie ? "已配置" : "未配置" }}
-            </span>
-          </h2>
-          <p>{{ desktopDouyinLogin ? "用手机抖音扫描官方页面上的二维码，登录状态会自动保存。" : "请在 Windows 桌面应用中扫码，也可手动填写 Cookie。" }}</p>
-        </div>
-        <form class="secret-field" @submit.prevent="saveDouyinCookie">
-          <label for="douyin-cookie">抖音登录 Cookie</label>
-          <div class="secret-field-controls flex-col items-stretch! sm:flex-row sm:items-center!">
-            <SecretInput
-              id="douyin-cookie"
-              v-model="douyinCookie"
-              :saved="Boolean(secrets.douyin_cookie)"
-              secret-name="douyin_cookie"
-              :preview="secretPreviews.douyin_cookie || ''"
-              :disabled="busy || scanningDouyin"
-              placeholder="粘贴 Cookie 请求头内容" />
-            <div class="flex shrink-0 flex-wrap gap-2">
-              <button type="submit" class="btn" :disabled="busy || scanningDouyin || !connected || !douyinCookie.trim()">
-                保存 Cookie
-              </button>
-              <button
-                v-if="desktopDouyinLogin"
-                type="button"
-                class="btn btn-primary"
-                :disabled="busy || !connected || scanningDouyin"
-                @click="openDouyinScan">
-                <span v-if="scanningDouyin" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-                {{ scanningDouyin ? "等待扫码…" : secrets.douyin_cookie ? "重新扫码登录" : "扫码登录" }}
-              </button>
-            </div>
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="min-w-0">
+            <h2>抖音登录</h2>
+            <p>{{ desktopDouyinLogin ? "用手机抖音扫描官方页面二维码自动保存登录态，也可手动粘贴 Cookie。" : "请在 Windows 桌面应用中扫码，也可手动填写 Cookie。" }}</p>
           </div>
-          <p v-if="desktopDouyinLogin && (scanningDouyin || douyinScanMessage)" class="hint mt-2" role="status">
-            {{ scanningDouyin ? "请在抖音官网窗口扫码，关闭该窗口可取消。" : douyinScanMessage }}
-          </p>
-        </form>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span v-if="sectionMeta.douyin.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.douyin.status)">
+              {{ statusLabel(sectionMeta.douyin.status) }}
+            </span>
+          </div>
+        </div>
+        <div class="settings-card-body">
+          <form class="settings-form" @submit.prevent="saveDouyinCookie">
+            <div class="settings-field secret-field">
+              <label for="douyin-cookie">抖音登录 Cookie</label>
+              <div class="secret-field-controls flex-col items-stretch! sm:flex-row sm:items-center!">
+                <SecretInput
+                  id="douyin-cookie"
+                  v-model="douyinCookie"
+                  :saved="Boolean(secrets.douyin_cookie)"
+                  secret-name="douyin_cookie"
+                  :preview="secretPreviews.douyin_cookie || ''"
+                  :disabled="busy || scanningDouyin"
+                  placeholder="粘贴 Cookie 请求头内容" />
+                <div class="flex shrink-0 flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    class="btn btn-sm btn-outline"
+                    :disabled="busy || scanningDouyin || !connected || !douyinCookie.trim()">
+                    保存 Cookie
+                  </button>
+                  <button
+                    v-if="desktopDouyinLogin"
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    :disabled="busy || !connected || scanningDouyin"
+                    @click="openDouyinScan">
+                    <span v-if="scanningDouyin" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                    {{ scanningDouyin ? "等待扫码…" : secrets.douyin_cookie ? "重新扫码登录" : "扫码登录" }}
+                  </button>
+                </div>
+              </div>
+              <p class="hint">用于直播商品监听与商品详情查询，保存后对新启动的直播监控场次生效。</p>
+              <p v-if="desktopDouyinLogin && (scanningDouyin || douyinScanMessage)" class="hint text-primary!" role="status">
+                {{ scanningDouyin ? "请在抖音官网窗口扫码，关闭该窗口可取消。" : douyinScanMessage }}
+              </p>
+            </div>
+          </form>
+        </div>
       </section>
+
       <section
         v-if="activeCloudSection === 'product-platform'"
         id="settings-panel-product-platform"
         role="tabpanel"
         aria-labelledby="settings-tab-product-platform">
-        <div class="card card-border bg-base-100 min-w-0">
-          <div class="border-b border-base-300 px-5 py-4 sm:px-7">
+        <div class="settings-card min-w-0">
+          <div class="border-b border-[var(--app-border)] px-5 py-3.5 sm:px-[22px]">
             <nav class="grid w-full max-w-sm grid-cols-3 gap-1 rounded-field bg-base-200 p-1" aria-label="商品平台">
-              <button v-for="platform in productPlatforms" :key="platform.id" type="button"
+              <button
+                v-for="platform in productPlatforms"
+                :key="platform.id"
+                type="button"
                 class="btn btn-sm min-w-0 px-2"
                 :class="activeProductPlatform === platform.id ? 'btn-active bg-base-100 text-primary' : 'btn-ghost text-base-content/70'"
                 :aria-pressed="activeProductPlatform === platform.id"
@@ -672,11 +911,28 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.settings-model-actions {
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  padding: 1.5rem 0 0;
+.cloud-page-heading {
+  margin-bottom: 18px;
+}
+
+.cloud-page-heading h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.cloud-page-subtitle {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tab-status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
 }
 </style>

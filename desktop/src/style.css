@@ -833,133 +833,195 @@ main.workspace-main { display: flex; flex-direction: column; height: 100dvh; box
 .confirm-popover-actions .btn { min-width: 72px; }
 
 
-.settings-panel > .intro-strip { font-size: 14px; line-height: 1.7; }
-.settings-panel .settings-card-heading h2 { font-size: 18px; }
-.settings-panel .settings-card-heading p { font-size: 14px; }
-.settings-panel .settings-card h3 { font-size: 16px; }
-.settings-panel .settings-card label { font-size: 14px; }
-.settings-panel .hint { font-size: 14px; }
+.settings-panel > .intro-strip { font-size: 13px; line-height: 1.6; }
 
 .settings-tabs {
-  display:flex;
-  gap:6px;
-  margin:22px 0 16px;
-  overflow-x:auto;
-  border-bottom:1px solid var(--app-border);
+  display: flex;
+  gap: 4px;
+  margin: 0 0 16px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--app-border);
 }
 
 .settings-tabs button {
-  flex:none;
-  padding:11px 14px 10px;
-  border-bottom:2px solid transparent;
-  background:transparent;
-  color:var(--text-muted);
-  font-size:14px;
-  white-space:nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 9px 13px;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
 }
 
 .settings-tabs button:hover {
-  color:var(--text);
-  background:var(--surface-soft);
+  color: var(--text);
+  background: var(--surface-soft);
 }
 
 .settings-tabs button.active {
-  border-bottom-color:var(--color-primary);
-  color:var(--text);
-  font-weight:600;
+  border-bottom-color: var(--color-primary);
+  color: var(--color-base-content);
+  font-weight: 600;
 }
 
 .cloud-settings-panels > .settings-card {
-  margin:0;
+  margin: 0;
 }
 
 .settings-card {
   min-width: 0;
-  padding: 26px;
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--color-base-100);
 }
 
-.settings-card-heading {
+.settings-card-header {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 22px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 18px 22px 16px;
+  border-bottom: 1px solid var(--app-border);
 }
 
-.settings-model-card {
-  height: 100%;
+.settings-card-header h2 {
+  margin: 0;
+  color: var(--color-base-content);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
-.settings-model-card > form {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-}
-
-.settings-model-card .settings-actions {
-  margin-top: auto;
-  padding-top: 22px;
-}
-
-.settings-card-heading p {
+.settings-card-header p {
   margin: 4px 0 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
-.settings-card-heading + form > label:first-child {
-  margin-top: 0;
+.settings-card-body {
+  padding: 20px 22px;
+}
+
+.settings-form {
+  display: grid;
+  gap: 16px;
+}
+
+.settings-field {
+  min-width: 0;
+}
+
+.settings-field label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 6px;
+  color: var(--color-base-content);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.settings-card input:not([type="checkbox"]):not([type="radio"]) {
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--color-base-100);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.settings-panel .hint {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 .settings-model-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 9rem;
-  column-gap: 16px;
+  gap: 14px;
+}
+
+.settings-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--app-border);
+}
+
+.settings-footer-note {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 220px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
   justify-content: flex-end;
-  margin-top: 22px;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .settings-card .section-divider {
-  margin: 24px 0;
+  margin: 20px 0;
 }
 
 .checkbox-label {
-  display:flex;
-  align-items:center;
-  gap:10px
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .checkbox-label input {
-  width:auto
+  width: auto;
 }
 
 .secret-fields {
   display: grid;
-  gap: 18px;
-  margin-top: 22px;
+  gap: 16px;
 }
 
 .secret-field label {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 0;
+  margin: 0 0 6px;
 }
 
 .secret-field-status {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.secret-field-status.is-configured {
+  color: var(--color-success);
 }
 
 .secret-field-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .secret-input {
@@ -973,29 +1035,30 @@ main.workspace-main { display: flex; flex-direction: column; height: 100dvh; box
 }
 
 .secret-input-box input {
-  padding-right: 82px;
-  font-family: Consolas, monospace;
+  padding-right: 72px !important;
+  font-family: Consolas, "Cascadia Mono", monospace;
 }
 
 .secret-input-box .secret-eye,
 .secret-input-box .secret-copy {
   position: absolute;
-  right: 6px;
+  right: 5px;
   top: 50%;
   transform: translateY(-50%);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 5px;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
 }
 
 .secret-input-box .secret-eye {
-  right: 42px;
+  right: 36px;
 }
 
 .secret-input-box .secret-eye:hover:not(:disabled),
@@ -1006,8 +1069,8 @@ main.workspace-main { display: flex; flex-direction: column; height: 100dvh; box
 
 .secret-eye svg,
 .secret-copy svg {
-  width: 21px;
-  height: 21px;
+  width: 16px;
+  height: 16px;
 }
 
 .secret-copy-status {
@@ -1020,9 +1083,9 @@ main.workspace-main { display: flex; flex-direction: column; height: 100dvh; box
 }
 
 .secret-input-error {
-  margin: 6px 0 0;
+  margin: 5px 0 0;
   color: var(--color-error);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .secret-field-controls button {
@@ -1087,8 +1150,10 @@ main {
 }
 
 @media(max-width:600px) {
-  .settings-card {
-    padding: 18px;
+  .settings-card-header,
+  .settings-card-body {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 
   .settings-model-fields {

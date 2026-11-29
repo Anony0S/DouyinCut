@@ -16,19 +16,19 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="card-body w-full max-w-4xl gap-5 p-5 sm:p-7">
-    <div class="flex flex-wrap items-center justify-between gap-4">
+  <div class="card-body w-full max-w-4xl gap-4 px-4 py-5 sm:px-[22px]">
+    <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 class="text-xl! font-semibold">达多多</h2>
-        <p class="mt-1 text-sm text-base-content/70">在直播间的「绑定平台」中填写 ipId。</p>
+        <h2 class="m-0 text-[15px]! font-semibold">达多多</h2>
+        <p class="mt-1 mb-0 text-[13px] text-[var(--text-muted)]">在直播间的「绑定平台」中填写 ipId 即可同步本地商品目录。</p>
       </div>
-      <RouterLink class="btn btn-sm" to="/live-monitoring">前往直播监控</RouterLink>
+      <RouterLink class="btn btn-sm btn-outline shrink-0" to="/live-monitoring">前往直播监控</RouterLink>
     </div>
-    <div v-if="error" class="alert alert-soft alert-error text-sm" role="alert">{{ error }}</div>
-    <p v-else-if="!settings" class="text-sm text-base-content/70" role="status">正在读取商品目录…</p>
-    <div v-else-if="settings.rooms.length" class="overflow-x-auto rounded-box border border-base-300">
-      <table class="table table-sm">
-        <thead class="bg-base-200">
+    <div v-if="error" class="alert alert-soft alert-error py-2.5 text-[13px]" role="alert">{{ error }}</div>
+    <p v-else-if="!settings" class="m-0 text-[13px] text-[var(--text-muted)]" role="status">正在读取商品目录…</p>
+    <div v-else-if="settings.rooms.length" class="overflow-x-auto rounded-lg border border-[var(--app-border)]">
+      <table class="table table-sm text-[13px]">
+        <thead class="bg-[var(--surface-soft)]">
           <tr><th scope="col">直播间</th><th scope="col">商品数</th><th scope="col">最近同步</th></tr>
         </thead>
         <tbody>
@@ -40,6 +40,8 @@ onMounted(async () => {
         </tbody>
       </table>
     </div>
-    <p v-else class="rounded-box bg-base-200 p-4 text-sm text-base-content/70">暂无直播间绑定达多多。</p>
+    <p v-else class="m-0 rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-4 py-3 text-[13px] text-[var(--text-muted)]">
+      暂无直播间绑定达多多。
+    </p>
   </div>
 </template>

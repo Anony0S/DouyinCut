@@ -140,7 +140,7 @@ async function resetToAuto() {
   <li class="list-row">
     <div class="local-setting-copy">
       <div class="flex flex-wrap items-center gap-2">
-        <h2>剪映草稿目录</h2>
+        <h3>剪映草稿目录</h3>
         <span
           v-if="status?.source === 'custom' && status.exists"
           class="badge badge-soft badge-primary badge-sm">
@@ -157,19 +157,19 @@ async function resetToAuto() {
           未就绪
         </span>
       </div>
-      <p>生成剪映工程及同步封面缩略图时写入的草稿根目录，可选择自定义位置或自动探测剪映默认目录。</p>
+      <p>生成剪映工程及同步封面缩略图时写入的草稿根目录，支持自定义或自动探测默认位置。</p>
     </div>
 
     <div class="local-setting-actions">
       <button
-        class="btn btn-outline"
+        class="btn btn-sm btn-outline"
         type="button"
         :disabled="loading || busy || !status?.exists"
         @click="openDirectory">
         打开目录
       </button>
       <button
-        class="btn btn-outline"
+        class="btn btn-sm btn-outline"
         type="button"
         :disabled="loading || busy"
         @click="pickDirectory">
@@ -177,7 +177,7 @@ async function resetToAuto() {
       </button>
       <button
         v-if="desktop && !editing"
-        class="btn btn-ghost"
+        class="btn btn-sm btn-ghost"
         type="button"
         :disabled="loading || busy"
         @click="startManualEdit">
@@ -185,7 +185,7 @@ async function resetToAuto() {
       </button>
       <button
         v-if="status?.source === 'custom'"
-        class="btn btn-ghost"
+        class="btn btn-sm btn-ghost"
         type="button"
         :disabled="loading || busy"
         @click="resetToAuto">
@@ -194,7 +194,7 @@ async function resetToAuto() {
     </div>
 
     <div
-      class="local-setting-extra rounded-[10px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-3"
+      class="local-setting-extra rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5"
       aria-live="polite">
       <p v-if="loading" class="m-0 text-xs text-base-content/60">正在读取剪映草稿目录…</p>
       <template v-else-if="status">

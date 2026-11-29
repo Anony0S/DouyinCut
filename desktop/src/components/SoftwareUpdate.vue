@@ -53,7 +53,7 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
   <li class="list-row">
     <div class="local-setting-copy">
       <div class="update-heading">
-        <h2>版本更新</h2>
+        <h3>版本更新</h3>
         <span class="badge badge-ghost badge-sm update-version-badge">v{{ appVersion }}</span>
         <span v-if="status?.hasUpdate && status?.latestVersion" class="badge badge-soft badge-primary badge-sm update-version-badge">
           新版本 v{{ status.latestVersion }}
@@ -64,12 +64,12 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
       <p v-else-if="development">开发模式可以检查和下载更新，安装请使用正式安装版。</p>
     </div>
     <div class="local-setting-actions">
-      <button class="btn btn-outline" type="button" :disabled="!desktop || busy" @click="perform('check_for_update')">
+      <button class="btn btn-sm btn-outline" type="button" :disabled="!desktop || busy" @click="perform('check_for_update')">
         {{ status?.phase === 'checking' ? '检查中…' : '检查更新' }}
       </button>
-      <button v-if="canDownload" class="btn btn-primary" type="button" @click="perform('download_update')">下载 v{{ status?.latestVersion }}</button>
-      <button v-if="status?.phase === 'downloading'" class="btn btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
-      <button v-if="status?.phase === 'ready'" class="btn btn-primary" type="button" :disabled="development || busy" @click="install">退出并安装</button>
+      <button v-if="canDownload" class="btn btn-sm btn-primary" type="button" @click="perform('download_update')">下载 v{{ status?.latestVersion }}</button>
+      <button v-if="status?.phase === 'downloading'" class="btn btn-sm btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
+      <button v-if="status?.phase === 'ready'" class="btn btn-sm btn-primary" type="button" :disabled="development || busy" @click="install">退出并安装</button>
     </div>
     <div
       v-if="status?.message || error || notes.trim()"
@@ -130,9 +130,9 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
 }
 
 .update-panel {
-  padding: 12px 14px;
+  padding: 10px 14px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--surface-soft);
 }
 

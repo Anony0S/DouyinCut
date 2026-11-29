@@ -175,40 +175,56 @@ function confirmCleanup() {
 </script>
 
 <template>
-  <section class="mx-auto w-full min-w-0 max-w-[768px]">
+  <section class="local-settings-page mx-auto w-full min-w-0 max-w-[768px] pb-8">
     <div class="page-heading">
       <h1>本地设置</h1>
+      <p class="page-subtitle">管理界面外观、窗口启动行为、本地目录与软件更新。</p>
     </div>
 
-    <ul class="list local-settings-list">
-      <li class="list-row">
-        <div class="local-setting-copy">
-          <h2>工作目录管理</h2>
-          <p>打开当前工作数据目录，或重新选择存储位置（需要重启应用）。</p>
-        </div>
-        <div class="local-setting-actions">
-          <button class="btn btn-outline" type="button" @click="openWorkDirectory">打开目录</button>
-          <button class="btn btn-outline" type="button" @click="changeWorkDirectory">更换目录</button>
-        </div>
-      </li>
+    <div class="space-y-6">
+      <AppearanceSettings />
 
-      <JianyingDraftsSetting />
+      <WindowSettings />
 
-      <li class="list-row">
-        <div class="local-setting-copy">
-          <h2>清理未使用文件</h2>
-          <p>按文件存放天数清理应用生成文件，默认清理超过 7 天且未被引用的文件。</p>
+      <section class="local-settings-group" aria-labelledby="storage-group-title">
+        <div class="local-group-header">
+          <h2 id="storage-group-title" class="local-group-title">路径与存储</h2>
         </div>
-        <div class="local-setting-actions">
-          <button class="btn btn-outline" type="button" @click="confirmCleanup">清理文件</button>
+        <ul class="list local-settings-list">
+          <JianyingDraftsSetting />
+
+          <li class="list-row">
+            <div class="local-setting-copy">
+              <h3>工作目录管理</h3>
+              <p>打开当前工作数据目录，或重新选择存储位置（需要重启应用）。</p>
+            </div>
+            <div class="local-setting-actions">
+              <button class="btn btn-sm btn-outline" type="button" @click="openWorkDirectory">打开目录</button>
+              <button class="btn btn-sm btn-outline" type="button" @click="changeWorkDirectory">更换目录</button>
+            </div>
+          </li>
+
+          <li class="list-row">
+            <div class="local-setting-copy">
+              <h3>清理未使用文件</h3>
+              <p>按文件存放天数清理应用生成文件，默认清理超过 7 天且未被引用的文件。</p>
+            </div>
+            <div class="local-setting-actions">
+              <button class="btn btn-sm btn-outline" type="button" @click="confirmCleanup">清理文件</button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="local-settings-group" aria-labelledby="update-group-title">
+        <div class="local-group-header">
+          <h2 id="update-group-title" class="local-group-title">软件更新</h2>
         </div>
-      </li>
-
-      <SoftwareUpdate />
-    </ul>
-
-    <AppearanceSettings />
-    <WindowSettings />
+        <ul class="list local-settings-list">
+          <SoftwareUpdate />
+        </ul>
+      </section>
+    </div>
 
     <div v-if="dialog" class="modal modal-open local-settings-dialog" role="presentation">
       <section
@@ -283,42 +299,61 @@ function confirmCleanup() {
 
 <style scoped>
 .page-heading {
-  margin-bottom: 22px;
+  margin-bottom: 20px;
 }
 
 .page-heading h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.3;
 }
 
-:deep(.local-setting-copy p) {
+.page-subtitle {
   margin: 5px 0 0;
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-.local-settings-list {
+:deep(.local-group-header) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+:deep(.local-group-title) {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+:deep(.local-settings-list) {
   overflow: hidden;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--color-base-100);
 }
 
-.local-settings-list :deep(.list-row) {
+:deep(.local-settings-list .list-row) {
   display: grid;
   grid-auto-flow: row;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px 20px;
-  padding: 20px 24px;
+  gap: 12px 20px;
+  padding: 16px 20px;
 }
 
-.local-settings-list :deep(.list-row > *) {
+:deep(.local-settings-list .list-row > *) {
   grid-row-start: auto;
 }
 
-.local-settings-list :deep(.local-setting-extra) {
+:deep(.local-settings-list .local-setting-extra) {
   grid-column: 1 / -1;
   grid-row-start: 2;
   min-width: 0;
@@ -328,9 +363,21 @@ function confirmCleanup() {
   min-width: 0;
 }
 
-:deep(.local-setting-copy h2) {
+:deep(.local-setting-copy h3),
+:deep(.local-setting-copy .local-setting-title) {
+  display: block;
   margin: 0;
-  font-size: 17px;
+  color: var(--color-base-content);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+:deep(.local-setting-copy p) {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 :deep(.local-setting-actions) {
@@ -349,23 +396,25 @@ function confirmCleanup() {
 
 .local-settings-dialog .modal-box h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 18px;
+  font-weight: 600;
 }
 
 .local-settings-dialog .modal-box p {
-  margin: 14px 0 0;
+  margin: 12px 0 0;
   color: var(--text-secondary);
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
 @media (max-width: 620px) {
-  .local-settings-list :deep(.list-row) {
+  :deep(.local-settings-list .list-row) {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 14px;
-    padding: 18px;
+    gap: 12px;
+    padding: 15px 16px;
   }
 
   :deep(.local-setting-actions) {

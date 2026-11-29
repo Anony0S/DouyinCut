@@ -7,11 +7,102 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
+from app.api import create_app
 from app.core.config import Settings
 from app.core.domain import Asset, Candidate, Product, Transcript
+from app.core.storage import Store
 from app.media.editing import build_plan
-from app.integrations.jianying.service import create_jianying_draft, draft_root
+from app.integrations.jianying.service import (
+    create_jianying_draft,
+    draft_root,
+    jianying_drafts_status,
+    save_configured_drafts_dir,
+)
 from app.media.processing import import_asset, run_process
+
+
+class JianyingDraftSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.settings = Settings(self.root / "data")
+        self.settings.prepare()
+        self.store = Store(self.settings.database)
+
+    def test_custom_dir_persists_ignores_env_and_resets_to_auto(self):
+        custom = self.root / "JianyingPro Drafts"
+        custom.mkdir()
+        env_dir = self.root / "env-ignored"
+        env_dir.mkdir()
+        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(env_dir)}):
+            saved = save_configured_drafts_dir(self.store, str(custom))
+            self.assertEqual(saved["source"], "custom")
+            self.assertTrue(saved["exists"])
+            self.assertEqual(saved["effective_dir"], str(custom.resolve()))
+            self.assertEqual(draft_root(self.store), custom.resolve())
+
+            # Removing the custom directory surfaces an actionable error instead of falling back silently.
+            custom.rmdir()
+            missing_status = jianying_drafts_status(self.store)
+            self.assertEqual(missing_status["source"], "custom")
+            self.assertFalse(missing_status["exists"])
+            with self.assertRaisesRegex(RuntimeError, "本地设置"):
+                draft_root(self.store)
+
+            # Clearing custom config restores auto-detection and still ignores env vars.
+            with patch("app.integrations.jianying.service.detected_default_draft_root", return_value=None):
+                cleared = save_configured_drafts_dir(self.store, None)
+                self.assertEqual(cleared["source"], "missing")
+                self.assertFalse(cleared["exists"])
+                self.assertIsNone(cleared["configured_dir"])
+                with self.assertRaisesRegex(RuntimeError, "本地设置"):
+                    draft_root(self.store)
+
+    def test_validation_rejects_relative_missing_and_file_paths(self):
+        with self.assertRaisesRegex(ValueError, "绝对路径"):
+            save_configured_drafts_dir(self.store, "relative/path")
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            save_configured_drafts_dir(self.store, str(self.root / "missing-dir"))
+        file_path = self.root / "not-a-dir.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "不是文件夹"):
+            save_configured_drafts_dir(self.store, str(file_path))
+
+    def test_jianying_drafts_settings_api_endpoints(self):
+        token = "test-session-token"
+        headers = {"X-Session-Token": token}
+        app = create_app(self.settings, token=token)
+        client = TestClient(app)
+        self.addCleanup(client.close)
+        custom = self.root / "Custom Drafts"
+        custom.mkdir()
+
+        response = client.put("/api/v1/settings/jianying-drafts", headers=headers, json={"drafts_dir": str(custom)})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["source"], "custom")
+        self.assertEqual(body["effective_dir"], str(custom.resolve()))
+
+        fetched = client.get("/api/v1/settings/jianying-drafts", headers=headers)
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json()["effective_dir"], str(custom.resolve()))
+
+        with patch("os.startfile", create=True) as mock_startfile, patch("os.name", "nt"):
+            opened = client.post("/api/v1/settings/jianying-drafts/open", headers=headers)
+            self.assertEqual(opened.status_code, 200)
+            self.assertEqual(opened.json(), {"opened": True, "path": str(custom.resolve())})
+            mock_startfile.assert_called_once_with(str(custom.resolve()))
+
+        invalid = client.put("/api/v1/settings/jianying-drafts", headers=headers,
+                             json={"drafts_dir": str(self.root / "nope")})
+        self.assertEqual(invalid.status_code, 422)
+
+        reset = client.put("/api/v1/settings/jianying-drafts", headers=headers, json={"drafts_dir": None})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIsNone(reset.json()["configured_dir"])
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "需要 FFmpeg 与 ffprobe")
@@ -47,9 +138,10 @@ class JianyingDraftTests(unittest.TestCase):
 
     def test_draft_has_separate_timeline_clips_and_private_media_copies(self):
         output_root = self.root / "jianying-projects"
-        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(output_root), "PATH": ""}), \
+        with patch.dict(os.environ, {"PATH": ""}), \
                 patch("app._vendor.pyJianYingDraft.local_materials.pymediainfo", None):
-            result = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings, "job_12345678")
+            result = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings, "job_12345678",
+                                           drafts_dir=output_root)
         draft_path = Path(result["draft_path"])
         content = json.loads((draft_path / "draft_info.json").read_text(encoding="utf-8"))
         metadata = json.loads((draft_path / "draft_meta_info.json").read_text(encoding="utf-8"))
@@ -87,8 +179,8 @@ class JianyingDraftTests(unittest.TestCase):
         self.assertEqual(content["materials"]["effects"], [])
         self.assertTrue(all(segment["clip"]["transform"]["y"] == -0.8
                             for segment in subtitle_track["segments"]))
-        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(output_root)}):
-            retried = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings, "job_12345678")
+        retried = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings, "job_12345678",
+                                        drafts_dir=output_root)
         self.assertEqual(retried, result)
         self.assertEqual(len(list((draft_path / "Resources").glob("*.mp4"))), 3)
 
@@ -102,10 +194,10 @@ class JianyingDraftTests(unittest.TestCase):
             if checkpoints == 2:
                 raise RuntimeError("cancel test")
 
-        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(output_root)}):
-            with self.assertRaisesRegex(RuntimeError, "cancel test"):
-                create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings,
-                                      "job_cancelled", checkpoint=stop_during_source_copy)
+        with self.assertRaisesRegex(RuntimeError, "cancel test"):
+            create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings,
+                                  "job_cancelled", checkpoint=stop_during_source_copy,
+                                  drafts_dir=output_root)
         self.assertEqual(list(output_root.iterdir()), [])
 
     def test_cover_is_copied_and_written_to_both_draft_metadata_files(self):
@@ -117,11 +209,11 @@ class JianyingDraftTests(unittest.TestCase):
         for reference, color in zip(references, ("blue", "green"), strict=True):
             run_process([self.settings.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
                          f"color=c={color}:s=240x160", "-frames:v", "1", str(reference)])
-        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(output_root), "PATH": ""}), \
+        with patch.dict(os.environ, {"PATH": ""}), \
                 patch("app._vendor.pyJianYingDraft.local_materials.pymediainfo", None):
             result = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings,
                                            "job_cover_test", cover_image_path=cover,
-                                           reference_image_paths=references)
+                                           reference_image_paths=references, drafts_dir=output_root)
         draft_path = Path(result["draft_path"])
         cover_copy = draft_path / "Resources" / "DouyinCut_cover.jpg"
         cover_resource = next((draft_path / "Resources" / "cover").glob("*.jpg"))
@@ -188,6 +280,5 @@ class JianyingDraftTests(unittest.TestCase):
 
     def test_override_directory_is_created(self):
         output_root = self.root / "configured" / "drafts"
-        with patch.dict(os.environ, {"DOUYINCUT_JIANYING_DRAFTS_DIR": str(output_root)}):
-            self.assertEqual(draft_root(), output_root.resolve())
+        self.assertEqual(draft_root(override=output_root), output_root.resolve())
         self.assertTrue(output_root.is_dir())

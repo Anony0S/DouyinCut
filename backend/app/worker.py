@@ -152,7 +152,8 @@ class Worker:
             result = create_jianying_draft(plan, assets, settings, job["id"],
                                            checkpoint=ctx.checkpoint, progress=ctx.progress,
                                            cover_image_path=Path(payload["cover_path"]) if payload.get("cover_path") else None,
-                                           reference_image_paths=tuple(Path(path) for path in payload.get("reference_paths", ())))
+                                           reference_image_paths=tuple(Path(path) for path in payload.get("reference_paths", ())),
+                                           store=store)
         elif job["kind"] == "analyze":
             from .ai.providers import CloudConfig, transcribe
             from .ai.roughcut import (RoughcutRequest, TimeSelection, candidates_from_intervals,
@@ -303,7 +304,7 @@ class Worker:
             from .integrations.jianying.cover_sync import sync_pending_covers
             while not stop.wait(2):
                 try:
-                    sync_pending_covers()
+                    sync_pending_covers(self.store)
                 except Exception:
                     logger.exception("Failed to synchronize Jianying cover thumbnails")
 

@@ -295,22 +295,25 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let _ = main_thread_app.run_on_main_thread(move || restore_main_window(&restore_app));
         })
         .map_err(std::io::Error::other)?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let launched_by_autostart = args
+        .iter()
+        .any(|arg| arg == crate::window_preferences::AUTOSTART_ARG);
     let preferences_path = app.path().app_config_dir()?.join("window-preferences.json");
-    app.manage(crate::window_preferences::WindowPreferencesHost::load(preferences_path)?);
+    app.manage(crate::window_preferences::WindowPreferencesHost::load(
+        preferences_path,
+        launched_by_autostart,
+    )?);
     let appearance_path = app.path().app_config_dir()?.join("appearance-preferences.json");
     app.manage(crate::appearance_preferences::AppearanceHost::load(appearance_path)?);
     if cfg!(debug_assertions) {
         let mut config = app.config().app.windows[0].clone();
-        let (width, height) = app.state::<crate::window_preferences::WindowPreferencesHost>().startup_size().dimensions();
-        config.width = f64::from(width);
-        config.height = f64::from(height);
         config.visible = false;
         let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
-        app.state::<crate::window_preferences::WindowPreferencesHost>().restore_position(&window);
-        window.show()?;
+        app.state::<crate::window_preferences::WindowPreferencesHost>()
+            .apply_main_window_startup(&window, false);
         return Ok(());
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let config = if args.is_empty() {
         app.path().app_config_dir()?.join("workspace.json")
     } else {
@@ -345,45 +348,112 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(crate::workspace::WorkDirectoryHost::new(executable, config));
     let mut config = app.config().app.windows[0].clone();
     config.url = tauri::WebviewUrl::App("setup.html".into());
-    let (width, height) = app.state::<crate::window_preferences::WindowPreferencesHost>().startup_size().dimensions();
-    config.width = f64::from(width);
-    config.height = f64::from(height);
     // Keep the setup window hidden until the page knows whether user input is
     // required. WorkDirectorySetup shows it only for first-run selection or
     // directory repair; an already configured workspace opens the workbench
     // directly without flashing this intermediate window.
     config.visible = false;
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
-    app.state::<crate::window_preferences::WindowPreferencesHost>().restore_position(&window);
+    app.state::<crate::window_preferences::WindowPreferencesHost>()
+        .apply_setup_window_startup(&window);
     Ok(())
 }
 
-#[cfg(all(windows, not(debug_assertions)))]
-static TRAY_CLOSE_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
-
 pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == crate::product_window::LABEL {
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    preferences.capture_product_window(window);
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    preferences.flush_if_dirty();
+                }
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                    preferences.capture_product_window(window);
+                    preferences.flush_if_dirty();
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
     if !matches!(window.label(), "main" | "workbench") {
         return;
     }
+    let is_primary_window =
+        window.label() == "workbench" || (cfg!(debug_assertions) && window.label() == "main");
+
     if cfg!(debug_assertions) && matches!(event, tauri::WindowEvent::Destroyed) {
-        if let Some(products) = window.app_handle().get_webview_window(crate::product_window::LABEL) {
+        if let Some(products) = window
+            .app_handle()
+            .get_webview_window(crate::product_window::LABEL)
+        {
             let _ = products.destroy();
         }
     }
+
+    if is_primary_window {
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    preferences.capture_main_window(window);
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    preferences.flush_if_dirty();
+                }
+                _ => {}
+            }
+        }
+    }
+
     let tauri::WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
-    if let Some(preferences) = window.app_handle().try_state::<crate::window_preferences::WindowPreferencesHost>() {
-        if let Ok(position) = window.outer_position() {
-            preferences.save_position(position);
+
+    if is_primary_window {
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            preferences.capture_main_window(window);
+            preferences.flush_if_dirty();
         }
     }
+
     #[cfg(all(windows, not(debug_assertions)))]
     {
+        let close_behavior = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+            .map(|preferences| preferences.close_behavior())
+            .unwrap_or_default();
         api.prevent_close();
-        let _ = window.hide();
-        if !TRAY_CLOSE_NOTICE_SHOWN.swap(true, Ordering::SeqCst) {
-            show_tray_notice();
+        match close_behavior {
+            crate::window_preferences::CloseBehavior::Tray => {
+                let _ = window.hide();
+                let should_show_notice = window
+                    .app_handle()
+                    .try_state::<crate::window_preferences::WindowPreferencesHost>()
+                    .is_some_and(|preferences| preferences.mark_tray_notice_shown());
+                if should_show_notice {
+                    show_tray_notice();
+                }
+            }
+            crate::window_preferences::CloseBehavior::Exit => {
+                if window.label() == "workbench" {
+                    request_exit(window.app_handle());
+                } else {
+                    window.app_handle().exit(0);
+                }
+            }
         }
     }
     #[cfg(not(all(windows, not(debug_assertions))))]
@@ -439,6 +509,7 @@ pub fn complete_exit(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Res
     if app.try_state::<SessionHost>().is_none() {
         return Err("当前桌面会话尚未启动。".into());
     }
+    crate::window_preferences::save_all_window_states(&app);
     thread::spawn(move || {
         let result = app.state::<SessionHost>().shutdown();
         if let Err(message) = result {
@@ -458,6 +529,11 @@ fn restore_main_window(app: &tauri::AppHandle) {
     {
         let _ = window.unminimize();
         let _ = window.show();
+        if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
+            if preferences.take_pending_maximize() {
+                let _ = window.maximize();
+            }
+        }
         let _ = window.set_focus();
     }
 }
@@ -467,7 +543,7 @@ fn show_tray_notice() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
     };
-    let message: Vec<u16> = "关闭窗口只会将 DouyinCut 收起到系统托盘；已启动的后台工作会继续运行。单击或右键托盘图标，在菜单中选择“打开 DouyinCut”或“退出 DouyinCut”。图标也可能位于任务栏的隐藏图标列表中。尚未选择工作数据目录时，后台服务不会启动。"
+    let message: Vec<u16> = "关闭窗口只会将 DouyinCut 收起到系统托盘；已启动的后台工作会继续运行。单击或右键托盘图标，在菜单中选择“打开 DouyinCut”或“退出 DouyinCut”。图标也可能位于任务栏的隐藏图标列表中。可在「本地设置 → 窗口与启动」中修改关闭按钮行为。"
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -515,9 +591,6 @@ pub fn open_workbench(
     let mut config = app.config().app.windows[0].clone();
     config.url = tauri::WebviewUrl::External(url);
     config.label = "workbench".into();
-    let (width, height) = app.state::<crate::window_preferences::WindowPreferencesHost>().startup_size().dimensions();
-    config.width = f64::from(width);
-    config.height = f64::from(height);
     config.visible = false;
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)
         .map_err(|e| e.to_string())?
@@ -525,8 +598,9 @@ pub fn open_workbench(
         .on_navigation(move |url| url.origin().ascii_serialization() == origin)
         .build()
         .map_err(|e| e.to_string())?;
-    app.state::<crate::window_preferences::WindowPreferencesHost>().restore_position(&window);
-    window.show().map_err(|e| e.to_string())?;
+    let preferences = app.state::<crate::window_preferences::WindowPreferencesHost>();
+    let start_hidden = preferences.should_start_minimized_to_tray();
+    preferences.apply_main_window_startup(&window, start_hidden);
     app.manage(host);
     Ok(())
 }

@@ -181,7 +181,8 @@ def main():
             env['DOUYINCUT_' + key] = 'offline-fixture-never-submit'
         env['DOUYINCUT_FFMPEG'] = str(root / 'must-not-use-ffmpeg.exe')
         env['DOUYINCUT_FFPROBE'] = str(root / 'must-not-use-ffprobe.exe')
-        env['DOUYINCUT_JIANYING_DRAFTS_DIR'] = str(root / '剪映 草稿')
+        jianying_drafts_dir = root / '剪映 草稿'
+        jianying_drafts_dir.mkdir()
         source = root / '用户 原视频.mp4'
         run(tools.ffmpeg, '-y', '-f', 'lavfi', '-i',
             'color=c=red:s=160x120:r=30:d=3[a];color=c=blue:s=160x120:r=30:d=3[b];[a][b]concat=n=2:v=1:a=0',
@@ -280,7 +281,10 @@ def main():
             assert hashlib.sha256(source.read_bytes()).hexdigest() == original
             assert not list((work / 'exports').glob('*.partial'))
             
-            # Test JianYing draft generation with bundled templates
+            # Test JianYing draft generation with bundled templates via Local Settings API
+            configured_drafts = session.request('PUT', '/settings/jianying-drafts',
+                                                json={'drafts_dir': str(jianying_drafts_dir)})
+            assert configured_drafts['source'] == 'custom' and configured_drafts['exists']
             jianying_job = session.request('POST', '/plans/' + plan['id'] + '/jianying-drafts',
                                           json={'revision': approved['revision']})
             jianying = session.job(jianying_job['id'])['result']

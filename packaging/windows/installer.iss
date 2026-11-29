@@ -104,6 +104,9 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    // Remove current-user autostart registration if enabled
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DouyinCut');
+
     // Preserve work directory data, settings, and credentials
     // Work directory location is stored in user config, not in app directory
     // So uninstalling the app does NOT delete user data

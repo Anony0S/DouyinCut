@@ -49,9 +49,9 @@ def sync_pending_cover(draft: Path) -> bool:
     return True
 
 
-def sync_pending_covers() -> None:
+def sync_pending_covers(store=None) -> None:
     try:
-        root = draft_root()
+        root = draft_root(store)
     except RuntimeError:
         return
     for draft in root.glob("DC_*"):

@@ -35,6 +35,7 @@ from .projects.cover_prompts import CoverPromptDraft, change_cover_prompt, list_
 from .projects.service import (EditingDefaults, editing_defaults, save_editing_defaults, WorkspaceLayout,
                        workspace_layout, save_workspace_layout, ProjectDraft, delete_plan, delete_project, job_summary,
                        project_detail, project_list, save_draft)
+from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
 from .live_monitoring import (LiveClipOpen, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
 from .product_platform import ProductPlatformService
@@ -95,6 +96,10 @@ class CleanupRequest(Model):
 
 class LocalVideoRequest(Model):
     path: str = Field(min_length=1, max_length=32767)
+
+
+class JianyingDraftsSettingsRequest(Model):
+    drafts_dir: str | None = Field(default=None, max_length=32767)
 
 
 def create_app(settings: Settings | None = None, token: str | None = None, *, frontend_dir: Path | None = None):
@@ -224,6 +229,28 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except OSError as exc:
             raise HTTPException(409, f"打开工作目录失败：{exc}") from None
         return {"opened": True}
+
+    @app.get("/api/v1/settings/jianying-drafts")
+    def get_jianying_drafts_settings():
+        return jianying_drafts_status(store)
+
+    @app.put("/api/v1/settings/jianying-drafts")
+    def update_jianying_drafts_settings(body: JianyingDraftsSettingsRequest):
+        return save_configured_drafts_dir(store, body.drafts_dir)
+
+    @app.post("/api/v1/settings/jianying-drafts/open")
+    def open_jianying_drafts_directory():
+        try:
+            root = draft_root(store)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if os.name != "nt":
+            raise HTTPException(409, "打开剪映草稿目录仅支持 Windows")
+        try:
+            os.startfile(str(root))
+        except OSError as exc:
+            raise HTTPException(409, f"打开剪映草稿目录失败：{exc}") from None
+        return {"opened": True, "path": str(root)}
 
     @app.get("/api/v1/settings/cleanup-unused-files")
     def preview_cleanup(clear_expired_data: bool = False,

@@ -109,9 +109,6 @@ pub async fn workspace_action(window: tauri::WebviewWindow, action: String) -> R
                 let state = host.query("inspect", None)?;
                 if state["state"] != "ready" { return Ok(state); }
                 let work = state["path"].as_str().ok_or("缺少工作目录")?;
-                if let Ok(position) = window.outer_position() {
-                    app.state::<crate::window_preferences::WindowPreferencesHost>().save_position(position);
-                }
                 crate::session::open_workbench(app, &host.executable, Path::new(work), Some(&host.config))?;
                 window.destroy().map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({"state":"opened","path":work,"message":""}))
@@ -122,13 +119,14 @@ pub async fn workspace_action(window: tauri::WebviewWindow, action: String) -> R
 }
 
 #[cfg(windows)]
-fn pick_directory() -> Result<Option<PathBuf>, String> {
+fn pick_directory_with_title(title_text: &str, owner: Option<isize>) -> Result<Option<PathBuf>, String> {
     use windows_sys::Win32::{System::Com::*, UI::Shell::*};
     unsafe {
         let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         if initialized < 0 { return Err("无法打开 Windows 目录选择器。".into()); }
-        let title: Vec<u16> = "选择空目录或原位置的 DouyinCut 工作数据目录".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
         let info = BROWSEINFOW {
+            hwndOwner: owner.unwrap_or(0) as _,
             lpszTitle: title.as_ptr(),
             ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
             ..std::mem::zeroed()
@@ -149,9 +147,33 @@ fn pick_directory() -> Result<Option<PathBuf>, String> {
     }
 }
 
+#[cfg(windows)]
+fn pick_directory() -> Result<Option<PathBuf>, String> {
+    pick_directory_with_title("选择空目录或原位置的 DouyinCut 工作数据目录", None)
+}
+
 #[cfg(not(windows))]
 fn pick_directory() -> Result<Option<PathBuf>, String> {
     Err("目录选择仅支持 Windows。".into())
+}
+
+#[tauri::command]
+pub async fn pick_jianying_drafts_dir(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    crate::window_preferences::ensure_settings_window(&window)?;
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let selected = tauri::async_runtime::spawn_blocking(move || {
+            pick_directory_with_title("选择剪映草稿根目录", Some(owner))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        return Ok(selected.map(|path| path.to_string_lossy().into_owned()));
+    }
+    #[cfg(not(windows))]
+    {
+        Err("目录选择仅支持 Windows。".into())
+    }
 }
 
 #[tauri::command]

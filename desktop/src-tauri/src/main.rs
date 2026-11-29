@@ -31,6 +31,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             workspace::workspace_action,
             workspace::pick_source_video,
+            workspace::pick_jianying_drafts_dir,
             workspace::delete_workspace_config,
             workspace::relaunch,
             updates::check_for_update,
@@ -45,7 +46,8 @@ fn main() {
             appearance_preferences::get_appearance_preference,
             appearance_preferences::set_appearance_preference,
             window_preferences::get_window_preferences,
-            window_preferences::set_window_preferences
+            window_preferences::set_window_preferences,
+            window_preferences::reset_main_window
         ])
         .on_window_event(session::handle_window_event)
         .setup(session::setup)
@@ -53,7 +55,7 @@ fn main() {
     match application {
         Ok(app) => app.run(|handle, event| {
             if let tauri::RunEvent::Exit = event {
-                window_preferences::save_active_position(handle);
+                window_preferences::save_all_window_states(handle);
                 if let Some(instance) = handle.try_state::<instance::CurrentUserInstance>() {
                     instance.stop_activation_listener();
                 }

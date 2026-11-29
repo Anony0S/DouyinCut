@@ -27,6 +27,12 @@ pub async fn xingdongli_products_always_on_top(
     }
     if let Some(pinned) = pinned {
         window.set_always_on_top(pinned).map_err(|error| error.to_string())?;
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            preferences.set_product_window_always_on_top(pinned);
+        }
     }
     window.is_always_on_top().map_err(|error| error.to_string())
 }
@@ -61,15 +67,21 @@ pub async fn open_xingdongli_products(window: WebviewWindow, monitor_id: String)
     // The workbench and the catalog share the local origin and WebView2 profile.
     // The authenticated session cookie is already available to the catalog API.
     let origin = url.origin();
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+    let product_window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("星动力商品列表 · DouyinCut")
         .inner_size(820.0, 650.0)
         .min_inner_size(440.0, 420.0)
-        .center()
+        .visible(false)
         .on_navigation(move |target| target.origin() == origin && target.path() == PATH)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
         .map_err(|error| format!("无法打开星动力商品列表：{error}"))?;
+    if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
+        preferences.apply_product_window_startup(&product_window);
+    } else {
+        let _ = product_window.center();
+        let _ = product_window.show();
+    }
     Ok(())
 }
 

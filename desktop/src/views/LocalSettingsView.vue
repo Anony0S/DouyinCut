@@ -2,7 +2,9 @@
 import { computed, nextTick, onUnmounted, ref } from "vue";
 import { api, ApiError } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
+import JianyingDraftsSetting from "../components/JianyingDraftsSetting.vue";
 import SoftwareUpdate from "../components/SoftwareUpdate.vue";
+import WindowSettings from "../components/WindowSettings.vue";
 import { useProjectStore } from "../stores/project";
 import { useSessionStore } from "../stores/session";
 
@@ -190,6 +192,8 @@ function confirmCleanup() {
         </div>
       </li>
 
+      <JianyingDraftsSetting />
+
       <li class="list-row">
         <div class="local-setting-copy">
           <h2>清理未使用文件</h2>
@@ -204,6 +208,7 @@ function confirmCleanup() {
     </ul>
 
     <AppearanceSettings />
+    <WindowSettings />
 
     <div v-if="dialog" class="modal modal-open local-settings-dialog" role="presentation">
       <section

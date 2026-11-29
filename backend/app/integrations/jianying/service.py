@@ -28,27 +28,122 @@ _COVER_PATH_PLACEHOLDER = "##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904
 _COVER_DURATION_US = 5_000_000
 _COVER_SEGMENT_DURATION_US = 3_000_000
 _LOCAL_MEDIA_TYPE = 0
+_CONFIG_ID = "jianying_drafts"
 
 
-def draft_root() -> Path:
-    configured = os.environ.get("DOUYINCUT_JIANYING_DRAFTS_DIR", "").strip()
-    if configured:
-        path = Path(configured).expanduser().resolve()
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+def configured_drafts_dir(store) -> str | None:
+    if store is None:
+        return None
+    try:
+        raw = store.get("config", _CONFIG_ID).get("config", {}).get("drafts_dir")
+    except KeyError:
+        return None
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    return value or None
+
+
+def _is_accessible_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def detected_default_draft_root() -> Path | None:
     if sys.platform != "win32":
-        raise RuntimeError("剪映草稿目录仅支持 Windows；测试时可设置 DOUYINCUT_JIANYING_DRAFTS_DIR")
+        return None
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
-        raise RuntimeError("未找到 Windows 本地应用数据目录，请设置 DOUYINCUT_JIANYING_DRAFTS_DIR")
+        return None
     candidates = [
         Path(local_app_data) / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft",
         Path(local_app_data) / "Jianying" / "User Data" / "Projects" / "com.lveditor.draft",
     ]
     for path in candidates:
-        if path.is_dir():
-            return path
-    raise RuntimeError("未找到剪映草稿目录；请设置 DOUYINCUT_JIANYING_DRAFTS_DIR 为剪映的草稿根目录")
+        if _is_accessible_dir(path):
+            return path.resolve()
+    return None
+
+
+def jianying_drafts_status(store) -> dict:
+    configured = configured_drafts_dir(store)
+    detected = detected_default_draft_root()
+    detected_str = str(detected) if detected is not None else None
+    if configured is not None:
+        candidate = Path(configured)
+        exists = _is_accessible_dir(candidate)
+        return {
+            "configured_dir": configured,
+            "detected_dir": detected_str,
+            "effective_dir": configured,
+            "source": "custom",
+            "exists": exists,
+        }
+    if detected is not None:
+        return {
+            "configured_dir": None,
+            "detected_dir": detected_str,
+            "effective_dir": detected_str,
+            "source": "detected",
+            "exists": True,
+        }
+    return {
+        "configured_dir": None,
+        "detected_dir": None,
+        "effective_dir": None,
+        "source": "missing",
+        "exists": False,
+    }
+
+
+def save_configured_drafts_dir(store, drafts_dir: str | None) -> dict:
+    normalized: str | None = None
+    if drafts_dir is not None:
+        text = drafts_dir.strip()
+        if text:
+            candidate = Path(text).expanduser()
+            if not candidate.is_absolute():
+                raise ValueError("剪映草稿目录必须是绝对路径")
+            try:
+                exists = candidate.exists()
+                is_dir = candidate.is_dir()
+            except OSError:
+                raise ValueError("无法访问所选剪映草稿目录，请检查磁盘或权限后重试") from None
+            if exists and not is_dir:
+                raise ValueError("所选路径不是文件夹，请选择剪映草稿根目录")
+            if not is_dir:
+                raise ValueError("所选剪映草稿目录不存在，请检查路径后重试")
+            normalized = str(candidate.resolve())
+    data = {"id": _CONFIG_ID, "config": {"drafts_dir": normalized}}
+    with store.connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO objects VALUES ('config', ?, 1, ?, ?)",
+            (_CONFIG_ID, json.dumps(data, ensure_ascii=False), time.time()),
+        )
+    return jianying_drafts_status(store)
+
+
+def draft_root(store=None, *, override: Path | None = None) -> Path:
+    if override is not None:
+        path = Path(override).expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    configured = configured_drafts_dir(store)
+    if configured is not None:
+        path = Path(configured)
+        if not _is_accessible_dir(path):
+            raise RuntimeError(
+                f"已设置的剪映草稿目录不存在：{configured}；请在「本地设置 → 剪映草稿目录」中重新选择"
+            )
+        return path.resolve()
+    detected = detected_default_draft_root()
+    if detected is not None:
+        return detected
+    if sys.platform != "win32":
+        raise RuntimeError("未设置剪映草稿目录；请在「本地设置 → 剪映草稿目录」中选择草稿根目录")
+    raise RuntimeError("未找到剪映默认草稿目录；请在「本地设置 → 剪映草稿目录」中手动选择剪映的草稿根目录")
 
 
 def _draft_name(name: str, plan: Plan, job_id: str) -> str:
@@ -123,8 +218,9 @@ def _build_cover_draft(image: VideoMaterial, draft_id: str) -> dict:
 def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settings,
                           job_id: str, checkpoint=None, progress=None,
                           cover_image_path: Path | None = None,
-                          reference_image_paths: tuple[Path, ...] = ()) -> dict:
-    root = draft_root()
+                          reference_image_paths: tuple[Path, ...] = (),
+                          *, store=None, drafts_dir: Path | None = None) -> dict:
+    root = draft_root(store, override=drafts_dir)
     source_asset = assets[plan.clips[0].source_asset_id]
     name = _draft_name(source_asset.name, plan, job_id)
     draft_path = root / name

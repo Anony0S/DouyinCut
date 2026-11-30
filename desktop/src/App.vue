@@ -7,6 +7,7 @@ import { useProjectStore } from './stores/project'
 import { createWorkspace, provideWorkspace } from './workspace'
 import { provideVideoImport } from './composables/useVideoImport'
 import LiveIcon from './components/live/LiveIcon.vue'
+import WindowTitlebar from './components/WindowTitlebar.vue'
 import { hasUnsavedChanges as hasRegisteredUnsavedChanges } from './exit-guards'
 import { jobsApi } from './services/jobs'
 import { api } from './api'
@@ -100,11 +101,14 @@ async function beginExit() {
     if(!tauri) throw new Error('无法连接桌面退出控制')
     if(exitIntent.value==='update') {
       assertNoRecording(await api<LiveMonitor[]>('/live/monitors'))
+      workspace.stop()
       await tauri.invoke('install_update')
     } else {
+      workspace.stop()
       await tauri.invoke('complete_exit')
     }
   } catch(cause) {
+    workspace.start()
     exiting.value=false
     exitRequestActive.value=false
     exitPrompt.value=exitIntent.value==='update'?'update':'activity'
@@ -133,6 +137,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
 </script>
 <template>
   <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <WindowTitlebar title="DouyinCut · 服装直播剪辑" />
     <aside class="sidebar">
       <div class="brand"><span class="brand-icon">D</span><div>DouyinCut<small>服装直播剪辑工作台</small></div></div>
       <div class="nav-label">工作空间</div>
@@ -190,7 +195,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
         <h2 id="exit-title">{{ exitPrompt==='drafts'?'有未保存的修改':exitPrompt==='update'?'退出并安装更新？':activeCloudJobs?'退出并暂停当前任务？':'退出并暂停本地任务？' }}</h2>
         <p id="exit-description" v-if="exitPrompt==='drafts'">当前项目、片段方案或设置中有未保存内容。可以返回保存，或明确放弃这些修改后退出。</p>
         <template v-else-if="exitPrompt==='update'">
-          <p id="exit-description">应用将安全退出，然后打开安装程序。请完成安装后重新打开应用，项目数据、原始视频和云端连接设置会保留。</p>
+          <p id="exit-description">应用将安全退出并自动覆盖安装新版本，安装完成后将自动重新打开应用。项目数据、原始视频和云端连接设置会保留。</p>
           <p v-if="updateActiveJobs">当前有 {{ updateActiveJobs }} 项后台任务。退出会暂停本地工作并中断本机等待；未完成的云端请求重新打开后可能直接重发，产生额外费用。</p>
         </template>
         <template v-else>

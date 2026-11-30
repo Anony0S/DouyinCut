@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import LiveIcon from '../components/live/LiveIcon.vue'
+import WindowTitlebar from '../components/WindowTitlebar.vue'
 import ProductSearchCard from '../components/product/ProductSearchCard.vue'
 import { isXingdongliAuthError, productPlatformApi, type PlatformProduct, type XingdongliProductSort } from '../services/productPlatform'
 
@@ -73,7 +74,9 @@ onMounted(() => { void search(); void updatePin() })
 </script>
 
 <template>
-  <div role="main" class="mx-auto flex h-dvh max-w-[100rem] flex-col gap-3.5 px-3 py-3.5 sm:gap-4 sm:px-5 sm:py-5 lg:gap-5 lg:px-6 lg:py-6">
+  <div class="h-dvh pt-[var(--titlebar-height)]">
+    <WindowTitlebar title="星动力商品列表 · DouyinCut" />
+    <div role="main" class="mx-auto flex h-full max-w-[100rem] flex-col gap-3.5 px-3 py-3.5 sm:gap-4 sm:px-5 sm:py-5 lg:gap-5 lg:px-6 lg:py-6">
     <header class="mb-0! flex shrink-0 flex-wrap items-center justify-between gap-2.5">
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
         <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-content shadow-sm sm:size-11">
@@ -149,5 +152,6 @@ onMounted(() => { void search(); void updatePin() })
           @click="search(page.start + page.length, submittedKeyword)">下一页<LiveIcon name="sidebar-expand" class="size-4" /></button>
       </nav>
     </template>
+    </div>
   </div>
 </template>

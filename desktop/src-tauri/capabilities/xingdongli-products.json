@@ -7,5 +7,13 @@
     "urls": ["http://127.0.0.1:*/xingdongli-products.html"]
   },
   "windows": ["xingdongli-products"],
-  "permissions": ["allow-read-appearance-preference", "allow-xingdongli-products-always-on-top"]
+  "permissions": [
+    "allow-read-appearance-preference",
+    "allow-xingdongli-products-always-on-top",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized"
+  ]
 }

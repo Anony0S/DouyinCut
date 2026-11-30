@@ -69,6 +69,7 @@ pub async fn open_xingdongli_products(window: WebviewWindow, monitor_id: String)
     let origin = url.origin();
     let product_window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("星动力商品列表 · DouyinCut")
+        .decorations(false)
         .inner_size(820.0, 650.0)
         .min_inner_size(440.0, 420.0)
         .visible(false)
@@ -76,6 +77,9 @@ pub async fn open_xingdongli_products(window: WebviewWindow, monitor_id: String)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
         .map_err(|error| format!("无法打开星动力商品列表：{error}"))?;
+    if let Some(appearance) = app.try_state::<crate::appearance_preferences::AppearanceHost>() {
+        appearance.apply_to_window(&product_window);
+    }
     if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
         preferences.apply_product_window_startup(&product_window);
     } else {

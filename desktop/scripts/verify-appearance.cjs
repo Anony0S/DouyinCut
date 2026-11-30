@@ -5,7 +5,7 @@ const { modules } = require('./test-modules.cjs')
 
 const saved = new Map()
 const mediaListeners = new Set()
-const storageListeners = new Set()
+const windowListeners = new Map()
 const media = {
   matches: false,
   addEventListener: (_, listener) => mediaListeners.add(listener),
@@ -14,8 +14,16 @@ const media = {
 global.document = { documentElement: { dataset: {} } }
 global.window = {
   matchMedia: () => media,
-  addEventListener: (_, listener) => storageListeners.add(listener),
-  removeEventListener: (_, listener) => storageListeners.delete(listener),
+  addEventListener: (event, listener) => {
+    if (!windowListeners.has(event)) windowListeners.set(event, new Set())
+    windowListeners.get(event).add(listener)
+  },
+  removeEventListener: (event, listener) => {
+    windowListeners.get(event)?.delete(listener)
+  },
+}
+const emitWindowEvent = (event, payload) => {
+  for (const listener of windowListeners.get(event) ?? []) listener(payload)
 }
 global.localStorage = {
   getItem: key => saved.get(key) ?? null,
@@ -45,14 +53,18 @@ changeSystem(false)
 assert.equal(theme(), 'dark')
 setAppearance('system')
 assert.equal(theme(), 'light')
-for (const listener of storageListeners) listener({ key: 'douyincut.appearance', newValue: 'dark' })
+emitWindowEvent('storage', { key: 'douyincut.appearance', newValue: 'dark' })
 assert.equal(theme(), 'dark')
-for (const listener of storageListeners) listener({ key: null, newValue: null })
+emitWindowEvent('storage', { key: null, newValue: null })
 assert.equal(appearance.value, 'system')
 assert.equal(theme(), 'light')
+emitWindowEvent('douyincut-appearance-change', { detail: 'dark' })
+assert.equal(appearance.value, 'dark')
+assert.equal(theme(), 'dark')
 stop()
 assert.equal(mediaListeners.size, 0)
-assert.equal(storageListeners.size, 0)
+assert.equal(windowListeners.get('storage')?.size ?? 0, 0)
+assert.equal(windowListeners.get('douyincut-appearance-change')?.size ?? 0, 0)
 localStorage.getItem = () => { throw new Error('Storage unavailable') }
 localStorage.setItem = () => { throw new Error('Storage unavailable') }
 stop = startAppearance()

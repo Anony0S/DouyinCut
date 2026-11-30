@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::{fs, io, path::PathBuf, sync::Mutex};
+use tauri::{Manager, Theme};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Appearance {
@@ -24,6 +25,14 @@ impl Appearance {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
+        }
+    }
+
+    fn tauri_theme(self) -> Option<Theme> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(Theme::Light),
+            Self::Dark => Some(Theme::Dark),
         }
     }
 }
@@ -60,6 +69,41 @@ impl AppearanceHost {
             .map_err(|_| "外观设置不可用，请重启应用。".to_owned())
     }
 
+    pub fn window_theme(&self) -> Option<Theme> {
+        self.appearance
+            .lock()
+            .ok()
+            .and_then(|appearance| appearance.tauri_theme())
+    }
+
+    pub fn apply_to_window(&self, window: &tauri::WebviewWindow) {
+        let _ = window.set_theme(self.window_theme());
+    }
+
+    pub fn apply_to_app(&self, app: &tauri::AppHandle, source_label: Option<&str>) {
+        let current = self
+            .appearance
+            .lock()
+            .map(|appearance| *appearance)
+            .unwrap_or_default();
+        let theme = current.tauri_theme();
+        let script = format!(
+            "window.dispatchEvent(new CustomEvent('douyincut-appearance-change', {{ detail: {} }}))",
+            serde_json::to_string(current.key()).unwrap_or_else(|_| "\"system\"".to_owned())
+        );
+        for (label, window) in app.webview_windows() {
+            let _ = window.set_theme(theme);
+            if source_label != Some(label.as_str())
+                && matches!(
+                    label.as_str(),
+                    "main" | "workbench" | crate::product_window::LABEL
+                )
+            {
+                let _ = window.eval(&script);
+            }
+        }
+    }
+
     pub fn set(&self, value: &str) -> Result<String, String> {
         let appearance =
             Appearance::parse(value).ok_or_else(|| "请选择有效的外观主题。".to_owned())?;
@@ -75,12 +119,20 @@ impl AppearanceHost {
     }
 }
 
+fn is_setup_window(window: &tauri::WebviewWindow) -> bool {
+    window.label() == "main"
+        && window.url().is_ok_and(|url| {
+            (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
+        })
+}
+
 #[tauri::command]
 pub fn get_appearance_preference(
     window: tauri::WebviewWindow,
     preferences: tauri::State<'_, AppearanceHost>,
 ) -> Result<String, String> {
-    if !crate::product_window::is_product_window(&window) {
+    if !crate::product_window::is_product_window(&window) && !is_setup_window(&window) {
         crate::window_preferences::ensure_settings_window(&window)?;
     }
     preferences.get()
@@ -93,16 +145,19 @@ pub fn set_appearance_preference(
     appearance: String,
 ) -> Result<String, String> {
     crate::window_preferences::ensure_settings_window(&window)?;
-    preferences.set(&appearance)
+    let saved = preferences.set(&appearance)?;
+    preferences.apply_to_app(window.app_handle(), Some(window.label()));
+    Ok(saved)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AppearanceHost;
+    use super::{Appearance, AppearanceHost};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+    use tauri::Theme;
 
     #[test]
     fn appearance_changes_survive_reload() {
@@ -113,10 +168,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("douyincut-appearance-{suffix}.json"));
         let preferences = AppearanceHost::load(path.clone()).unwrap();
         assert_eq!(preferences.get().unwrap(), "system");
+        assert_eq!(preferences.window_theme(), None);
         assert_eq!(preferences.set("dark").unwrap(), "dark");
+        assert_eq!(preferences.window_theme(), Some(Theme::Dark));
         drop(preferences);
         let reloaded = AppearanceHost::load(path.clone()).unwrap();
         assert_eq!(reloaded.get().unwrap(), "dark");
+        assert_eq!(reloaded.set("light").unwrap(), "light");
+        assert_eq!(reloaded.window_theme(), Some(Theme::Light));
+        assert_eq!(Appearance::System.tauri_theme(), None);
         assert!(reloaded.set("invalid").is_err());
         fs::remove_file(path).unwrap();
     }

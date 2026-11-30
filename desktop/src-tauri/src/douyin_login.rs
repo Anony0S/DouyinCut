@@ -174,6 +174,9 @@ pub async fn scan_douyin_login(
     .on_new_window(|_, _| NewWindowResponse::Deny)
     .build()
     .map_err(|_| "无法打开抖音登录窗口，请重试。")?;
+    if let Some(appearance) = app.try_state::<crate::appearance_preferences::AppearanceHost>() {
+        appearance.apply_to_window(&login);
+    }
 
     let closed = Arc::new(AtomicBool::new(false));
     let event_closed = Arc::clone(&closed);

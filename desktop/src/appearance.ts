@@ -34,9 +34,14 @@ function apply() {
 export function setAppearance(value: Appearance) {
   preference.value = parse(value)
   preferenceVersion += 1
+  const currentVersion = preferenceVersion
   const invoke = tauriInvoke()
   if (invoke) {
-    void invoke('set_appearance_preference', { appearance: preference.value }).catch(() => {
+    void invoke('set_appearance_preference', { appearance: preference.value }).then(() => {
+      if (preferenceVersion === currentVersion) {
+        apply()
+      }
+    }).catch(() => {
       writeLocalPreference(preference.value)
     })
   } else {
@@ -71,11 +76,19 @@ export function startAppearance() {
       apply()
     }
   }
+  const syncNative = (event: Event) => {
+    const detail = (event as CustomEvent<unknown>).detail
+    preference.value = parse(detail)
+    preferenceVersion += 1
+    apply()
+  }
   systemTheme.addEventListener('change', apply)
   window.addEventListener('storage', sync)
+  window.addEventListener('douyincut-appearance-change', syncNative)
   return () => {
     stopped = true
     systemTheme?.removeEventListener('change', apply)
     window.removeEventListener('storage', sync)
+    window.removeEventListener('douyincut-appearance-change', syncNative)
   }
 }

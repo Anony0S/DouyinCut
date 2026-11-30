@@ -310,6 +310,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let mut config = app.config().app.windows[0].clone();
         config.visible = false;
         let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+        app.state::<crate::appearance_preferences::AppearanceHost>()
+            .apply_to_window(&window);
         app.state::<crate::window_preferences::WindowPreferencesHost>()
             .apply_main_window_startup(&window, false);
         return Ok(());
@@ -354,6 +356,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // directly without flashing this intermediate window.
     config.visible = false;
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    app.state::<crate::appearance_preferences::AppearanceHost>()
+        .apply_to_window(&window);
     app.state::<crate::window_preferences::WindowPreferencesHost>()
         .apply_setup_window_startup(&window);
     Ok(())
@@ -598,6 +602,9 @@ pub fn open_workbench(
         .on_navigation(move |url| url.origin().ascii_serialization() == origin)
         .build()
         .map_err(|e| e.to_string())?;
+    if let Some(appearance) = app.try_state::<crate::appearance_preferences::AppearanceHost>() {
+        appearance.apply_to_window(&window);
+    }
     let preferences = app.state::<crate::window_preferences::WindowPreferencesHost>();
     let start_hidden = preferences.should_start_minimized_to_tray();
     preferences.apply_main_window_startup(&window, start_hidden);

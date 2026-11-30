@@ -59,7 +59,7 @@
 .live-room-settings-trigger:hover, .live-room-settings-trigger[aria-expanded="true"] { background: var(--accent-soft); color: var(--text-secondary); }
 .live-room-settings-trigger .live-icon { width: 15px; height: 15px; }
 /* Teleported to <body>, so these rules must not rely on .live-page custom properties. */
-.live-room-settings-panel { position: fixed; z-index: 80; width: 232px; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 10px; border: 1px solid var(--color-base-300); border-radius: 9px; background: var(--color-base-100); box-shadow: 0 12px 28px rgb(24 39 75 / 16%); text-align: left; color: var(--color-base-content); }
+.live-room-settings-panel { position: fixed; z-index: 80; width: 232px; max-height: calc(100dvh - var(--titlebar-height) - 24px); overflow-y: auto; padding: 10px; border: 1px solid var(--color-base-300); border-radius: 9px; background: var(--color-base-100); box-shadow: 0 12px 28px rgb(24 39 75 / 16%); text-align: left; color: var(--color-base-content); }
 .live-room-settings-title { padding: 2px 6px 6px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
 .live-room-setting { display: flex; align-items: flex-start; gap: 9px; padding: 7px 6px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; }
 .live-room-setting:hover { background: var(--color-base-200); }
@@ -266,7 +266,7 @@
 .live-monitoring-main > header { margin-bottom: 22px; }
 .live-monitoring-main > header .eyebrow { color: var(--text-muted); font-size: 12px; }
 .live-monitoring-main > header h1 { color: var(--color-base-content); font-size: 25px; }
-.live-monitoring-main { display: flex; flex-direction: column; height: 100dvh; box-sizing: border-box; overflow: hidden; }
+.live-monitoring-main { display: flex; flex-direction: column; height: calc(100dvh - var(--titlebar-height)); box-sizing: border-box; overflow: hidden; }
 .live-monitoring-main > header { flex: none; }
 .live-page .is-spinning { animation: live-rotate 1.4s linear infinite; }
 @keyframes live-rotate { to { transform: rotate(360deg); } }
@@ -289,7 +289,7 @@
   .live-toolbar-note, .live-updated { display: none; }
 }
 @media (max-width: 850px) {
-  .live-monitoring-main { display: block; height: auto; min-height: 100dvh; overflow: visible; }
+  .live-monitoring-main { display: block; height: auto; min-height: calc(100dvh - var(--titlebar-height)); overflow: visible; }
   .live-page { grid-template-rows: auto auto; }
   .live-workbench { grid-template-columns: minmax(0, 1fr); }
   .live-room-list { height: auto; }

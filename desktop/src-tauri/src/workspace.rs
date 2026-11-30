@@ -177,6 +177,25 @@ pub async fn pick_jianying_drafts_dir(window: tauri::WebviewWindow) -> Result<Op
 }
 
 #[tauri::command]
+pub async fn pick_publish_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    crate::window_preferences::ensure_settings_window(&window)?;
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let selected = tauri::async_runtime::spawn_blocking(move || {
+            pick_directory_with_title("选择剪映成片导出文件夹", Some(owner))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        return Ok(selected.map(|path| path.to_string_lossy().into_owned()));
+    }
+    #[cfg(not(windows))]
+    {
+        Err("目录选择仅支持 Windows。".into())
+    }
+}
+
+#[tauri::command]
 pub async fn pick_source_video(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {

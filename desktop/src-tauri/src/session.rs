@@ -399,6 +399,7 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         {
             let _ = products.destroy();
         }
+        crate::creator_window::close_all_creator_windows(window.app_handle());
     }
 
     if is_primary_window {

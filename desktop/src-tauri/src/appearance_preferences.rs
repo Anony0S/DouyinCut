@@ -80,6 +80,10 @@ impl AppearanceHost {
         let _ = window.set_theme(self.window_theme());
     }
 
+    pub fn apply_to_raw_window(&self, window: &tauri::Window) {
+        let _ = window.set_theme(self.window_theme());
+    }
+
     pub fn apply_to_app(&self, app: &tauri::AppHandle, source_label: Option<&str>) {
         let current = self
             .appearance
@@ -91,15 +95,17 @@ impl AppearanceHost {
             "window.dispatchEvent(new CustomEvent('douyincut-appearance-change', {{ detail: {} }}))",
             serde_json::to_string(current.key()).unwrap_or_else(|_| "\"system\"".to_owned())
         );
-        for (label, window) in app.webview_windows() {
+        for window in app.windows().values() {
             let _ = window.set_theme(theme);
+        }
+        for (label, webview) in app.webviews() {
             if source_label != Some(label.as_str())
-                && matches!(
+                && (matches!(
                     label.as_str(),
                     "main" | "workbench" | crate::product_window::LABEL
-                )
+                ) || crate::creator_window::is_assistant_webview_label(label.as_str()))
             {
-                let _ = window.eval(&script);
+                let _ = webview.eval(&script);
             }
         }
     }
@@ -129,11 +135,17 @@ fn is_setup_window(window: &tauri::WebviewWindow) -> bool {
 
 #[tauri::command]
 pub fn get_appearance_preference(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     preferences: tauri::State<'_, AppearanceHost>,
 ) -> Result<String, String> {
-    if !crate::product_window::is_product_window(&window) && !is_setup_window(&window) {
-        crate::window_preferences::ensure_settings_window(&window)?;
+    if !crate::creator_window::is_assistant_webview(&webview) {
+        let window = webview
+            .app_handle()
+            .get_webview_window(webview.label())
+            .ok_or_else(|| "无法识别当前窗口。".to_owned())?;
+        if !crate::product_window::is_product_window(&window) && !is_setup_window(&window) {
+            crate::window_preferences::ensure_settings_window(&window)?;
+        }
     }
     preferences.get()
 }

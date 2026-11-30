@@ -10,6 +10,7 @@ import SettingsView from './views/SettingsView.vue'
 import LocalSettingsView from './views/LocalSettingsView.vue'
 import LogsView from './views/LogsView.vue'
 import LiveMonitoringView from './views/LiveMonitoringView.vue'
+import DouyinPublishView from './views/DouyinPublishView.vue'
 
 export function createAppRouter(pinia: Pinia, history: RouterHistory = createWebHashHistory()) {
   const session=useSessionStore(pinia),project=useProjectStore(pinia)
@@ -18,6 +19,7 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
     {path:'/projects',name:'projects',component:ProjectsView},
     {path:'/projects/:id/edit',name:'workspace',component:WorkspaceView},
     {path:'/live-monitoring',name:'live-monitoring',component:LiveMonitoringView},
+    {path:'/publish',name:'publish',component:DouyinPublishView},
     {path:'/jobs',name:'jobs',component:JobsView},
     {path:'/settings',name:'settings',component:SettingsView},
     {path:'/local-settings',name:'local-settings',component:LocalSettingsView},

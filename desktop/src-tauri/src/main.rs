@@ -8,6 +8,7 @@ mod workspace;
 mod updates;
 mod douyin_login;
 mod product_window;
+mod creator_window;
 
 fn main() {
     use tauri::Manager;
@@ -28,10 +29,12 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(instance)
         .manage(updates::UpdateHost::default())
+        .manage(creator_window::CreatorWindowState::default())
         .invoke_handler(tauri::generate_handler![
             workspace::workspace_action,
             workspace::pick_source_video,
             workspace::pick_jianying_drafts_dir,
+            workspace::pick_publish_folder,
             workspace::delete_workspace_config,
             workspace::relaunch,
             updates::check_for_update,
@@ -40,6 +43,11 @@ fn main() {
             updates::cancel_update_download,
             updates::install_update,
             douyin_login::scan_douyin_login,
+            creator_window::open_douyin_creator_window,
+            creator_window::reset_douyin_creator_profile,
+            creator_window::creator_assistant_set_collapsed,
+            creator_window::creator_assistant_notify_updated,
+            creator_window::creator_assistant_inject_video,
             product_window::open_xingdongli_products,
             product_window::xingdongli_products_always_on_top,
             session::complete_exit,

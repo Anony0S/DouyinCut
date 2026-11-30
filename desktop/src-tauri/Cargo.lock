@@ -818,6 +818,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tokio",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

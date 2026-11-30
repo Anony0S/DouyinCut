@@ -113,6 +113,18 @@ button:focus-visible {
   box-shadow: none;
 }
 
+select.select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  display: inline-block;
+  min-width: 0;
+  padding-inline-end: 2.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .range:focus::-webkit-slider-thumb {
   border-color: var(--form-focus-border);
 }
@@ -1350,6 +1362,7 @@ h1 {
 }
 
 .projects-main { display: flex; flex-direction: column; height: calc(100dvh - var(--titlebar-height)); overflow: hidden; }
+.publish-main { display: flex; flex-direction: column; height: calc(100dvh - var(--titlebar-height)); overflow: hidden; }
 .projects-panel { flex: 1; min-height: 0; overflow: hidden; }
 .projects-panel > .card-body { min-height: 0; padding: 0; gap: 0; }
 .projects-toolbar { flex: none; padding: 24px; }

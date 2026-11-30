@@ -26,6 +26,7 @@ const paths: Record<string, string> = {
   store: 'M4 10v10h16V10 M4 4h16l2 6H2l2-6z M9 20v-6h6v6',
   document: 'M6 3h9l4 4v14H6z M14 3v5h5 M9 13h6 M9 17h6',
   server: 'M4 5h16v10H4z M8 19h8 M12 15v4 M7 9h.01 M10 9h.01',
+  upload: 'M12 15V4 M7 9l5-5 5 5 M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
   'sidebar-collapse': 'M15.5 5l-7 7 7 7',
   'sidebar-expand': 'M8.5 5l7 7-7 7',
 }

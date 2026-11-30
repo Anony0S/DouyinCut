@@ -46,6 +46,8 @@ from .product_platform.daduoduo import DaduoduoCatalog
 from .product_platform.xingdongli import PRODUCT_IMAGE_HOSTS as XINGDONGLI_IMAGE_HOSTS, XingdongliService
 from .product_platform.schemas import (AddToShowcaseRequest, LoginRequest, MobileRequest,
                                        RoomPlatformRequest, ScopeRequest, SearchRequest, XingdongliTokenRequest)
+from .publish import (PublishAccountRequest, PublishFolderRequest, PublishStore,
+                      PublishVideoOpenRequest, PublishVideoStatusRequest)
 
 
 _UPLOADED_REFERENCE_ID = re.compile(r"coverref_[0-9a-f]{64}")
@@ -111,6 +113,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     settings.prepare()
     store = Store(settings.database)
     live_store = LiveStore(store)
+    publish_store = PublishStore(store, settings.data_dir)
     thumbnails = ThumbnailCache(settings)
     logs = LogLibrary(settings, store)
     token = token or os.environ.get("DOUYINCUT_SESSION_TOKEN") or secrets.token_urlsafe(32)
@@ -148,6 +151,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
 
     app = FastAPI(title="DouyinCut", version="0.1.0", lifespan=lifespan)
     app.state.store, app.state.settings, app.state.live_store = store, settings, live_store
+    app.state.publish_store = publish_store
     app.state.product_platform = product_platform
     app.state.product_availability = availability
     app.state.signal_shutdown = signal_shutdown
@@ -1191,6 +1195,45 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         if not value:
             raise HTTPException(404, "该密钥尚未配置")
         return {"value": value}
+
+    @app.get("/api/v1/publish/overview")
+    def publish_overview():
+        return publish_store.overview()
+
+    @app.post("/api/v1/publish/accounts", status_code=201)
+    def create_publish_account(body: PublishAccountRequest):
+        return publish_store.create_account(body)
+
+    @app.patch("/api/v1/publish/accounts/{account_id}")
+    def update_publish_account(account_id: str, body: PublishAccountRequest):
+        return publish_store.update_account(account_id, body)
+
+    @app.delete("/api/v1/publish/accounts/{account_id}")
+    def delete_publish_account(account_id: str):
+        return publish_store.delete_account(account_id)
+
+    @app.post("/api/v1/publish/folders", status_code=201)
+    def create_publish_folder(body: PublishFolderRequest):
+        return publish_store.create_folder(body)
+
+    @app.patch("/api/v1/publish/folders/{folder_id}")
+    def update_publish_folder(folder_id: str, body: PublishFolderRequest):
+        return publish_store.update_folder(folder_id, body)
+
+    @app.delete("/api/v1/publish/folders/{folder_id}")
+    def delete_publish_folder(folder_id: str):
+        return publish_store.delete_folder(folder_id)
+
+    @app.patch("/api/v1/publish/videos/status")
+    def update_publish_video_status(body: PublishVideoStatusRequest):
+        return publish_store.set_video_status(body)
+
+    @app.post("/api/v1/publish/videos/open")
+    def open_publish_video(body: PublishVideoOpenRequest):
+        try:
+            return publish_store.open_video(body)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.get("/api/v1/events")
     async def events(request: Request):

@@ -40,6 +40,7 @@ const sidebarItems = [
   { route: 'workspace', label: '素材与粗剪', icon: 'video', open: () => workspace.goEditor() },
   { route: 'projects', label: '视频项目', icon: 'folder', open: () => workspace.goProjects() },
   { route: 'jobs', label: '后台任务', icon: 'clock', open: () => workspace.go('jobs') },
+  { route: 'publish', label: '抖音发布', icon: 'upload', open: () => workspace.go('publish') },
   { route: 'settings', label: '云端设置', icon: 'settings', open: () => workspace.go('settings') },
   { route: 'local-settings', label: '本地设置', icon: 'server', open: () => workspace.go('local-settings') },
   { route: 'logs', label: '运行日志', icon: 'document', open: () => workspace.go('logs') },
@@ -173,7 +174,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
       </div>
     </aside>
 
-    <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'jobs-main': route.name==='jobs', 'logs-main': route.name==='logs' }">
+    <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'jobs-main': route.name==='jobs', 'logs-main': route.name==='logs' }">
       <input ref="fileInput" class="file-input" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
       <RouterView v-slot="{ Component }">
         <KeepAlive include="LiveMonitoringView">

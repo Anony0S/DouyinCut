@@ -75,6 +75,12 @@
 | `POST /product-platform/products/add-to-showcase` | 直播间调用传 monitor_id 和星斗平台商品 ID（platform_product_id）。后端检查当前绑定并从所选合作范围读取 `ipId` 与 `memberTalentId` 执行单商品添加。返回 `{added: true}`，星斗登录失效返回 401，平台不支持或缺少范围或达人关联时返回 409 |
 | `GET/PUT /settings/jianying-drafts`、`POST /settings/jianying-drafts/open` | 读取和保存剪映草稿根目录配置（`drafts_dir` 传已存在的绝对目录路径，传 `null` 恢复自动探测 Windows 默认剪映目录）；`open` 在 Windows 资源管理器打开当前生效草稿目录，缺失时返回 409 |
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
+| `GET /publish/overview` | 扫描已配置的剪映成片导出目录并返回账号列表、目录列表（含可访问状态与数量）、可用直播间及视频列表（含草稿反查结果、自动匹配账号、封面地址与发布状态） |
+| `POST /publish/accounts`、`PATCH/DELETE /publish/accounts/{id}` | 新增、修改或删除抖音发布账号（备注名、专属标识颜色 `color` 与关联直播间 `monitor_ids`） |
+| `POST /publish/folders`、`PATCH/DELETE /publish/folders/{id}` | 新增、修改或移除剪映成片导出扫描目录（绝对路径、别名、可选默认主播与默认抖音号；移除不删除磁盘文件） |
+| `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内视频的 `pending` / `published` 状态（记录发布账号、颜色与文件大小/修改时间用于检测重导出），或在 Windows 资源管理器选中 / 打开该视频文件 |
+| Tauri `open_douyin_creator_window`、`reset_douyin_creator_profile`、`pick_publish_folder` | 仅限本机工作台调用：打开或聚焦带左侧发布助手栏的账号独立分栏创作者窗口（可选携带 `videoKey` 定位目标视频）、关闭并清理对应账号登录态目录、或打开 Windows 原生导出目录选择器 |
+| Tauri `creator_assistant_*` | 仅授权给 `publish-assistant-*` 本地助手子视图（不授权给外部创作者网页）：控制分栏折叠（`set_collapsed`）、通知主窗口刷新（`notify_updated`），以及通过 WebView2 CDP 向同窗口右侧创作者页面注入本地视频文件（`inject_video`） |
 | `GET/PUT /settings/workspace-layout` | 素材与粗剪页的布局偏好：left_width 为左侧卡片宽度（像素，230–10000）或 null（默认宽度）；随工作目录保存，只保留最新值 |
 | `GET /settings/cleanup-unused-files` | 只读统计到期数据，接受 `clear_expired_data`（默认 false）和 `retention_days`（默认 7，正整数）。返回 `file_count`、`directory_count`、`record_count`、`original_videos`、`estimated_bytes` 和 `preview_id`。 |
 | `POST /settings/cleanup-unused-files` | 确认后提交 `clear_expired_data`、`retention_days` 和 `preview_id`。按选项、天数及文件和记录重新核对预览，变化时返回 409，数据正在写入时返回 423。返回 `deleted_files`、`deleted_directories`、`deleted_records`、`retained_files`、`retained_directories`、`retained_records`、`bytes_reclaimed` 和 `cutoff_timestamp`。 |
@@ -95,6 +101,7 @@
 | `#/projects` | 视频项目 | 分页列表；`page`、`search`、`status` 作为可分享 / 可恢复的查询参数 |
 | `#/projects/{asset_id}/edit` | 素材与粗剪 | 只加载当前源视频及其关联方案、产物、候选和任务 |
 | `#/live-monitoring` | 直播监控 | 管理抖音直播间，查看检测状态、录制场次、商品讲解区间及商品视频片段。切换路由时在应用内保留[直播监控页状态](live-monitoring.md#页面) |
+| `#/publish` | 抖音发布 | 多账号创作者窗口入口、剪映成片导出目录扫描、按草稿名反查商品/主播/封面及发布状态管理 |
 | `#/jobs` | 后台任务 | 全局任务状态和控制 |
 | `#/settings` | 云端设置 | 模型、OSS 存储、直播登录和商品平台独立管理。cloudTab=product-platform 打开平台页，默认星斗，platform=daduoduo 或 platform=xingdongli 定位对应平台 |
 | `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题和窗口偏好 |

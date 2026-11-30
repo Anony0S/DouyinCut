@@ -1,0 +1,470 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { writeClipboard } from '../clipboard'
+import LiveIcon from '../components/live/LiveIcon.vue'
+import ConfirmPopover from '../components/ConfirmPopover.vue'
+import {
+  injectCreatorVideo,
+  notifyPublishUpdated,
+  publishApi,
+  setCreatorAssistantCollapsed,
+  type PublishAccount,
+  type PublishVideo,
+} from '../services/publish'
+
+const props = defineProps<{
+  accountId: string
+  initialVideoKey: string
+}>()
+
+const collapsed = ref(false)
+const loading = ref(false)
+const actionBusy = ref('')
+const loadError = ref('')
+const feedback = ref<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null)
+
+const accounts = ref<PublishAccount[]>([])
+const videos = ref<PublishVideo[]>([])
+const selectedVideoKey = ref(props.initialVideoKey || '')
+const coverPreviewOpen = ref(false)
+
+const currentAccount = computed(() => accounts.value.find(item => item.id === props.accountId) ?? null)
+
+const accountPendingVideos = computed(() =>
+  videos.value.filter(v => v.status === 'pending' && v.matched_account_id === props.accountId),
+)
+const otherPendingVideos = computed(() =>
+  videos.value.filter(v => v.status === 'pending' && v.matched_account_id !== props.accountId),
+)
+const publishedVideos = computed(() => videos.value.filter(v => v.status === 'published'))
+
+const currentVideo = computed(() => videos.value.find(v => v.file_key === selectedVideoKey.value) ?? null)
+
+function setFeedback(kind: 'success' | 'warning' | 'error', text: string) {
+  feedback.value = { kind, text }
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatDuration(us: number): string {
+  const totalSeconds = Math.max(0, Math.round(us / 1_000_000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return minutes > 0 ? `${minutes}分${String(seconds).padStart(2, '0')}秒` : `${seconds}秒`
+}
+
+function chooseDefaultVideo(preferredKey?: string) {
+  const key = (preferredKey ?? selectedVideoKey.value).trim()
+  if (key && videos.value.some(v => v.file_key === key)) {
+    selectedVideoKey.value = key
+    return
+  }
+  const next =
+    accountPendingVideos.value[0]
+    || otherPendingVideos.value[0]
+    || videos.value[0]
+    || null
+  selectedVideoKey.value = next?.file_key || ''
+}
+
+async function loadOverview(preferredKey?: string) {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const data = await publishApi.overview()
+    accounts.value = data.accounts
+    videos.value = data.videos
+    chooseDefaultVideo(preferredKey)
+  } catch (cause) {
+    loadError.value = cause instanceof Error ? cause.message : '无法加载发布列表'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function toggleCollapse() {
+  const next = !collapsed.value
+  collapsed.value = await setCreatorAssistantCollapsed(next)
+}
+
+async function handleInjectVideo() {
+  const video = currentVideo.value
+  if (!video || actionBusy.value) return
+  actionBusy.value = 'video'
+  try {
+    const result = await injectCreatorVideo(video.path)
+    if (result.ok) {
+      setFeedback('success', result.message || '已自动选入视频文件，右侧页面正在开始上传。')
+    } else {
+      await writeClipboard(video.path).catch(() => {})
+      setFeedback('warning', result.reason || '未找到视频上传框，已复制视频路径到剪贴板。')
+    }
+  } catch (cause) {
+    await writeClipboard(video.path).catch(() => {})
+    setFeedback('error', cause instanceof Error ? `${cause.message}（已复制视频路径）` : '选入视频失败，已复制视频路径')
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
+async function copyValue(value: string, label: string) {
+  try {
+    await writeClipboard(value)
+    setFeedback('success', `已复制${label}`)
+  } catch {
+    setFeedback('error', `复制${label}失败`)
+  }
+}
+
+async function revealCurrentVideo() {
+  const video = currentVideo.value
+  if (!video) return
+  try {
+    await publishApi.openVideo(video.path, true)
+  } catch (cause) {
+    setFeedback('error', cause instanceof Error ? cause.message : '打开文件位置失败')
+  }
+}
+
+async function togglePublishedStatus() {
+  const video = currentVideo.value
+  if (!video || actionBusy.value) return
+  actionBusy.value = 'status'
+  const nextStatus = video.status === 'published' ? 'pending' : 'published'
+  try {
+    await publishApi.setVideoStatus(video.path, nextStatus, nextStatus === 'published' ? props.accountId : null)
+    await notifyPublishUpdated()
+    const currentKey = video.file_key
+    await loadOverview(nextStatus === 'published' ? '' : currentKey)
+    setFeedback(
+      'success',
+      nextStatus === 'published'
+        ? (currentVideo.value ? '已标记发布，已自动切换至下一条待发布视频' : '已标记为已发布')
+        : '已恢复为待发布',
+    )
+  } catch (cause) {
+    setFeedback('error', cause instanceof Error ? cause.message : '更新发布状态失败')
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
+function onSelectEvent(event: Event) {
+  const detail = (event as CustomEvent<{ videoKey?: string }>).detail
+  const key = detail?.videoKey?.trim()
+  collapsed.value = false
+  if (key) {
+    void loadOverview(key)
+  } else {
+    void loadOverview()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('douyincut-publish-select', onSelectEvent)
+  void loadOverview(props.initialVideoKey)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('douyincut-publish-select', onSelectEvent)
+})
+</script>
+
+<template>
+  <div class="assistant-shell" :class="{ 'is-collapsed': collapsed }">
+    <!-- 折叠态窄轨 -->
+    <div v-if="collapsed" class="assistant-rail">
+      <button type="button" class="btn btn-ghost btn-square btn-sm" title="展开抖音发布助手" aria-label="展开抖音发布助手" @click="toggleCollapse">
+        <LiveIcon name="sidebar-expand" class="size-4" />
+      </button>
+      <span
+        v-if="currentAccount"
+        class="assistant-rail-dot"
+        :style="{ background: currentAccount.color }"
+        :title="`当前账号：${currentAccount.name}`">
+      </span>
+      <span class="badge badge-xs badge-primary tabular-nums" :title="`当前账号待发布 ${accountPendingVideos.length} 条`">
+        {{ accountPendingVideos.length }}
+      </span>
+    </div>
+
+    <!-- 展开态助手面板 -->
+    <template v-else>
+      <header class="assistant-header">
+        <div class="assistant-account-chip" :style="currentAccount?.color ? { '--account-color': currentAccount.color } : {}">
+          <i aria-hidden="true"></i>
+          <strong class="truncate">{{ currentAccount?.name || '抖音发布助手' }}</strong>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" class="btn btn-ghost btn-square btn-xs" title="刷新扫描视频" aria-label="刷新扫描视频" :disabled="loading" @click="loadOverview()">
+            <LiveIcon name="refresh" class="size-3.5" :class="{ 'animate-spin': loading }" />
+          </button>
+          <button type="button" class="btn btn-ghost btn-square btn-xs" title="收起助手栏" aria-label="收起助手栏" @click="toggleCollapse">
+            <LiveIcon name="sidebar-collapse" class="size-3.5" />
+          </button>
+        </div>
+      </header>
+
+      <div class="assistant-body">
+        <div v-if="feedback" class="alert alert-soft text-xs py-2 px-3" :class="feedback.kind === 'error' ? 'alert-error' : feedback.kind === 'warning' ? 'alert-warning' : 'alert-success'" role="status">
+          <span class="leading-relaxed">{{ feedback.text }}</span>
+          <button type="button" class="btn btn-ghost btn-xs btn-square shrink-0" aria-label="关闭提示" @click="feedback = null">
+            <LiveIcon name="close" class="size-3.5" />
+          </button>
+        </div>
+
+        <div v-if="loadError" class="alert alert-soft alert-error text-xs py-2 px-3" role="alert">
+          <span>{{ loadError }}</span>
+          <button type="button" class="btn btn-xs" @click="loadOverview()">重试</button>
+        </div>
+
+        <!-- 选择发布视频 -->
+        <section class="assistant-section">
+          <div class="assistant-section-head">
+            <span>当前发布视频</span>
+            <span class="text-[11px] opacity-65">本号待发 {{ accountPendingVideos.length }}</span>
+          </div>
+          <select
+            v-model="selectedVideoKey"
+            class="select select-sm w-full"
+            :disabled="!videos.length"
+            :title="currentVideo ? (currentVideo.product_name || currentVideo.filename) : undefined"
+            aria-label="切换当前发布视频">
+            <option v-if="!videos.length" value="">暂无已扫描视频</option>
+            <optgroup v-if="accountPendingVideos.length" label="当前账号 · 待发布">
+              <option v-for="video in accountPendingVideos" :key="video.file_key" :value="video.file_key">
+                {{ video.product_name || video.filename }}
+              </option>
+            </optgroup>
+            <optgroup v-if="otherPendingVideos.length" label="其他待发布视频">
+              <option v-for="video in otherPendingVideos" :key="video.file_key" :value="video.file_key">
+                {{ video.product_name || video.filename }}{{ video.matched_account_name ? `（${video.matched_account_name}）` : '' }}
+              </option>
+            </optgroup>
+            <optgroup v-if="publishedVideos.length" label="已发布视频">
+              <option v-for="video in publishedVideos" :key="video.file_key" :value="video.file_key">
+                [已发] {{ video.product_name || video.filename }}
+              </option>
+            </optgroup>
+          </select>
+
+          <div v-if="currentVideo" class="assistant-video-card">
+            <button
+              type="button"
+              class="assistant-cover"
+              :disabled="!currentVideo.cover_url"
+              :title="currentVideo.cover_url ? '点击预览 3:4 封面' : '暂无封面'"
+              @click="coverPreviewOpen = true">
+              <img v-if="currentVideo.cover_url" :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" />
+              <LiveIcon v-else name="video" class="size-4 opacity-45" />
+            </button>
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <strong class="text-xs font-semibold truncate" :title="currentVideo.product_name || currentVideo.filename">
+                  {{ currentVideo.product_name || currentVideo.filename }}
+                </strong>
+                <span class="badge badge-xs badge-soft shrink-0" :class="currentVideo.status === 'published' ? 'badge-success' : 'badge-info'">
+                  {{ currentVideo.status === 'published' ? '已发布' : '待发布' }}
+                </span>
+              </div>
+              <div class="text-[11px] opacity-65 truncate font-mono" :title="currentVideo.path">{{ currentVideo.filename }}</div>
+              <div class="text-[11px] opacity-65 flex flex-wrap gap-x-2">
+                <span v-if="currentVideo.monitor_name">{{ currentVideo.monitor_name }}</span>
+                <span>{{ formatSize(currentVideo.size_bytes) }}</span>
+                <span v-if="currentVideo.draft_duration_us">{{ formatDuration(currentVideo.draft_duration_us) }}</span>
+              </div>
+              <div class="flex flex-wrap gap-1 pt-0.5">
+                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="revealCurrentVideo">定位</button>
+                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.path, '视频路径')">复制路径</button>
+                <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.cover_path, '封面路径')">复制封面</button>
+                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.product_name || currentVideo.filename, '标题')">复制标题</button>
+              </div>
+            </div>
+          </div>
+          <p v-else class="text-xs opacity-65 m-0">请先在主窗口「抖音发布 → 导出目录」中添加剪映导出文件夹并刷新扫描。</p>
+        </section>
+
+        <!-- 一键选入视频 -->
+        <section v-if="currentVideo" class="assistant-section">
+          <button
+            type="button"
+            class="btn btn-sm btn-primary w-full"
+            :disabled="Boolean(actionBusy)"
+            @click="handleInjectVideo">
+            <LiveIcon name="upload" class="size-4" />
+            {{ actionBusy === 'video' ? '选入中…' : '一键选入视频' }}
+          </button>
+        </section>
+      </div>
+
+      <footer v-if="currentVideo" class="assistant-footer">
+        <span class="assistant-status-wrap">
+          <ConfirmPopover
+            v-slot="{ open }"
+            :title="currentVideo.status === 'published' ? '确认恢复为待发布？' : '确认标记为已发布？'"
+            :message="currentVideo.status === 'published'
+              ? `将取消「${currentVideo.product_name || currentVideo.filename}」的已发布状态。`
+              : `确认已在右侧完成发布，将「${currentVideo.product_name || currentVideo.filename}」标记为已发布（账号：${currentAccount?.name || '当前账号'}）？`"
+            :confirm-label="currentVideo.status === 'published' ? '确认恢复' : '确认已发布'"
+            confirm-color="neutral"
+            :disabled="actionBusy === 'status'"
+            :confirm-action="togglePublishedStatus">
+            <button
+              type="button"
+              class="btn btn-sm w-full"
+              :class="currentVideo.status === 'published' ? 'btn-outline border-[var(--app-border)]' : 'btn-success btn-soft'"
+              :disabled="actionBusy === 'status'"
+              @click="open">
+              <LiveIcon name="check" class="size-4" />
+              {{ currentVideo.status === 'published' ? '已发布（点击恢复待发）' : '已发完，标记为已发布' }}
+            </button>
+          </ConfirmPopover>
+        </span>
+      </footer>
+    </template>
+
+    <!-- 封面预览 -->
+    <div v-if="coverPreviewOpen && currentVideo?.cover_url" class="modal modal-open" role="presentation" @keydown.esc="coverPreviewOpen = false">
+      <section class="modal-box p-4 max-w-[300px]" role="dialog" aria-modal="true" aria-label="3:4 封面预览">
+        <img :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" class="w-full rounded-lg object-contain" />
+        <div class="modal-action mt-3">
+          <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-outline border-[var(--app-border)]" @click="copyValue(currentVideo.cover_path, '封面路径')">
+            复制封面
+          </button>
+          <button type="button" class="btn btn-xs" @click="coverPreviewOpen = false">关闭</button>
+        </div>
+      </section>
+      <button type="button" class="modal-backdrop" aria-label="关闭封面预览" @click="coverPreviewOpen = false"></button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.assistant-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--sidebar);
+  color: var(--text);
+  border-right: 1px solid var(--sidebar-border);
+  overflow: hidden;
+}
+
+.assistant-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+}
+
+.assistant-rail-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+}
+
+.assistant-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--sidebar-border);
+}
+
+.assistant-account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklab, var(--account-color, var(--app-border)) 38%, transparent);
+  background: color-mix(in oklab, var(--account-color, var(--color-base-300)) 14%, var(--color-base-100));
+  font-size: 12px;
+}
+
+.assistant-account-chip > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--account-color, var(--accent));
+}
+
+.assistant-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.assistant-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.assistant-video-card {
+  display: flex;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-100);
+}
+
+.assistant-cover {
+  width: 44px;
+  aspect-ratio: 3 / 4;
+  flex: none;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-200);
+  display: grid;
+  place-items: center;
+}
+
+.assistant-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.assistant-footer {
+  flex: none;
+  padding: 10px 12px;
+  border-top: 1px solid var(--sidebar-border);
+  background: var(--sidebar);
+}
+
+.assistant-status-wrap {
+  display: flex;
+  width: 100%;
+}
+
+.assistant-status-wrap :deep(.confirm-popover-anchor) {
+  width: 100%;
+}
+</style>

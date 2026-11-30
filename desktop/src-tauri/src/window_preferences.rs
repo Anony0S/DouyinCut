@@ -960,6 +960,11 @@ pub fn set_window_preferences(
         {
             let _ = product_window.set_zoom(factor);
         }
+        for (label, child_webview) in window.app_handle().webviews() {
+            if crate::creator_window::is_assistant_webview_label(&label) {
+                let _ = child_webview.set_zoom(factor);
+            }
+        }
     }
     Ok(result)
 }

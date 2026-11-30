@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "publish-assistant",
+  "description": "抖音发布助手侧栏子视图权限（仅授予本地助手视图，不授予外部抖音创作者页面）",
+  "local": true,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/publish-assistant.html*"]
+  },
+  "webviews": ["publish-assistant-*"],
+  "permissions": [
+    "allow-read-appearance-preference",
+    "allow-publish-assistant"
+  ]
+}

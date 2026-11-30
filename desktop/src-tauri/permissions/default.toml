@@ -26,6 +26,20 @@ description = "允许本机工作台打开抖音扫码登录窗口"
 commands.allow = ["scan_douyin_login"]
 
 [[permission]]
+identifier = "allow-douyin-creator"
+description = "允许本机工作台打开和重置多账号抖音创作者窗口及选择导出目录"
+commands.allow = ["open_douyin_creator_window", "reset_douyin_creator_profile", "pick_publish_folder"]
+
+[[permission]]
+identifier = "allow-publish-assistant"
+description = "允许抖音发布助手子视图控制本窗口分栏布局、向同窗口创作者页面注入本地视频文件并通知主窗口刷新"
+commands.allow = [
+  "creator_assistant_set_collapsed",
+  "creator_assistant_notify_updated",
+  "creator_assistant_inject_video"
+]
+
+[[permission]]
 identifier = "allow-open-xingdongli-products"
 description = "允许工作台打开星动力商品列表窗口"
 commands.allow = ["open_xingdongli_products"]

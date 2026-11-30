@@ -12,6 +12,7 @@
     "allow-window-preferences",
     "allow-appearance-preferences",
     "allow-douyin-login",
+    "allow-douyin-creator",
     "allow-open-xingdongli-products",
     "allow-pick-source-video",
     "core:window:allow-minimize",

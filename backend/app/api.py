@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import stat
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -123,6 +124,17 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     availability = SessionProductAvailabilityChecker(store, product_platform, xingdongli)
     active_mutations = 0
     clearing_data = False
+    shutdown_flag = threading.Event()
+    shutdown_lock = threading.Lock()
+    shutdown_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+    def signal_shutdown() -> None:
+        shutdown_flag.set()
+        with shutdown_lock:
+            waiters = list(shutdown_waiters)
+        for loop, event in waiters:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(event.set)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -130,6 +142,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             await asyncio.to_thread(catalog.start)
             yield
         finally:
+            signal_shutdown()
             availability.close()
             catalog.close()
 
@@ -137,6 +150,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     app.state.store, app.state.settings, app.state.live_store = store, settings, live_store
     app.state.product_platform = product_platform
     app.state.product_availability = availability
+    app.state.signal_shutdown = signal_shutdown
     allowed = {f"http://127.0.0.1:{settings.port}"}
     if frontend_dir is None:
         allowed.update({"http://127.0.0.1:5173", "http://tauri.localhost", "https://tauri.localhost"})
@@ -1181,16 +1195,35 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.get("/api/v1/events")
     async def events(request: Request):
         async def stream():
-            previous = None
-            while not await request.is_disconnected():
-                snapshot = await asyncio.to_thread(job_summary, store)
-                data = json.dumps(snapshot, ensure_ascii=False)
-                if data != previous:
-                    yield f"event: jobs\ndata: {data}\n\n"
-                    previous = data
-                else:
-                    yield ": heartbeat\n\n"
-                await asyncio.sleep(2)
+            loop = asyncio.get_running_loop()
+            stop_event = asyncio.Event()
+            with shutdown_lock:
+                if shutdown_flag.is_set():
+                    return
+                shutdown_waiters.append((loop, stop_event))
+            try:
+                previous = None
+                while not shutdown_flag.is_set() and not await request.is_disconnected():
+                    if await asyncio.to_thread(store.is_shutting_down):
+                        break
+                    snapshot = await asyncio.to_thread(job_summary, store)
+                    data = json.dumps(snapshot, ensure_ascii=False)
+                    if data != previous:
+                        yield f"event: jobs\ndata: {data}\n\n"
+                        previous = data
+                    else:
+                        yield ": heartbeat\n\n"
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=2)
+                        break
+                    except TimeoutError:
+                        continue
+            finally:
+                with shutdown_lock:
+                    try:
+                        shutdown_waiters.remove((loop, stop_event))
+                    except ValueError:
+                        pass
         return StreamingResponse(stream(), media_type="text/event-stream")
 
     if frontend_dir is not None:

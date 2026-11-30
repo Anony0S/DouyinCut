@@ -547,6 +547,23 @@ class ApiTests(unittest.TestCase):
             self.assertTrue(all(response.json()['secrets'][name] for name in values))
             self.assertFalse(response.json()['secrets']['douyin_cookie'])
 
+    def test_events_stream_exits_promptly_on_shutdown_signal(self):
+        import threading
+        started = time.monotonic()
+        # TestClient drains the ASGI stream before returning; trigger shutdown while it waits on the 2s interval.
+        timer = threading.Timer(0.15, self.app.state.signal_shutdown)
+        timer.start()
+        try:
+            with self.client.stream('GET', '/api/v1/events', headers=self.headers) as response:
+                self.assertEqual(response.status_code, 200)
+                lines = list(response.iter_lines())
+        finally:
+            timer.cancel()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0, f'SSE stream did not exit promptly on shutdown ({elapsed:.2f}s)')
+        self.assertIn('event: jobs', lines)
+        self.assertNotIn(': heartbeat', lines)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,6 +7,11 @@ function UpdateWaitForSingleObject(Handle: THandle; Milliseconds: LongWord): Lon
 function UpdateCloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
+function IsAppUpdate(): Boolean;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:UPDATEPID|0}'), 0) > 0;
+end;
+
 function WaitForUpdateExit(): Boolean;
 var
   ParentId: Integer;

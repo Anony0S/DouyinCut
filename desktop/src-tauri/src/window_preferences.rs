@@ -522,6 +522,7 @@ impl WindowPreferencesHost {
         })
     }
 
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     pub fn close_behavior(&self) -> CloseBehavior {
         self.preferences
             .lock()
@@ -548,6 +549,7 @@ impl WindowPreferencesHost {
             .unwrap_or(false)
     }
 
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     pub fn mark_tray_notice_shown(&self) -> bool {
         let Ok(mut preferences) = self.preferences.lock() else {
             return false;

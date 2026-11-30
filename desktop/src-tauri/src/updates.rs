@@ -332,6 +332,17 @@ pub fn cancel_update_download(host: tauri::State<'_, UpdateHost>) {
     host.cancelled.store(true, Ordering::SeqCst);
 }
 
+fn installer_args(pid: u32, install_dir: &Path) -> Vec<String> {
+    vec![
+        format!("/UPDATEPID={pid}"),
+        format!("/DIR={}", install_dir.display()),
+        "/SP-".into(),
+        "/SILENT".into(),
+        "/NORESTART".into(),
+        "/CLOSEAPPLICATIONS=NO".into(),
+    ]
+}
+
 #[tauri::command]
 pub async fn install_update(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
     let url = window.url().map_err(|e| e.to_string())?;
@@ -362,11 +373,10 @@ pub async fn install_update(window: tauri::WebviewWindow, app: tauri::AppHandle)
             let application = std::env::current_exe().map_err(|e| e.to_string())?;
             let install_dir = application.parent().ok_or("无法定位安装目录")?;
             // Launch first: if Windows refuses the installer, keep the runtime usable.
-            // Inno Setup waits for this PID before showing the wizard or writing files.
+            // Inno Setup waits for this PID before writing files, shows only the
+            // progress bar (/SILENT), and relaunches DouyinCut once updated.
             let mut installer = std::process::Command::new(&path)
-                .arg(format!("/UPDATEPID={}", std::process::id()))
-                .arg(format!("/DIR={}", install_dir.display()))
-                .args(["/SP-", "/NORESTART", "/CLOSEAPPLICATIONS=NO"])
+                .args(installer_args(std::process::id(), install_dir))
                 .spawn().map_err(|e| format!("无法启动安装程序：{e}"))?;
             if let Err(message) = app.state::<crate::session::SessionHost>().shutdown() {
                 let _ = installer.kill();
@@ -400,6 +410,17 @@ mod tests {
             assets: [filename.clone(), format!("{filename}.sha256")].into_iter().map(|name| Asset {
                 browser_download_url: format!("{DOWNLOAD_ROOT}v{version}/{name}"), name, size: 12,
             }).collect() }
+    }
+
+    #[test]
+    fn installer_args_use_silent_progress_mode_for_in_app_update() {
+        let args = installer_args(4242, Path::new(r"C:\Users\Test\AppData\Local\Programs\DouyinCut"));
+        assert!(args.contains(&"/UPDATEPID=4242".to_owned()));
+        assert!(args.contains(&r"/DIR=C:\Users\Test\AppData\Local\Programs\DouyinCut".to_owned()));
+        assert!(args.contains(&"/SILENT".to_owned()));
+        assert!(args.contains(&"/SP-".to_owned()));
+        assert!(args.contains(&"/NORESTART".to_owned()));
+        assert!(args.contains(&"/CLOSEAPPLICATIONS=NO".to_owned()));
     }
 
     #[test]

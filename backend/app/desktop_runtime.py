@@ -93,9 +93,10 @@ def _run_role(role, settings, frontend, token, listener, stop, report):
 
             def request_stop():
                 stop.wait()
-                # Abort in-flight one-off cloud calls (for example a settings model test) so the
-                # process exits without waiting for the provider or a graceful-shutdown timeout.
+                # Abort in-flight one-off cloud calls and close active SSE streams immediately
+                # so uvicorn finishes graceful shutdown without hitting its timeout.
                 providers.begin_shutdown()
+                app.state.signal_shutdown()
                 server.should_exit = True
 
             threading.Thread(target=request_stop, daemon=True).start()

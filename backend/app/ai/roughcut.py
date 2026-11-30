@@ -20,7 +20,8 @@ _JSON_FENCE = re.compile(r"^[ \t]*`{3}(?:json)?[ \t]*\r?\n(.*?)^[ \t]*`{3}[ \t]*
 _OUTPUT_FORMAT = (
     '回复只包含一个 JSON 对象，例如 {"clips":[{"start_index":2,"end_index":4}]}。'
     "每项只包含整数 start_index 和 end_index，均来自 transcript 的 index 列，包含首尾两句。"
-    "只选一句时两个索引相同。不要输出时间戳、分析、理由、额外字段或 Markdown 围栏。"
+    "只选一句时两个索引相同。回复必须直接以 { 开头、以 } 结尾；"
+    "不要输出时间戳、分析、理由、计算过程、额外字段或 Markdown 围栏。"
 )
 _PLANNER_SYSTEM_PROMPT = (
     "# 任务与边界\n"
@@ -50,7 +51,7 @@ _PLANNER_SYSTEM_PROMPT = (
     "- 单段时长 = transcript[end_index].end_ms - transcript[start_index].start_ms，每个连续选片区间最多 10 秒（不超过 max_clip_duration_ms），优先选择 3 至 8 秒、表达完整的独立卖点。\n"
     "- 总时长 = 所有片段单段时长之和，目标时长允许上下 duration_tolerance_ms 偏差，合计不得超过 max_total_duration_ms；优先接近 target_duration_ms，不要以允许上限为目标；素材不足可更短。\n"
     "- 所有区间不得重叠或重复，且须在源视频范围内；没有可用内容时返回空的 clips 数组。\n"
-    "- 返回前请逐段核对单段时长与总时长，并确认无索引越界、倒序或重叠。\n\n"
+    "- 请在内部逐段核对单段时长与总时长，并确认无索引越界、倒序或重叠，不要把核对过程写入回复正文。\n\n"
     "# 输出格式\n"
     + _OUTPUT_FORMAT
 )
@@ -143,6 +144,28 @@ class _IndexedSelection(Model):
         return TimeSelection(clips=clips)
 
 
+def _extract_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
+    decoder = json.JSONDecoder()
+    objects: list[tuple[str, dict]] = []
+    index = 0
+    length = len(content)
+    while index < length:
+        start = content.find("{", index)
+        if start == -1:
+            break
+        try:
+            value, end = decoder.raw_decode(content, start)
+        except json.JSONDecodeError:
+            index = start + 1
+            continue
+        if isinstance(value, dict):
+            objects.append((content[start:end], value))
+            index = end
+        else:
+            index = start + 1
+    return objects
+
+
 def _parse_planner_selection(content: str) -> _IndexedSelection:
     try:
         return _IndexedSelection.model_validate_json(content)
@@ -150,10 +173,27 @@ def _parse_planner_selection(content: str) -> _IndexedSelection:
         if exc.errors()[0]["type"] != "json_invalid":
             raise
     blocks = _JSON_FENCE.findall(content)
-    if len(blocks) != 1:
+    if len(blocks) > 1:
+        raise _SelectionFormatError("回复中找不到唯一的选片 JSON，请检查模型返回。")
+    if len(blocks) == 1:
+        try:
+            return _IndexedSelection.model_validate_json(blocks[0])
+        except ValidationError as exc:
+            if exc.errors()[0]["type"] != "json_invalid":
+                raise
+            raise _SelectionFormatError("回复中的选片 JSON 不完整或语法有误。") from None
+    objects = _extract_top_level_json_objects(content)
+    if len(objects) == 1:
+        candidate = objects[0][0]
+    elif len(objects) > 1:
+        clip_objects = [raw for raw, parsed in objects if "clips" in parsed]
+        if len(clip_objects) != 1:
+            raise _SelectionFormatError("回复中找不到唯一的选片 JSON，请检查模型返回。")
+        candidate = clip_objects[0]
+    else:
         raise _SelectionFormatError("回复中找不到唯一的选片 JSON，请检查模型返回。")
     try:
-        return _IndexedSelection.model_validate_json(blocks[0])
+        return _IndexedSelection.model_validate_json(candidate)
     except ValidationError as exc:
         if exc.errors()[0]["type"] != "json_invalid":
             raise
@@ -261,33 +301,48 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
             durations_ms = [clip.end_ms - clip.start_ms for clip in selection.clips]
             total_ms = sum(durations_ms)
             limit_ms = (request.target_duration_us + request.duration_tolerance_us) // 1000
-            clip_durations = [
-                {
+            clip_durations = []
+            for position, (indexed_clip, raw_clip, exceeds) in enumerate(
+                zip(indexed_selection.clips, raw_selection.clips, still_exceeds), start=1
+            ):
+                entry = {
                     "position": position,
                     "start_index": indexed_clip.start_index,
                     "end_index": indexed_clip.end_index,
                     "duration_ms": raw_clip.end_ms - raw_clip.start_ms,
                     "exceeds_max_clip": exceeds,
                 }
-                for position, (indexed_clip, raw_clip, exceeds) in enumerate(
-                    zip(indexed_selection.clips, raw_selection.clips, still_exceeds), start=1
-                )
-            ]
+                if indexed_clip.start_index < indexed_clip.end_index:
+                    entry["sentences"] = [
+                        [
+                            idx,
+                            planner_transcripts[idx].start_us // 1000,
+                            planner_transcripts[idx].end_us // 1000,
+                            (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
+                        ]
+                        for idx in range(indexed_clip.start_index, indexed_clip.end_index + 1)
+                    ]
+                clip_durations.append(entry)
+            feedback_payload = {
+                "actual_total_duration_ms": total_ms,
+                "target_duration_ms": request.target_duration_us // 1000,
+                "max_total_duration_ms": limit_ms,
+                "minimum_reduction_ms": max(0, total_ms - limit_ms),
+                "longest_clip_duration_ms": max(durations_ms),
+                "max_clip_duration_ms": MAX_CLIP_DURATION_US // 1000,
+                "clip_durations": clip_durations,
+            }
             correction = (
-                f"上次选片未通过时长校验：{exc}。请结合下方每段实测时长明细（clip_durations），"
+                f"上次选片未通过时长校验：{exc}。请结合下方每段实测时长明细（clip_durations，"
+                "多句片段附带段内各句 [index,start_ms,end_ms,duration_ms]），"
                 "基于首次提供的转写重新精简选片，优先接近目标时长；"
                 "对 exceeds_max_clip 为 true 的超长段必须在原转写句子边界拆分或缩短，同时删除重复或次要卖点，"
                 "保留完整语句和核心表达，不要任意截断句尾或编造时间。"
                 "继续遵守原商品、用户要求、句子边界、不重叠和不重复约束。"
-                "精简后重新确认最适合开头的口播放在第一项，按成片叙事顺序返回，不要默认按源时间排序。"
-                "重新逐项求和核对上限，返回全部入选区间。" + _OUTPUT_FORMAT + "\n"
-                + json.dumps({"actual_total_duration_ms": total_ms,
-                              "target_duration_ms": request.target_duration_us // 1000,
-                              "max_total_duration_ms": limit_ms,
-                              "minimum_reduction_ms": max(0, total_ms - limit_ms),
-                              "longest_clip_duration_ms": max(durations_ms),
-                              "max_clip_duration_ms": MAX_CLIP_DURATION_US // 1000,
-                              "clip_durations": clip_durations}, ensure_ascii=False)
+                "精简后重新确认最适合开头的口播放在第一项，按成片叙事顺序返回，不要默认按源时间排序。\n"
+                + json.dumps(feedback_payload, ensure_ascii=False)
+                + "\n请在内部重新逐项求和核对上限（不要将计算过程写入回复），返回全部入选区间。"
+                + _OUTPUT_FORMAT
             )
             messages = [*messages, {"role": "assistant", "content": indexed_selection.model_dump_json()},
                         {"role": "user", "content": correction}]

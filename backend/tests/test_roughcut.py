@@ -176,11 +176,31 @@ class RoughcutTests(unittest.TestCase):
                                       self.config, self.asset.duration_us)
         self.assertEqual(result.model_dump(), expected)
         self.assertIn('不要输出时间戳、分析、理由', network.call_args.args[2]['messages'][0]['content'])
+        self.assertIn('不要把核对过程写入回复正文', network.call_args.args[2]['messages'][0]['content'])
         network.assert_called_once()
+
+    def test_planner_accepts_unique_bare_json_after_analysis_prose(self):
+        expected = self.selection.model_dump()
+        bare_json = indexed_clips((2, 2), (0, 0))
+        for content in (
+            f'Let me calculate carefully.\nSum: 5000+5000 = 10000ms\n\n{bare_json}',
+            f'参考上限 {{"max_total_duration_ms": 75000}}，核对后结果如下：\n{bare_json}',
+            f'草稿 {{目标}} 完成：\n{bare_json}\n以上。',
+        ):
+            response = {'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]}
+            with self.subTest(content=content), patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                    patch('app.ai.roughcut.cloud_json', return_value=response) as network:
+                result = select_intervals(self.sentences, RoughcutRequest(product_name='test'),
+                                          self.config, self.asset.duration_us)
+                self.assertEqual(result.model_dump(), expected)
+                network.assert_called_once()
 
     def test_planner_rejects_ambiguous_json_blocks_and_string_indexes(self):
         block = f'```json\n{indexed_clips((0, 0))}\n```'
+        bare = indexed_clips((0, 0))
         for content, error in ((f'{block}\n或\n{block}', '找不到唯一'),
+                               (f'{bare}\n或\n{indexed_clips((2, 2))}', '找不到唯一'),
+                               ('纯分析文字，没有任何选片对象。', '找不到唯一'),
                                (indexed_clips(('0', 0)), 'clips.0.start_index'),
                                (self.selection.model_dump_json(), 'clips.0.start_index')):
             response = {'choices': [{'message': {'content': content}}]}
@@ -220,7 +240,9 @@ class RoughcutTests(unittest.TestCase):
             messages = call.args[2]['messages']
             self.assertEqual(messages[:2], first)
             self.assertEqual(messages[-2], {'role': 'assistant', 'content': previous})
-            feedback = json.loads(messages[-1]['content'].split('\n', 1)[1])
+            lines = messages[-1]['content'].splitlines()
+            feedback = json.loads(lines[1])
+            self.assertIn('不要输出时间戳、分析、理由', lines[-1])
             self.assertEqual(feedback['actual_total_duration_ms'], total)
             self.assertEqual(feedback['max_total_duration_ms'], 60000)
             self.assertEqual(feedback['minimum_reduction_ms'], total - 60000)
@@ -321,11 +343,13 @@ class RoughcutTests(unittest.TestCase):
                     select_intervals(sentences, RoughcutRequest(product_name='测试'),
                                      self.config, self.asset.duration_us)
                 self.assertEqual(network.call_count, 3)
-        feedback = json.loads(network.call_args.args[2]['messages'][-1]['content'].split('\n', 1)[1])
+        feedback = json.loads(network.call_args.args[2]['messages'][-1]['content'].splitlines()[1])
         self.assertEqual(feedback['longest_clip_duration_ms'], 10800)
         self.assertEqual(feedback['max_clip_duration_ms'], 10000)
-        self.assertEqual(feedback['clip_durations'], [
-            {'position': 1, 'start_index': 0, 'end_index': 1, 'duration_ms': 10800, 'exceeds_max_clip': True}])
+        self.assertEqual(feedback['clip_durations'], [{
+            'position': 1, 'start_index': 0, 'end_index': 1, 'duration_ms': 10800, 'exceeds_max_clip': True,
+            'sentences': [[0, 0, 6000, 6000], [1, 6800, 10800, 4000]],
+        }])
 
     def test_local_split_does_not_bypass_total_duration_limit(self):
         sentences = [Transcript(source_asset_id=self.asset.id, start_us=i * 5_000_000,
@@ -340,12 +364,14 @@ class RoughcutTests(unittest.TestCase):
             self.assertEqual(select_intervals(sentences, RoughcutRequest(product_name='测试'),
                                               self.config, self.asset.duration_us), corrected)
         self.assertEqual(network.call_count, 2)
-        feedback = json.loads(network.call_args.args[2]['messages'][-1]['content'].split('\n', 1)[1])
+        feedback = json.loads(network.call_args.args[2]['messages'][-1]['content'].splitlines()[1])
         self.assertEqual(feedback['actual_total_duration_ms'], 90000)
         self.assertEqual(feedback['minimum_reduction_ms'], 15000)
         self.assertEqual(len(feedback['clip_durations']), 6)
         self.assertEqual(feedback['clip_durations'][0], {
-            'position': 1, 'start_index': 0, 'end_index': 2, 'duration_ms': 15000, 'exceeds_max_clip': False})
+            'position': 1, 'start_index': 0, 'end_index': 2, 'duration_ms': 15000, 'exceeds_max_clip': False,
+            'sentences': [[0, 0, 5000, 5000], [1, 5000, 10000, 5000], [2, 10000, 15000, 5000]],
+        })
 
     def test_planner_corrects_out_of_range_index_using_original_transcript(self):
         boundaries = [(363920, 368000), (371520, 373800), (391200, 394280), (394280, 398040)]
@@ -429,7 +455,7 @@ class RoughcutTests(unittest.TestCase):
             self.assertEqual(kind, 'planner')
             checkpoint()
             if operation_ids:
-                feedback = json.loads(args[2]['messages'][-1]['content'].split('\n', 1)[1])
+                feedback = json.loads(args[2]['messages'][-1]['content'].splitlines()[1])
                 self.assertEqual(feedback['max_total_duration_ms'], 90000)
                 self.assertEqual(feedback['minimum_reduction_ms'], 6200)
             self.assertEqual(self.store.list('plan'), [])

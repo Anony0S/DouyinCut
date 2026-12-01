@@ -368,8 +368,27 @@ class LiveStore:
                 period["platform_product"] = availability.get(period["id"])
             return detail
 
+    @staticmethod
+    def _unlink_with_retry(path: Path, retries: int = 3, delay: float = 0.12) -> tuple[bool, int]:
+        for attempt in range(retries):
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                return True, size
+            except FileNotFoundError:
+                return True, 0
+            except PermissionError:
+                if attempt + 1 < retries:
+                    time.sleep(delay)
+                    continue
+                return False, 0
+            except OSError:
+                return False, 0
+        return False, 0
+
     def delete_session(self, monitor_id: str, session_id: str, recordings_root: Path):
         recordings_root = recordings_root.resolve()
+        normalize_path = lambda value: os.path.normcase(str(Path(value).resolve()))
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             session = conn.execute(
@@ -408,46 +427,18 @@ class LiveStore:
             session_dir = (recordings_root / monitor_id / session_id).resolve()
             if not session_dir.is_relative_to(recordings_root):
                 raise ValueError("场次目录不在直播录制目录中，拒绝删除")
-            normalize_path = lambda value: os.path.normcase(str(Path(value).resolve()))
+            if session_dir.exists() and not session_dir.is_dir():
+                raise ValueError("场次路径不是目录，拒绝删除")
+
             referenced = {
                 normalize_path(row[0]) for row in conn.execute(
                     "SELECT json_extract(body,'$.path') FROM objects WHERE kind='asset'"
                 ).fetchall() if row[0]
             }
             retained = set(referenced)
-            retained.update(normalize_path(row["path"]) for row in segments if row["status"] == "imported")
-            retained.update(normalize_path(row["path"]) for row in clips if row["status"] == "imported")
-            retained.update(normalize_path(row["path"]) for row in merged_clips if row["status"] == "imported")
-            files = []
-            if session_dir.exists():
-                if not session_dir.is_dir():
-                    raise ValueError("场次路径不是目录，拒绝删除")
-                for path in session_dir.rglob("*"):
-                    if path.is_symlink():
-                        continue
-                    if path.is_file():
-                        resolved = normalize_path(path)
-                        if resolved in retained:
-                            continue
-                        files.append(path)
-
-            deleted_bytes = 0
-            for path in files:
-                deleted_bytes += path.stat().st_size
-                path.unlink()
-            for directory in sorted(
-                (path for path in session_dir.rglob("*") if path.is_dir() and not path.is_symlink()),
-                key=lambda path: len(path.parts), reverse=True,
-            ) if session_dir.exists() else ():
-                try:
-                    directory.rmdir()
-                except OSError:
-                    pass
-            if session_dir.exists():
-                try:
-                    session_dir.rmdir()
-                except OSError:
-                    pass
+            retained.update(normalize_path(row["path"]) for row in segments if row["status"] == "imported" and row["path"])
+            retained.update(normalize_path(row["path"]) for row in clips if row["status"] == "imported" and row["path"])
+            retained.update(normalize_path(row["path"]) for row in merged_clips if row["status"] == "imported" and row["path"])
 
             conn.execute("DELETE FROM live_segments WHERE session_id=?", (session_id,))
             conn.execute("DELETE FROM live_segment_product_clips WHERE session_id=?", (session_id,))
@@ -462,15 +453,69 @@ class LiveStore:
             conn.execute("UPDATE live_monitors SET current_session_id=NULL WHERE id=? AND current_session_id=?",
                          (monitor_id, session_id))
 
+        files: list[Path] = []
+        if session_dir.exists():
+            try:
+                for path in session_dir.rglob("*"):
+                    try:
+                        if path.is_symlink() or not path.is_file():
+                            continue
+                        resolved = normalize_path(path)
+                    except OSError:
+                        continue
+                    if resolved in retained:
+                        continue
+                    files.append(path)
+            except OSError as exc:
+                logging.getLogger("douyincut.live").warning("扫描待删除场次目录失败 %s: %s", session_dir, exc)
+
+        deleted_files = 0
+        deleted_bytes = 0
+        cleanup_pending: list[str] = []
+        for path in files:
+            ok, size = self._unlink_with_retry(path)
+            if ok:
+                deleted_files += 1
+                deleted_bytes += size
+            else:
+                cleanup_pending.append(str(path))
+                logging.getLogger("douyincut.live").warning("删除场次文件被占用，延后清理：%s", path)
+
+        if session_dir.exists():
+            try:
+                subdirs = sorted(
+                    (path for path in session_dir.rglob("*") if path.is_dir() and not path.is_symlink()),
+                    key=lambda path: len(path.parts), reverse=True,
+                )
+            except OSError:
+                subdirs = []
+            for directory in subdirs:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            try:
+                session_dir.rmdir()
+            except OSError:
+                pass
+
+        retained_files = 0
+        if session_dir.exists():
+            try:
+                retained_files = len(retained.intersection(
+                    normalize_path(path) for path in session_dir.rglob("*") if path.is_file()
+                ))
+            except OSError:
+                retained_files = 0
+
         return {
             "deleted_session_id": session_id,
             "deleted_segments": len(segments),
             "deleted_product_clips": len(clips) + len(merged_clips),
-            "deleted_files": len(files),
+            "deleted_files": deleted_files,
             "bytes_reclaimed": deleted_bytes,
-            "retained_files": len(retained.intersection(
-                normalize_path(path) for path in session_dir.rglob("*") if path.is_file()
-            )) if session_dir.exists() else 0,
+            "retained_files": retained_files,
+            "cleanup_pending": cleanup_pending,
         }
 
     def request_product_listener_retry(self, monitor_id: str, session_id: str):
@@ -1381,7 +1426,9 @@ class LiveStore:
             if clip["status"] != "imported" and path.exists():
                 if not path.is_file():
                     raise ValueError("商品片段路径不是普通文件，拒绝删除")
-                path.unlink()
+                ok, _ = self._unlink_with_retry(path)
+                if not ok:
+                    raise ValueError("商品片段文件正被其他程序占用，请关闭播放器或稍后重试")
                 file_deleted = True
             conn.execute(f"DELETE FROM {table} WHERE id=?", (clip_id,))
         return {"deleted_clip_id": clip_id, "file_deleted": file_deleted,

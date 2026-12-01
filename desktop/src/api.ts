@@ -55,24 +55,61 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   })
 }
 
+async function readJsonSafely(response: Response): Promise<{ ok: true; data: unknown } | { ok: false; text: string }> {
+  const text = await response.text()
+  if (!text.trim()) return { ok: false, text: '' }
+  try {
+    return { ok: true, data: JSON.parse(text) }
+  } catch {
+    return { ok: false, text }
+  }
+}
+
 export async function apiJson<T>(path: string, options: RequestInit): Promise<T> {
   const response = await apiRequest(path, options)
-  const data = await response.json()
+  const parsed = await readJsonSafely(response)
   if (!response.ok) {
-    const detail = data?.detail
-    const message = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : '参数无效，请检查输入'
-    throw new ApiError(message, response.status, typeof detail?.code === 'string' ? detail.code : undefined)
+    const detail = parsed.ok && typeof parsed.data === 'object' && parsed.data !== null
+      ? (parsed.data as { detail?: unknown }).detail
+      : undefined
+    const detailObj = typeof detail === 'object' && detail !== null ? detail as { message?: unknown; code?: unknown } : null
+    const message = typeof detail === 'string'
+      ? detail
+      : typeof detailObj?.message === 'string'
+        ? detailObj.message
+        : response.status >= 500
+          ? `本地服务返回异常（HTTP ${response.status}），请查看运行日志或稍后重试`
+          : '参数无效，请检查输入'
+    throw new ApiError(message, response.status, typeof detailObj?.code === 'string' ? detailObj.code : undefined)
   }
-  return data as T
+  if (!parsed.ok) {
+    throw new ApiError(`本地服务返回了无法解析的响应（HTTP ${response.status}）`, response.status)
+  }
+  return parsed.data as T
 }
 
 export async function uploadVideo(file: File): Promise<Job> {
   const response = await apiRequest(`/assets/upload?filename=${encodeURIComponent(file.name)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   })
-  const result = await response.json()
-  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '视频导入失败')
-  return result as Job
+  const parsed = await readJsonSafely(response)
+  if (!response.ok) {
+    const detail = parsed.ok && typeof parsed.data === 'object' && parsed.data !== null
+      ? (parsed.data as { detail?: unknown }).detail
+      : undefined
+    throw new ApiError(
+      typeof detail === 'string'
+        ? detail
+        : response.status >= 500
+          ? `视频导入失败（HTTP ${response.status}），请查看运行日志或稍后重试`
+          : '视频导入失败',
+      response.status,
+    )
+  }
+  if (!parsed.ok) {
+    throw new ApiError(`视频导入返回了无法解析的响应（HTTP ${response.status}）`, response.status)
+  }
+  return parsed.data as Job
 }
 
 export const seconds = (us: number) => (us / 1_000_000).toFixed(1)

@@ -158,6 +158,7 @@ class LiveMonitoringTests(unittest.TestCase):
             with TestClient(self.app, raise_server_exceptions=False) as failing_client:
                 failed = failing_client.get(url, headers=self.headers)
             self.assertEqual(failed.status_code, 500, "storage errors must not look like a missing session")
+            self.assertIn("detail", failed.json(), "unhandled 500 errors must return JSON detail")
         with self.store.connection() as conn:
             conn.execute("DELETE FROM live_sessions WHERE id=?", (session_id,))
         missing = self.client.get(url, headers=self.headers)
@@ -228,6 +229,36 @@ class LiveMonitoringTests(unittest.TestCase):
                                               (session_id,)).fetchone()[0], 0, table)
         self.assertEqual(self.store.get("asset", segment_asset["id"])["path"], str(segment_path))
         self.assertEqual(self.store.get("asset", clip_asset["id"])["path"], str(clip_path))
+
+    def test_delete_session_handles_locked_file_and_returns_cleanup_pending(self):
+        monitor, session_id, (first_segment, second_segment) = self._two_segment_session("delete-session-locked")
+        session = self.live.recording_session(monitor["id"], session_id)
+        paths = {segment["id"]: Path(segment["path"]) for segment in session["segments"]}
+        locked_path = paths[first_segment]
+        unlocked_path = paths[second_segment]
+
+        real_unlink = Path.unlink
+
+        def flaky_unlink(path_self: Path, *args, **kwargs):
+            if path_self.resolve() == locked_path.resolve():
+                raise PermissionError(32, "The process cannot access the file because it is being used")
+            return real_unlink(path_self, *args, **kwargs)
+
+        url = f"/api/v1/live/monitors/{monitor['id']}/sessions/{session_id}"
+        with (
+            patch.object(Path, "unlink", autospec=True, side_effect=flaky_unlink),
+            patch("app.live_monitoring.service.time.sleep", return_value=None),
+        ):
+            deleted = self.client.delete(url, headers=self.headers)
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        result = deleted.json()
+        self.assertEqual(result["deleted_session_id"], session_id)
+        self.assertEqual(result["deleted_files"], 1)
+        self.assertEqual(len(result["cleanup_pending"]), 1)
+        self.assertEqual(Path(result["cleanup_pending"][0]).resolve(), locked_path.resolve())
+        self.assertFalse(unlocked_path.exists())
+        self.assertTrue(locked_path.exists())
+        self.assertIsNone(self.live.recording_session(monitor["id"], session_id))
 
     def test_recording_end_time_source_distinguishes_recovery_from_observed_failures(self):
         monitor = self.live.create_monitor("https://live.douyin.com/recovery-source", "结束时间来源")

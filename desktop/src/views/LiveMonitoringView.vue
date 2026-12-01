@@ -367,9 +367,13 @@ async function deleteSession(sessionId: string) {
   if (!monitorId) return;
   await session.act(async () => {
     const result = await liveMonitoringApi.deleteSession(monitorId, sessionId);
-    session.message = result.deleted_files
-      ? `场次已删除，清理 ${result.deleted_files} 个未导入文件`
-      : "场次已删除；已导入项目及其素材保留";
+    if (result.cleanup_pending?.length) {
+      session.message = `场次记录已删除，${result.cleanup_pending.length} 个本地文件正被占用暂时无法清理；已导入项目及其素材保留`;
+    } else {
+      session.message = result.deleted_files
+        ? `场次已删除，清理 ${result.deleted_files} 个未导入文件`
+        : "场次已删除；已导入项目及其素材保留";
+    }
     await refresh();
   });
 }

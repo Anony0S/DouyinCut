@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -218,6 +219,13 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     async def bad_input(request, exc):
         # Validation errors must not echo submitted secrets in their `input` fields.
         return JSONResponse({"detail": "请求参数无效，请检查字段类型、范围和必填项"}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def internal_error(request: Request, exc: Exception):
+        logging.getLogger("douyincut.api").exception(
+            "Unhandled API error: %s %s", request.method, request.url.path, exc_info=exc
+        )
+        return JSONResponse({"detail": "本地服务处理请求失败，请查看运行日志或稍后重试"}, status_code=500)
 
     @app.get("/health")
     @app.get("/api/v1/health")

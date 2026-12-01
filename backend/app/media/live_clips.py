@@ -45,7 +45,7 @@ def cut_product_clip(sources: list[tuple[Path, dict]], output: Path, settings: S
                 f"[{index}:v:0]setpts=PTS-STARTPTS,trim=duration={length:.6f},"
                 f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{index}]")
-            audio = (f"[{index}:a:0]asetpts=PTS-STARTPTS,aresample=48000,"
+            audio = (f"[{index}:a:0]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,"
                      "aformat=channel_layouts=stereo,apad" if info["has_audio"] else
                      "anullsrc=channel_layout=stereo:sample_rate=48000")
             filters.append(f"{audio},atrim=duration={length:.6f}[a{index}]")
@@ -56,6 +56,7 @@ def cut_product_clip(sources: list[tuple[Path, dict]], output: Path, settings: S
         filters.append(f"{inputs}concat=n={len(sources)}:v=1:a=1[v][a]")
         args += ["-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]", "-fps_mode", "cfr"]
     else:
-        args += ["-map", "0:v:0", "-map", "0:a?"]
+        # Normalize live TS audio timestamp jitter when re-encoding single-source clips.
+        args += ["-map", "0:v:0", "-map", "0:a?", "-af", "aresample=async=1:first_pts=0"]
     args += ["-t", f"{duration:.6f}"]
     encode_h264(args, output, settings, duration=duration, checkpoint=checkpoint, log_prefix=log_prefix)

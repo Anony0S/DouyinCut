@@ -235,10 +235,13 @@ def extract_audio(asset: Asset, target: Path, settings: Settings, checkpoint=Non
     if not 0 <= start_us < end_us <= asset.duration_us:
         raise MediaError("音频区间超出素材范围")
     audio_start_us = getattr(asset, "audio_start_us", 0) if audio_start_us is None else audio_start_us
+    # Sync decoded PCM to container PTS so compressed AAC packet durations from
+    # live streams cannot stretch the extracted WAV past the requested chunk window.
     run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                  "-seek_timestamp", "1", "-ss", f"{(start_us + audio_start_us) / 1_000_000:.6f}", "-i", asset.path,
                  "-t", f"{(end_us - start_us) / 1_000_000:.6f}",
-                 "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(target)], checkpoint)
+                 "-vn", "-af", "aresample=16000:async=1:first_pts=0",
+                 "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(target)], checkpoint)
     # FFmpeg can create a header-only WAV when a probed duration leaves a
     # sub-frame tail. Never upload that as a valid ASR input.
     if not target.exists() or target.stat().st_size <= 44:

@@ -56,6 +56,28 @@ class ProductPeriodMediaTests(unittest.TestCase):
             self.assertAlmostEqual(info["duration_us"] / 1_000_000, 1.5, delta=.1)
             self.assertEqual((info["width"], info["height"]), (1280, 720))
 
+    def test_single_source_cut_normalizes_compressed_audio_packet_durations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = Settings(Path(temporary))
+            source, output = Path(temporary) / "jitter.mp4", Path(temporary) / "selected.mp4"
+            subprocess.run([
+                settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=160x120:r=25:d=3",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.2",
+                "-filter_complex", "[1:a]asetpts=if(lt(N\\,40)\\,PTS\\,if(lt(N\\,48)\\,40*1024+(N-40)*10\\,PTS-7*1024))[a]",
+                "-map", "0:v:0", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-t", "3", str(source),
+            ], check=True, capture_output=True)
+            with patch("app.media.encoding.select_h264_encoder", return_value=CPU_ENCODER):
+                cut_product_clip([(source, {"clip_start": 0.0, "clip_end": 2.0})], output, settings)
+            packets = subprocess.run([
+                settings.ffprobe, "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "packet=duration", "-of", "csv=p=0", str(output),
+            ], check=True, capture_output=True, text=True).stdout.splitlines()
+            durations = [int(line.split(",", 1)[0].strip()) for line in packets if line.strip()]
+            self.assertGreater(len(durations), 50)
+            self.assertTrue(all(dur == 1024 for dur in durations[:-1]), durations)
+
     def test_worker_cuts_only_one_lecture_from_two_ts_sources_to_playable_mp4(self):
         with tempfile.TemporaryDirectory() as temporary:
             settings = Settings(Path(temporary))

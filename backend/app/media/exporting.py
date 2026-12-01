@@ -61,7 +61,7 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
     target_seek_us = clip.source_start_us + stream_start_us
     vf = (f"scale={canvas.width}:{canvas.height}:force_original_aspect_ratio=decrease,"
           f"pad={canvas.width}:{canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={canvas.fps}")
-    af = f"aresample=48000,volume={clip.audio_gain_db}dB,apad"
+    af = f"aresample=48000:async=1,volume={clip.audio_gain_db}dB,apad"
 
     def run_seek_attempt(pre_seek_us: int) -> dict | None:
         if checkpoint:

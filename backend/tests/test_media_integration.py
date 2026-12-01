@@ -134,6 +134,26 @@ class MediaIntegrationTests(unittest.TestCase):
                 self.assertLess(abs(audio.getnframes() / 16000 - 1), 0.01)
                 self.assertTrue(any(audio.readframes(audio.getnframes())))
 
+    def test_extract_audio_syncs_compressed_aac_packet_durations_to_requested_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = Settings(root / "data"); settings.prepare()
+            source = root / "compressed-audio-pts.mp4"
+            run_process([
+                settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=160x120:r=25:d=3",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.2",
+                "-filter_complex", "[1:a]asetpts=if(lt(N\\,40)\\,PTS\\,if(lt(N\\,48)\\,40*1024+(N-40)*10\\,PTS-7*1024))[a]",
+                "-map", "0:v:0", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-t", "3", str(source),
+            ])
+            asset = import_asset(source, settings)
+            target = root / "chunk.wav"
+            extract_audio(asset, target, settings, start_us=0, end_us=2_000_000)
+            with wave.open(str(target)) as audio:
+                self.assertEqual((audio.getnchannels(), audio.getframerate(), audio.getsampwidth()), (1, 16000, 2))
+                self.assertEqual(audio.getnframes(), 32000)
+
     def test_export_keeps_audio_and_video_at_same_source_timestamp(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

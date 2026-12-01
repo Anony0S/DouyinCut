@@ -17,7 +17,7 @@ READ_LIMIT = 512 * 1024
 ACTIVE_JOB_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.log")
 _JOB_LOG = re.compile(r"(job_[0-9a-f]{32})-")
-_CLIP_LOG = re.compile(r"product-clip-(product_clip_[0-9a-f]{32})-")
+_CLIP_LOG = re.compile(r"product-clip-((?:product_clip|liveclip|crossclip)_[0-9a-f]{32})-")
 _LIVE_LOG = re.compile(r"(session_[0-9a-f]{32})\.log")
 _SIGNED_URL = re.compile(r"https?://\S+")
 _configured = False
@@ -193,9 +193,12 @@ class LogLibrary:
         kinds = {row["id"]: row["kind"] for row in self._rows(
             "SELECT id,kind FROM jobs WHERE id IN ({})",
             sorted({item["group"] for item in tasks if item["group_type"] == "job"}))}
-        names = {row["id"]: row["product_name"] for row in self._rows(
-            "SELECT id,product_name FROM live_segment_product_clips WHERE id IN ({})",
-            sorted({item["group"] for item in tasks if item["group_type"] == "product_clip"}))}
+        clip_ids = sorted({item["group"] for item in tasks if item["group_type"] == "product_clip"})
+        names = {}
+        if clip_ids:
+            for table in ("live_segment_product_clips", "live_merged_product_clips", "live_cross_session_merged_clips"):
+                for row in self._rows(f"SELECT id,product_name FROM {table} WHERE id IN ({{}})", clip_ids):
+                    names[row["id"]] = row["product_name"]
         for item in tasks:
             item["job_kind"] = kinds.get(item["group"])
             item["product_name"] = names.get(item["group"])
@@ -265,6 +268,10 @@ class LogLibrary:
                 f"SELECT id FROM jobs WHERE state IN ({marks})", ACTIVE_JOB_STATES)}
             active |= {("product_clip", row["id"]) for row in conn.execute(
                 "SELECT id FROM live_segment_product_clips WHERE status='processing'")}
+            active |= {("product_clip", row["id"]) for row in conn.execute(
+                "SELECT id FROM live_merged_product_clips WHERE status='processing'")}
+            active |= {("product_clip", row["id"]) for row in conn.execute(
+                "SELECT id FROM live_cross_session_merged_clips WHERE status='processing'")}
         for entry in list(self._task_entries()):
             if _owner(entry.name) in active:
                 result["retained_files"] += 1

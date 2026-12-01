@@ -105,6 +105,17 @@ pub async fn workspace_action(window: tauri::WebviewWindow, action: String) -> R
                     }
                 }
             }
+            "select_new" => {
+                let selected = pick_directory()?;
+                match selected {
+                    Some(path) => host.query("select_new", Some(&path)),
+                    None => {
+                        let mut state = host.query("inspect", None)?;
+                        state["message"] = "已取消选择。原工作目录定位未更改，尚未启动后台服务。".into();
+                        Ok(state)
+                    }
+                }
+            }
             "open" => {
                 let state = host.query("inspect", None)?;
                 if state["state"] != "ready" { return Ok(state); }

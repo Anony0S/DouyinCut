@@ -102,7 +102,7 @@ impl AppearanceHost {
             if source_label != Some(label.as_str())
                 && (matches!(
                     label.as_str(),
-                    "main" | "workbench" | crate::product_window::LABEL
+                    "main" | "workbench" | crate::product_window::LABEL | crate::live_search_window::LABEL
                 ) || crate::creator_window::is_assistant_webview_label(label.as_str()))
             {
                 let _ = webview.eval(&script);
@@ -143,7 +143,10 @@ pub fn get_appearance_preference(
             .app_handle()
             .get_webview_window(webview.label())
             .ok_or_else(|| "无法识别当前窗口。".to_owned())?;
-        if !crate::product_window::is_product_window(&window) && !is_setup_window(&window) {
+        if !crate::product_window::is_product_window(&window)
+            && !crate::live_search_window::is_search_window(&window)
+            && !is_setup_window(&window)
+        {
             crate::window_preferences::ensure_settings_window(&window)?;
         }
     }

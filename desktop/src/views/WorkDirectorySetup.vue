@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import ConfirmPopover from '../components/ConfirmPopover.vue'
 import WindowTitlebar from '../components/WindowTitlebar.vue'
-import { createWorkDirectoryFlow, type DirectoryState } from '../work-directory'
+import { createWorkDirectoryFlow } from '../work-directory'
 
 declare global {
   interface Window {
@@ -48,7 +49,28 @@ onMounted(async () => {
             <span class="whitespace-pre-line break-all">{{ view.message }}</span>
           </div>
           <p v-if="view.busy" role="status">正在验证目录并准备工作台，请稍候……</p>
-          <div class="card-actions justify-end">
+          <div class="card-actions items-center justify-end gap-2">
+            <ConfirmPopover
+              v-if="view.state === 'repair_required'"
+              class="mr-auto"
+              title="放弃原工作目录并选择新目录？"
+              message="将替换原工作目录定位记录（不会删除磁盘已有文件或系统密钥）。确认后请选择新的空目录，或另一个当前格式的工作目录。"
+              confirm-label="继续选择新目录"
+              confirm-color="error"
+              :confirm-action="() => flow.run('select_new')"
+              :disabled="view.busy"
+              v-slot="{ open, expanded, popoverId }">
+              <button
+                type="button"
+                class="btn btn-outline"
+                :disabled="view.busy"
+                :aria-expanded="expanded"
+                :aria-controls="popoverId"
+                aria-haspopup="dialog"
+                @click="open">
+                选择新目录
+              </button>
+            </ConfirmPopover>
             <button v-if="view.state === 'repair_required'" class="btn" :disabled="view.busy" @click="flow.run('inspect')">重试原位置</button>
             <button class="btn" :disabled="view.busy" @click="flow.run('select')">{{ view.path ? '定位原工作目录' : '选择目录' }}</button>
           </div>

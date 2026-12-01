@@ -254,6 +254,11 @@ class Worker:
                 if job["kind"] == "import" and job["payload"].get("live_product_clip_id"):
                     from .live_monitoring import LiveStore
                     LiveStore(self.store).retry_product_clip_import(job["payload"]["live_product_clip_id"])
+                if job["kind"] == "live_product_clips" and job["payload"].get("cross_merge_clip_id"):
+                    from .live_monitoring import LiveStore
+                    LiveStore(self.store).fail_cross_session_merged_clip(
+                        job["payload"]["cross_merge_clip_id"], "任务已取消"
+                    )
         except Exception as exc:
             from .ai.providers import ProviderError
             # A cloud reply that already failed is a real failure, even if exit was confirmed meanwhile.
@@ -282,17 +287,26 @@ class Worker:
         return True
 
     def _notify_live_product_split(self, payload):
-        period_id = payload.get("period_id") or next(iter(payload.get("period_ids", [])), None)
-        if period_id is None:
-            return
-        with self.store.connection() as conn:
-            row = conn.execute(
-                "SELECT m.name,c.notify_split_complete FROM live_product_periods p "
-                "JOIN live_sessions s ON s.id=p.session_id "
-                "JOIN live_monitors m ON m.id=s.monitor_id "
-                "JOIN live_monitor_controls c ON c.monitor_id=m.id WHERE p.id=?",
-                (period_id,),
-            ).fetchone()
+        monitor_id = payload.get("monitor_id")
+        if monitor_id:
+            with self.store.connection() as conn:
+                row = conn.execute(
+                    "SELECT m.name,c.notify_split_complete FROM live_monitors m "
+                    "JOIN live_monitor_controls c ON c.monitor_id=m.id WHERE m.id=?",
+                    (monitor_id,),
+                ).fetchone()
+        else:
+            period_id = payload.get("period_id") or next(iter(payload.get("period_ids", [])), None)
+            if period_id is None:
+                return
+            with self.store.connection() as conn:
+                row = conn.execute(
+                    "SELECT m.name,c.notify_split_complete FROM live_product_periods p "
+                    "JOIN live_sessions s ON s.id=p.session_id "
+                    "JOIN live_monitors m ON m.id=s.monitor_id "
+                    "JOIN live_monitor_controls c ON c.monitor_id=m.id WHERE p.id=?",
+                    (period_id,),
+                ).fetchone()
         if row is None or not row["notify_split_complete"]:
             return
         from .live_monitoring.notifications import show_toast

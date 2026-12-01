@@ -50,6 +50,16 @@ description = "允许商品列表窗口读取和切换自身置顶状态"
 commands.allow = ["xingdongli_products_always_on_top"]
 
 [[permission]]
+identifier = "allow-open-live-product-search"
+description = "允许工作台打开跨场次商品搜索与合并窗口"
+commands.allow = ["open_live_product_search"]
+
+[[permission]]
+identifier = "allow-live-product-search-controls"
+description = "允许跨场次商品搜索合并窗口切换置顶状态及在主工作台打开关联视频项目"
+commands.allow = ["live_product_search_always_on_top", "open_project_in_workbench"]
+
+[[permission]]
 identifier = "allow-read-appearance-preference"
 description = "允许辅助窗口读取外观主题"
 commands.allow = ["get_appearance_preference"]

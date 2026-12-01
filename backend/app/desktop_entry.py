@@ -24,7 +24,7 @@ def main() -> int:
     parser.add_argument('--frontend-dir', type=Path)
     parser.add_argument('--host-controlled', action='store_true')
     parser.add_argument('--workspace-config', type=Path)
-    parser.add_argument('--workspace-action', choices=('inspect', 'select'))
+    parser.add_argument('--workspace-action', choices=('inspect', 'select', 'select_new'))
     parser.add_argument('--application-dir', type=Path)
     args = parser.parse_args()
     if args.workspace_action:
@@ -35,14 +35,21 @@ def main() -> int:
         from .work_directory import WorkDirectoryRegistry
         registry = WorkDirectoryRegistry(args.workspace_config, application_dir=args.application_dir)
         try:
-            if args.workspace_action == 'select':
+            if args.workspace_action in ('select', 'select_new'):
                 if args.work_dir is None:
-                    parser.error('select requires --work-dir')
-                state = registry.select(args.work_dir)
+                    parser.error(f'{args.workspace_action} requires --work-dir')
+                state = registry.select(args.work_dir, allow_replace=(args.workspace_action == 'select_new'))
             else:
                 state = registry.inspect()
         except (RuntimeError, OSError) as exc:
-            state = {'state': 'repair_required', 'path': str(args.work_dir) if args.work_dir else None,
+            existing_path = None
+            if args.workspace_config.is_file():
+                try:
+                    existing_path = json.loads(args.workspace_config.read_text(encoding='utf-8')).get('path')
+                except (OSError, ValueError, AttributeError):
+                    existing_path = None
+            state = {'state': 'repair_required',
+                     'path': existing_path or (str(args.work_dir) if args.work_dir else None),
                      'message': str(exc)}
         print(json.dumps(state, ensure_ascii=True), flush=True)
         return 0

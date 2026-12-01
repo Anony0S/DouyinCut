@@ -254,14 +254,14 @@ class WorkDirectoryRegistry:
             raise RuntimeError(f'不能切换工作目录，请恢复原位置：{expected["path"]}')
         return _validate(root, expected)
 
-    def select(self, selected):
+    def select(self, selected, *, allow_replace=False):
         root = _path(selected)
         self._outside_application(root)
         if not root.is_dir():
             raise RuntimeError(f'请选择已存在的工作目录：{root}')
         if _key(root.resolve()) != _key(root):
             raise RuntimeError('工作目录不能使用链接或重定向位置，请选择原盘符上的实际绝对路径。')
-        expected = _read_record(self.config_path) if self.config_path.exists() else None
+        expected = None if allow_replace else (_read_record(self.config_path) if self.config_path.exists() else None)
         if expected and _key(root) != _key(expected['path']):
             raise RuntimeError(f'本版不提供工作区切换，请恢复原位置：{expected["path"]}')
         if expected is None and not (root / MARKER).exists() and not (root / INITIALIZING).exists():

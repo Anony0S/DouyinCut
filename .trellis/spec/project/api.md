@@ -46,7 +46,9 @@
 | `GET /live/product-periods/{id}/split-plan` | 获取单次讲解的来源分段、缺失 / 待封存状态及切分任务状态 |
 | `POST /live/product-periods/{id}/product-clips` | body 的 confirmed_missing_segment_ids 确认缺失来源；按该次讲解已封存部分排队，部分缺失先返回确认信息，无新增区间返回 noop，全部来源不可用返回 409 |
 | `POST /live/sessions/{session_id}/product-clips/merge` | body 的 period_ids 必须是同一场次、同一商品 ID 的至少两次讲解；按录制顺序拼接已封存窗口并创建单个独立成品。缺失来源先返回 confirmation_required，confirmed_missing_sources 按 `period_id:segment_id` 确认后只拼可用窗口；所选讲解无已封存可用内容返回 noop |
-| `POST /live/product-clips/{id}/import` | 将商品片段及场次所属直播间 ID 排入 import 任务，成功后创建记录来源直播间的视频项目 |
+| `GET /live/monitors/{monitor_id}/product-periods/search` | 搜索当前直播间全部历史场次的商品讲解，支持 `keyword`（商品名或商品 ID）、`days`、`min_duration_seconds`、`only_available`、`sort`（`time_desc` / `time_asc` / `duration_desc`）、`limit`、`offset`；返回总条数、场次起止时间、可用时长、首个已封存来源及纯本地读取的平台库存缓存 |
+| `GET/POST /live/monitors/{monitor_id}/cross-session-merges` | 读取该直播间的跨场次合并历史（含活动任务进度与导入后项目状态）；POST 提交 `period_ids`（至少 2 次同直播间讲解，不限同场次或同商品 ID）、可选 `product_name` 和 `confirmed_missing_sources`，按录制时间正序排队跨场次合并任务并输出至 `cross_merged/` 目录 |
+| `POST /live/product-clips/{id}/import` | 将单场、单场合并或跨场次合并商品片段及所属直播间 ID 排入 import 任务，成功后创建记录来源直播间的视频项目 |
 | `POST /live/product-clips/{id}/open` | body 的 reveal=true 在资源管理器中选中文件，否则用系统默认播放器打开；仅限直播录制目录内的现有文件 |
 | `DELETE /live/product-clips/{id}` | 删除商品片段记录；未导入时同时删除录制目录内片段文件，已导入时保留项目文件；生成中 / 导入中返回 409 |
 | `GET /jobs`、`GET /jobs/{id}` | 任务状态；列表支持 limit / offset，或配对的 before_created / before_id 创建时间游标（游标不能与非零 offset 混用），按 created DESC、id DESC 排序；任务页请求 21 条，展示 20 条并据额外一条判断后续页 |
@@ -65,6 +67,8 @@
 | Tauri `scan_douyin_login` | 仅限本机工作台发起。独立官方抖音窗口扫码后，原生层使用现有会话令牌调用 `POST /settings/secrets` 保存 `douyin_cookie`，返回 `saved` 及掩码预览或 `cancelled`。 |
 | Tauri `open_xingdongli_products` | 本机工作台传当前直播间 ID，打开或聚焦同源的星动力商品列表窗口。窗口通过现有本机会话读取商品，地址只携带直播间 ID。 |
 | Tauri `xingdongli_products_always_on_top` | 商品列表窗口读取自身的系统置顶状态，传 `pinned` 布尔值时先设置再返回当前状态。 |
+| Tauri `open_live_product_search` | 本机工作台传当前直播间 ID，打开或聚焦同源的跨场次商品搜索与合并窗口（`/live-product-search.html?monitor_id=...`）。 |
+| Tauri `live_product_search_always_on_top`、`open_project_in_workbench` | 跨场次商品搜索合并窗口切换自身系统置顶状态，或在主工作台聚焦并跳转到指定 `asset_id` 的粗剪编辑页。 |
 | `GET /product-platform/status` | 只返回星斗本机登录状态、脱敏账号和所选合作范围，不返回令牌 |
 | `POST /product-platform/send-code`、`login` | body.mobile；登录另外包含 sms_code，验证码不持久化；发送成功后本服务会话内限制 60 秒再次发送 |
 | `POST /product-platform/scope`、`logout` | 选择关联范围 main_ip_id，或清理本机登录；不登出用户其他浏览器 |

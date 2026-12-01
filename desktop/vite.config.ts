@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => ({
   define: { __APP_VERSION__: JSON.stringify(appVersion), ...(mode === 'production' ? { 'import.meta.env.VITE_SESSION_TOKEN': JSON.stringify('') } : {}) },
   build: { rollupOptions: { input: {
     workbench: 'index.html', setup: 'setup.html', xingdongliProducts: 'xingdongli-products.html',
-    publishAssistant: 'publish-assistant.html',
+    liveProductSearch: 'live-product-search.html', publishAssistant: 'publish-assistant.html',
   } } },
   plugins: [vue({ template: { compilerOptions: {
     isCustomElement: tag => tag === 'calendar-date' || tag === 'calendar-month',

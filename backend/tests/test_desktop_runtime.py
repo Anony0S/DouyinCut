@@ -533,3 +533,50 @@ WorkDirectoryRegistry(sys.argv[1]).select(sys.argv[2])
                     self.assertEqual(resumed.json()['state'], 'queued')
             finally:
                 second.close()
+
+    def test_select_new_replaces_deleted_workspace_after_validating_new_directory(self):
+        from app.work_directory import WorkDirectoryRegistry
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old_work = root / '旧工作目录'
+            old_work.mkdir()
+            config = root / 'user' / 'workspace.json'
+            registry = WorkDirectoryRegistry(config)
+            self.assertEqual(registry.select(old_work)['state'], 'ready')
+            original_locator = config.read_text(encoding='utf-8')
+
+            # Simulate user accidentally deleting the work directory.
+            shutil.rmtree(old_work)
+            self.assertEqual(registry.inspect()['state'], 'repair_required')
+
+            # Choosing a non-empty unrelated folder fails without breaking the existing locator.
+            bad_dir = root / 'non_empty'
+            bad_dir.mkdir()
+            (bad_dir / 'note.txt').write_text('keep me', encoding='utf-8')
+            env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1])}
+            failed = subprocess.run(
+                [sys.executable, '-m', 'app.desktop_entry', '--workspace-config', str(config),
+                 '--workspace-action', 'select_new', '--work-dir', str(bad_dir)],
+                env=env, capture_output=True, text=True, encoding='utf-8', timeout=15,
+            )
+            self.assertEqual(failed.returncode, 0, failed.stderr)
+            failed_state = json.loads(failed.stdout)
+            self.assertEqual(failed_state['state'], 'repair_required')
+            self.assertEqual(failed_state['path'], str(old_work))
+            self.assertEqual(config.read_text(encoding='utf-8'), original_locator)
+
+            # Choosing a new empty directory succeeds and replaces the locator cleanly.
+            new_work = root / '新工作目录'
+            new_work.mkdir()
+            replaced = subprocess.run(
+                [sys.executable, '-m', 'app.desktop_entry', '--workspace-config', str(config),
+                 '--workspace-action', 'select_new', '--work-dir', str(new_work)],
+                env=env, capture_output=True, text=True, encoding='utf-8', timeout=15,
+            )
+            self.assertEqual(replaced.returncode, 0, replaced.stderr)
+            replaced_state = json.loads(replaced.stdout)
+            self.assertEqual(replaced_state['state'], 'ready')
+            self.assertEqual(replaced_state['path'], str(new_work))
+            self.assertEqual(registry.inspect()['state'], 'ready')
+            self.assertEqual(registry.inspect()['path'], str(new_work))

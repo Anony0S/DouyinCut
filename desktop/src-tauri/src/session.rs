@@ -386,6 +386,28 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
 
+    if window.label() == crate::live_search_window::LABEL {
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    preferences.capture_live_search_window(window);
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    preferences.flush_if_dirty();
+                }
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                    preferences.capture_live_search_window(window);
+                    preferences.flush_if_dirty();
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
     if !matches!(window.label(), "main" | "workbench") {
         return;
     }
@@ -398,6 +420,12 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             .get_webview_window(crate::product_window::LABEL)
         {
             let _ = products.destroy();
+        }
+        if let Some(search) = window
+            .app_handle()
+            .get_webview_window(crate::live_search_window::LABEL)
+        {
+            let _ = search.destroy();
         }
         crate::creator_window::close_all_creator_windows(window.app_handle());
     }

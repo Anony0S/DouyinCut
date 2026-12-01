@@ -39,8 +39,9 @@ async function main() {
     { state: 'selection_required', path: null, message: '请选择目录' },
     { state: 'selection_required', path: null, message: '已取消' },
     { state: 'repair_required', path: 'D:/工作', message: '恢复原盘符' },
-    { state: 'ready', path: 'D:/工作', message: '' },
-    { state: 'opened', path: 'D:/工作', message: '' },
+    { state: 'repair_required', path: 'D:/工作', message: '已取消选择' },
+    { state: 'ready', path: 'D:/新工作目录', message: '' },
+    { state: 'opened', path: 'D:/新工作目录', message: '' },
   ]
   const flow = moduleResult.exports.createWorkDirectoryFlow(async (command, args) => {
     assert.equal(command, 'workspace_action')
@@ -55,9 +56,11 @@ async function main() {
   await flow.run('inspect')
   assert.equal(flow.view.state, 'repair_required')
   assert.equal(flow.view.path, 'D:/工作')
-  await flow.run('inspect')
-  assert.equal(flow.view.state, 'opened', 'Retry opens only after successful preflight')
-  assert.deepEqual(calls, ['inspect', 'select', 'inspect', 'inspect', 'open'])
+  await flow.run('select_new')
+  assert.equal(flow.view.state, 'repair_required', 'Cancelled select_new keeps repair state')
+  await flow.run('select_new')
+  assert.equal(flow.view.state, 'opened', 'Valid select_new replaces locator and opens workbench')
+  assert.deepEqual(calls, ['inspect', 'select', 'inspect', 'select_new', 'select_new', 'open'])
   const failure = moduleResult.exports.createWorkDirectoryFlow(async () => { throw new Error('权限不足') })
   await failure.run('inspect')
   assert.equal(failure.view.state, 'repair_required')

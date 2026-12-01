@@ -15,7 +15,7 @@
 - `Product`：用户输入商品名，按单商品前提创建；不代表视觉验证。
 - `Candidate`：选句源区间、商品 ID 和原话；原话展示可限长，完整源转写单独保存。
 - `Plan`：版本、商品、画幅、目标时长、连续 clips、字幕、要求、警告及审核状态。
-- 直播监控数据使用独立表：`live_monitors`、`live_sessions`、`live_segments`、`live_product_events`、`live_product_periods`、`live_segment_product_clips`、`live_monitor_liveness`、`live_monitor_controls`、`live_session_current_product`、`live_monitor_products`、`live_monitor_product_catalog`、`live_monitor_product_misses`、`live_session_product_catalog_state`、`live_product_listener_state`、`live_product_listener_retries`。直播表中的时间为 Unix 秒（浮点），分段 / 片段时长为整数微秒。
+- 直播监控数据使用独立表：`live_monitors`、`live_sessions`、`live_segments`、`live_product_events`、`live_product_periods`、`live_segment_product_clips`、`live_merged_product_clips`、`live_cross_session_merged_clips`、`live_monitor_liveness`、`live_monitor_controls`、`live_session_current_product`、`live_monitor_products`、`live_monitor_product_catalog`、`live_monitor_product_misses`、`live_session_product_catalog_state`、`live_product_listener_state`、`live_product_listener_retries`。直播表中的时间为 Unix 秒（浮点），分段 / 片段时长为整数微秒。
 - 剪辑区间、字幕及拼接时间线内部使用整数微秒、左闭右开；拼接时间线起点为零，无缝累计。模型输入 / 输出的整数毫秒在协议边界转换；直播场次和事件的 Unix 秒遵循上一条，不与剪辑微秒混用。
 - 一次成功分析原子发布商品、候选、方案和源转写，并排队预览。替换素材源转写不改动已有方案内字幕。
 - 保存调整按版本校验，冲突返回 409；片段调整重映射字幕。被裁断的句子不导出整句，避免字幕包含未说出的文字。

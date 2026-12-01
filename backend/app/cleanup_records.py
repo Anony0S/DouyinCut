@@ -143,7 +143,8 @@ def _project_records(conn, root, cutoff, groups):
         group.link("plan", payload.get("plan_id"))
         group.link("asset", result.get("asset_id"))
         group.link("live_sessions", payload.get("session_id"))
-        group.files.update(_managed_paths(payload, ("path", "cover_path", "reference_path"), roots))
+        group.link("live_cross_session_merged_clips", payload.get("cross_merge_clip_id"))
+        group.files.update(_managed_paths(payload, ("path", "cover_path", "reference_path", "target_path"), roots))
         group.files.update(_managed_paths(result, ("path", "video_path", "original_path"), roots))
         if row["kind"] == "import":
             _register_original(group, _path(payload.get("original_path")), payload.get("original_file_id"))
@@ -206,6 +207,18 @@ def _live_records(conn, root, cutoff, groups):
                     groups["asset", row["asset_id"]].depends_on.add(key)
                 if row["import_job_id"]:
                     groups["jobs", row["import_job_id"]].depends_on.add(key)
+    for row in _rows(conn, "live_cross_session_merged_clips"):
+        key = ("live_cross_session_merged_clips", row["id"])
+        group = groups[key]
+        group.add("live_cross_session_merged_clips", row, row["created"], cutoff)
+        group.link("live_monitors", row["monitor_id"])
+        if row["status"] in ("processing", "importing"):
+            group.retained = True
+        group.files.update(_managed_paths(dict(row), ("path",), (root / "recordings" / "live",)))
+        if row["asset_id"]:
+            groups["asset", row["asset_id"]].depends_on.add(key)
+        if row["import_job_id"]:
+            groups["jobs", row["import_job_id"]].depends_on.add(key)
 
 
 def _expired_files(folder, cutoff, protected, retained_jobs, entries):

@@ -292,6 +292,21 @@ small {
   outline-offset: -2px;
 }
 
+.app-titlebar-btn-active {
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.app-titlebar-btn-active:hover {
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
+  color: var(--accent);
+}
+
+.app-titlebar-btn-pin svg {
+  width: 13px;
+  height: 13px;
+}
+
 .app-titlebar-btn-close:hover {
   background: #e81123;
   color: #ffffff;

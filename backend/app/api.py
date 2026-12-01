@@ -38,7 +38,7 @@ from .projects.service import (EditingDefaults, editing_defaults, save_editing_d
                        workspace_layout, save_workspace_layout, ProjectDraft, delete_plan, delete_project, job_summary,
                        project_detail, project_list, save_draft)
 from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
-from .live_monitoring import (LiveClipOpen, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
+from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
 from .product_platform import ProductPlatformService
 from .product_platform.availability import SessionProductAvailabilityChecker
@@ -766,6 +766,45 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.get("/api/v1/live/monitors/{monitor_id}/product-periods/search")
+    def search_live_product_periods(
+        monitor_id: str,
+        keyword: str = Query(default="", max_length=200),
+        days: int | None = Query(default=None, ge=1, le=3650),
+        min_duration_seconds: int = Query(default=0, ge=0, le=86400),
+        only_available: bool = False,
+        sort: Literal["time_desc", "time_asc", "duration_desc"] = "time_desc",
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return live_store.search_product_periods(
+            monitor_id,
+            keyword=keyword,
+            days=days,
+            min_duration_seconds=min_duration_seconds,
+            only_available=only_available,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/v1/live/monitors/{monitor_id}/cross-session-merges")
+    def list_cross_session_merges(monitor_id: str):
+        return live_store.list_cross_session_merges(monitor_id)
+
+    @app.post("/api/v1/live/monitors/{monitor_id}/cross-session-merges", status_code=202)
+    def create_cross_session_merge(monitor_id: str, body: LiveCrossSessionMerge):
+        try:
+            return live_store.request_cross_session_merge(
+                monitor_id,
+                body.period_ids,
+                body.product_name,
+                body.confirmed_missing_sources,
+                settings.data_dir / "recordings" / "live",
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @app.delete("/api/v1/live/segments/{segment_id}")
     def delete_live_segment(segment_id: str):
         try:
@@ -938,7 +977,15 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.post("/api/v1/jobs/{job_id}/{action}")
     def control(job_id: str, action: Literal["pause", "resume", "cancel", "retry", "acknowledge_asr_uncertain"]):
         config = cloud_config().model_dump() if action in {"retry", "acknowledge_asr_uncertain"} and store.job(job_id)["kind"] == "analyze" else None
-        return store.control(job_id, action, retry_config=config)
+        updated = store.control(job_id, action, retry_config=config)
+        if updated["kind"] == "live_product_clips" and updated["payload"].get("cross_merge_clip_id"):
+            clip_id = updated["payload"]["cross_merge_clip_id"]
+            if action == "cancel" and updated["state"] == "cancelled":
+                live_store.fail_cross_session_merged_clip(clip_id, "任务已取消")
+            elif action == "retry" and updated["state"] == "queued":
+                with store.connection() as conn:
+                    conn.execute("UPDATE live_cross_session_merged_clips SET status='processing',error='' WHERE id=?", (clip_id,))
+        return updated
 
     @app.get("/api/v1/products")
     def products(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):

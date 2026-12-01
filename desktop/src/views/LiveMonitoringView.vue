@@ -6,6 +6,7 @@ import { useSessionStore } from "../stores/session";
 import { useWorkspace } from "../workspace";
 import {
   liveMonitoringApi,
+  openLiveProductSearch,
   type LiveMonitor,
   type LiveMonitorSettings,
   type LiveSession,
@@ -32,6 +33,7 @@ const { busy, connected } = storeToRefs(session);
 const monitors = ref<LiveMonitor[]>([]);
 const newProductPlatform = ref<RoomPlatformBinding | null>(null);
 const openingProducts = ref(false);
+const openingCrossSearch = ref(false);
 const url = ref(""),
   name = ref(""),
   loading = ref(false),
@@ -159,6 +161,18 @@ async function browseProducts(monitorId: string) {
     session.report(cause);
   } finally {
     openingProducts.value = false;
+  }
+}
+
+async function browseCrossSearch(monitorId: string) {
+  if (openingCrossSearch.value) return;
+  openingCrossSearch.value = true;
+  try {
+    await openLiveProductSearch(monitorId);
+  } catch (cause) {
+    session.report(cause);
+  } finally {
+    openingCrossSearch.value = false;
   }
 }
 
@@ -574,44 +588,65 @@ onDeactivated(() => {
           @product-searched="refresh"
           @open-file="openClipFile">
           <template #catalog>
-            <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
-              :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" @synced="refresh" />
-            <div v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'"
-              class="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <button
+                type="button"
+                class="btn btn-xs btn-soft btn-primary"
+                :disabled="openingCrossSearch"
+                title="搜索当前直播间所有场次的商品讲解并跨场次合并"
+                @click="browseCrossSearch(selectedMonitor.id)">
+                <LiveIcon name="search" class="size-3.5" />
+                跨场次搜品
+              </button>
+              <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
+                :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" @synced="refresh" />
+              <template v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'">
+                <LiveSessionAvailability
+                  :monitor-id="selectedMonitor.id"
+                  :session-id="selectedSession.id"
+                  platform="xingdongli"
+                  :binding-key="selectedBindingKey"
+                  :has-products="sessionHasNamedProducts"
+                  :has-checked="sessionHasCheckedProducts"
+                  :busy="busy"
+                  @updated="refresh" />
+                <button type="button" class="btn btn-xs" :disabled="openingProducts"
+                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
+              </template>
               <LiveSessionAvailability
+                v-else-if="selectedMonitor.product_platform?.platform === 'xingdou'"
                 :monitor-id="selectedMonitor.id"
                 :session-id="selectedSession.id"
-                platform="xingdongli"
+                platform="xingdou"
                 :binding-key="selectedBindingKey"
                 :has-products="sessionHasNamedProducts"
                 :has-checked="sessionHasCheckedProducts"
                 :busy="busy"
                 @updated="refresh" />
-              <button type="button" class="btn btn-xs" :disabled="openingProducts"
-                @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
             </div>
-            <LiveSessionAvailability
-              v-else-if="selectedMonitor.product_platform?.platform === 'xingdou'"
-              :monitor-id="selectedMonitor.id"
-              :session-id="selectedSession.id"
-              platform="xingdou"
-              :binding-key="selectedBindingKey"
-              :has-products="sessionHasNamedProducts"
-              :has-checked="sessionHasCheckedProducts"
-              :busy="busy"
-              @updated="refresh" />
           </template>
         </LiveSessionPanel>
         <div v-else class="live-content-columns">
           <section v-for="title in ['商品讲解', '商品视频片段']" :key="title"
             class="card card-border bg-base-100 live-content-card">
             <div class="live-content-card-heading"><h3>{{ title }}</h3></div>
-            <div v-if="title === '商品讲解' && selectedMonitor.product_platform && selectedMonitor.product_platform.platform !== 'xingdou'" class="live-subheading">
+            <div v-if="title === '商品讲解'" class="live-subheading">
               <span>讲解列表</span>
-              <LiveRoomPlatform v-if="selectedMonitor.product_platform.platform === 'daduoduo'"
-                :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" />
-              <button v-else type="button" class="btn btn-sm" :disabled="openingProducts"
-                @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <button
+                  type="button"
+                  class="btn btn-xs btn-soft btn-primary"
+                  :disabled="openingCrossSearch"
+                  title="搜索当前直播间所有场次的商品讲解并跨场次合并"
+                  @click="browseCrossSearch(selectedMonitor.id)">
+                  <LiveIcon name="search" class="size-3.5" />
+                  跨场次搜品
+                </button>
+                <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
+                  :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" />
+                <button v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'" type="button" class="btn btn-xs" :disabled="openingProducts"
+                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
+              </div>
             </div>
             <div class="live-card-empty"><strong>{{ cardEmptyMessage }}</strong></div>
           </section>

@@ -42,7 +42,7 @@ const clipProjectBadges: Record<LiveClipProjectStatus, ClipBadge> = {
   project_missing: { label: '项目已删除', color: 'badge-neutral' },
 }
 
-export function productClipBadge(clip: LiveProductClip): ClipBadge {
+export function productClipBadge(clip: Pick<LiveProductClip, 'status' | 'project_status'>): ClipBadge {
   if (clip.project_status) return clipProjectBadges[clip.project_status]
   return clipBadges[clip.status] || { label: clip.status, color: 'badge-neutral' }
 }

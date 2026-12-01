@@ -25,6 +25,84 @@ export type LiveClipProjectStatus =
   | 'project_missing'
 export type LiveProductClip = { id:string; segment_id:string; segment_index:number; period_id:string; promotion_id:string; product_name:string; start:number; end:number; path:string; status:string; project_status:LiveClipProjectStatus|null; size_bytes:number; duration_us:number|null; asset_id:string|null; import_job_id:string|null; error:string; clip_kind:'single'|'merged'; source_periods:LiveProductClipSource[] }
 export type LiveMergeResult = Job | {state:'confirmation_required';missing_sources:Array<LivePeriodSource & {period_id:string}>;available_count:number} | {state:'noop';message:string}
+export type LiveProductPeriodSearchItem = {
+  id: string
+  session_id: string
+  session_started: number
+  session_ended: number | null
+  session_status: string
+  promotion_id: string
+  product_name: string
+  started: number
+  ended: number | null
+  duration_seconds: number
+  available_seconds: number
+  can_merge: boolean
+  has_missing_sources: boolean
+  has_recording_sources: boolean
+  mapping_error: string
+  sources: LivePeriodSource[]
+  first_ready_source: LivePeriodSource | null
+  platform_product?: LivePeriodPlatformProduct | null
+}
+export type LiveProductPeriodSearchResult = {
+  monitor_id: string
+  monitor_name: string
+  total: number
+  items: LiveProductPeriodSearchItem[]
+}
+export type LiveCrossSessionMergeSource = {
+  period_id: string
+  session_id: string
+  session_started: number
+  promotion_id: string
+  product_name: string
+  started: number
+  ended: number | null
+  duration_seconds: number
+}
+export type LiveCrossSessionMergeClip = {
+  id: string
+  monitor_id: string
+  product_name: string
+  promotion_id: string
+  source_periods: LiveCrossSessionMergeSource[]
+  path: string
+  status: string
+  project_status: LiveClipProjectStatus | null
+  size_bytes: number
+  duration_us: number | null
+  asset_id: string | null
+  import_job_id: string | null
+  error: string
+  created: number
+  job?: { id: string; state: string; progress: number } | null
+}
+export type LiveCrossSessionMergeListResult = {
+  monitor_id: string
+  monitor_name: string
+  items: LiveCrossSessionMergeClip[]
+}
+export type LiveCrossSessionMergeMissingSource = LivePeriodSource & {
+  period_id: string
+  session_id: string
+  session_started: number
+  period_started: number
+  product_name: string
+}
+export type LiveCrossSessionMergeResult =
+  | Job
+  | { state: 'confirmation_required'; missing_sources: LiveCrossSessionMergeMissingSource[]; available_count: number }
+  | { state: 'noop'; message: string }
+export type LivePeriodSearchParams = {
+  keyword?: string
+  days?: number | null
+  min_duration_seconds?: number
+  only_available?: boolean
+  sort?: 'time_desc' | 'time_asc' | 'duration_desc'
+  limit?: number
+  offset?: number
+}
 export type LiveCurrentProduct = { promotion_id:string; product_name:string; event_time:number; received_at:number }
 export type LiveProductListener = { status:string; detail:string; updated:number; event_count?:number; silent?:boolean; silent_detail?:string }
 export type LiveProductCatalogError = { detail:Record<string,unknown>; updated:number }
@@ -53,4 +131,53 @@ export const liveMonitoringApi = {
   deleteProductClip: (id:string) => api<{deleted_clip_id:string;file_deleted:boolean;project_file_retained:boolean}>(`/live/product-clips/${encodeURIComponent(id)}`,'DELETE'),
   splitPeriod: (id:string, confirmedMissingSegmentIds:string[] = [], range?: {start:number; end:number}) => api<LiveSplitResult>(`/live/product-periods/${encodeURIComponent(id)}/product-clips`,'POST',{confirmed_missing_segment_ids:confirmedMissingSegmentIds, ...(range || {})}),
   mergePeriods: (sessionId:string, periodIds:string[], confirmedMissingSources:string[] = []) => api<LiveMergeResult>(`/live/sessions/${encodeURIComponent(sessionId)}/product-clips/merge`,'POST',{period_ids:periodIds,confirmed_missing_sources:confirmedMissingSources}),
+  searchPeriods: (monitorId: string, params: LivePeriodSearchParams = {}) => {
+    const query = new URLSearchParams()
+    if (params.keyword?.trim()) query.set('keyword', params.keyword.trim())
+    if (params.days != null) query.set('days', String(params.days))
+    if (params.min_duration_seconds) query.set('min_duration_seconds', String(params.min_duration_seconds))
+    if (params.only_available) query.set('only_available', 'true')
+    if (params.sort) query.set('sort', params.sort)
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset) query.set('offset', String(params.offset))
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return api<LiveProductPeriodSearchResult>(`/live/monitors/${encodeURIComponent(monitorId)}/product-periods/search${suffix}`)
+  },
+  listCrossSessionMerges: (monitorId: string) =>
+    api<LiveCrossSessionMergeListResult>(`/live/monitors/${encodeURIComponent(monitorId)}/cross-session-merges`),
+  createCrossSessionMerge: (
+    monitorId: string,
+    periodIds: string[],
+    productName: string,
+    confirmedMissingSources: string[] = [],
+  ) =>
+    api<LiveCrossSessionMergeResult>(
+      `/live/monitors/${encodeURIComponent(monitorId)}/cross-session-merges`,
+      'POST',
+      { period_ids: periodIds, product_name: productName, confirmed_missing_sources: confirmedMissingSources },
+    ),
+}
+
+export async function openLiveProductSearch(monitorId: string): Promise<void> {
+  const internals = (window as Window & {
+    __TAURI_INTERNALS__?: { invoke: (command: string, args: { monitorId: string }) => Promise<void> }
+  }).__TAURI_INTERNALS__
+  if (internals) return internals.invoke('open_live_product_search', { monitorId })
+
+  const url = new URL('/live-product-search.html', window.location.href)
+  url.searchParams.set('monitor_id', monitorId)
+  const popup = window.open(url, 'live-product-search', 'popup,width=1160,height=740')
+  if (!popup) throw new Error('浏览器拦截了跨场次商品搜索窗口，请允许弹出式窗口后重试。')
+  popup.opener = null
+  popup.focus()
+}
+
+export async function openProjectInWorkbench(assetId: string): Promise<void> {
+  const internals = (window as Window & {
+    __TAURI_INTERNALS__?: { invoke: (command: string, args: { assetId: string }) => Promise<void> }
+  }).__TAURI_INTERNALS__
+  if (internals) return internals.invoke('open_project_in_workbench', { assetId })
+
+  const url = new URL(`/#/projects/${encodeURIComponent(assetId)}/edit`, window.location.href)
+  window.open(url, '_blank', 'noopener')
 }

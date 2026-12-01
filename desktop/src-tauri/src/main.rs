@@ -8,6 +8,7 @@ mod workspace;
 mod updates;
 mod douyin_login;
 mod product_window;
+mod live_search_window;
 mod creator_window;
 
 fn main() {
@@ -50,6 +51,9 @@ fn main() {
             creator_window::creator_assistant_inject_video,
             product_window::open_xingdongli_products,
             product_window::xingdongli_products_always_on_top,
+            live_search_window::open_live_product_search,
+            live_search_window::live_product_search_always_on_top,
+            live_search_window::open_project_in_workbench,
             session::complete_exit,
             appearance_preferences::get_appearance_preference,
             appearance_preferences::set_appearance_preference,

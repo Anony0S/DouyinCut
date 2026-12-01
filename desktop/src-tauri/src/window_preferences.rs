@@ -12,6 +12,11 @@ const DEFAULT_PRODUCT_LOGICAL_HEIGHT: f64 = 650.0;
 const MIN_PRODUCT_LOGICAL_WIDTH: f64 = 440.0;
 const MIN_PRODUCT_LOGICAL_HEIGHT: f64 = 420.0;
 
+const DEFAULT_LIVE_SEARCH_LOGICAL_WIDTH: f64 = 1160.0;
+const DEFAULT_LIVE_SEARCH_LOGICAL_HEIGHT: f64 = 740.0;
+const MIN_LIVE_SEARCH_LOGICAL_WIDTH: f64 = 840.0;
+const MIN_LIVE_SEARCH_LOGICAL_HEIGHT: f64 = 520.0;
+
 const VALID_UI_ZOOMS: [u16; 5] = [85, 90, 100, 110, 125];
 const DEFAULT_UI_ZOOM: u16 = 100;
 
@@ -120,6 +125,13 @@ struct SavedProductWindow {
     always_on_top: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SavedLiveSearchWindow {
+    bounds: Option<WindowRect>,
+    maximized: bool,
+    always_on_top: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Preferences {
     startup_mode: StartupMode,
@@ -130,6 +142,7 @@ struct Preferences {
     tray_notice_shown: bool,
     main_window: SavedMainWindow,
     product_window: SavedProductWindow,
+    live_search_window: SavedLiveSearchWindow,
     dirty: bool,
     pending_maximize: bool,
 }
@@ -145,6 +158,7 @@ impl Default for Preferences {
             tray_notice_shown: false,
             main_window: SavedMainWindow::default(),
             product_window: SavedProductWindow::default(),
+            live_search_window: SavedLiveSearchWindow::default(),
             dirty: false,
             pending_maximize: false,
         }
@@ -502,6 +516,22 @@ impl WindowPreferencesHost {
             })
             .unwrap_or_default();
 
+        let live_search_window = saved
+            .get("live_search_window")
+            .and_then(Value::as_object)
+            .map(|obj| SavedLiveSearchWindow {
+                bounds: obj.get("bounds").and_then(WindowRect::from_value),
+                maximized: obj
+                    .get("maximized")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                always_on_top: obj
+                    .get("always_on_top")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .unwrap_or_default();
+
         let preferences = Preferences {
             startup_mode,
             close_behavior,
@@ -511,6 +541,7 @@ impl WindowPreferencesHost {
             tray_notice_shown,
             main_window,
             product_window,
+            live_search_window,
             dirty: false,
             pending_maximize: false,
         };
@@ -638,6 +669,8 @@ impl WindowPreferencesHost {
             .map_err(|_| "窗口设置不可用，请重启应用。".to_owned())?;
         preferences.main_window = SavedMainWindow::default();
         preferences.product_window.bounds = None;
+        preferences.live_search_window.bounds = None;
+        preferences.live_search_window.maximized = false;
         preferences.pending_maximize = false;
         preferences.dirty = false;
         self.persist(&preferences)
@@ -710,6 +743,50 @@ impl WindowPreferencesHost {
         };
         if preferences.product_window.always_on_top != pinned {
             preferences.product_window.always_on_top = pinned;
+            preferences.dirty = false;
+            let _ = self.persist(&preferences);
+        }
+    }
+
+    pub fn capture_live_search_window(&self, window: &tauri::Window) {
+        if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let maximized = window.is_maximized().unwrap_or(false);
+        let normal_bounds = if maximized {
+            None
+        } else {
+            match (window.outer_position(), window.inner_size()) {
+                (Ok(pos), Ok(size)) if size.width >= 200 && size.height >= 200 => Some(WindowRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                }),
+                _ => return,
+            }
+        };
+        let Ok(mut preferences) = self.preferences.lock() else {
+            return;
+        };
+        if preferences.live_search_window.maximized != maximized {
+            preferences.live_search_window.maximized = maximized;
+            preferences.dirty = true;
+        }
+        if let Some(bounds) = normal_bounds {
+            if preferences.live_search_window.bounds != Some(bounds) {
+                preferences.live_search_window.bounds = Some(bounds);
+                preferences.dirty = true;
+            }
+        }
+    }
+
+    pub fn set_live_search_window_always_on_top(&self, pinned: bool) {
+        let Ok(mut preferences) = self.preferences.lock() else {
+            return;
+        };
+        if preferences.live_search_window.always_on_top != pinned {
+            preferences.live_search_window.always_on_top = pinned;
             preferences.dirty = false;
             let _ = self.persist(&preferences);
         }
@@ -832,6 +909,49 @@ impl WindowPreferencesHost {
         let _ = window.show();
     }
 
+    pub fn apply_live_search_window_startup(&self, window: &tauri::WebviewWindow) {
+        let (saved_search, zoom) = {
+            let Ok(preferences) = self.preferences.lock() else {
+                return;
+            };
+            (
+                preferences.live_search_window.clone(),
+                f64::from(preferences.ui_zoom) / 100.0,
+            )
+        };
+        let _ = window.set_zoom(zoom);
+
+        let restored_bounds = saved_search.bounds.and_then(|bounds| {
+            let monitors = available_work_areas(window);
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let min_w = (MIN_LIVE_SEARCH_LOGICAL_WIDTH * scale).round() as u32;
+            let min_h = (MIN_LIVE_SEARCH_LOGICAL_HEIGHT * scale).round() as u32;
+            fit_bounds_to_monitors(bounds, min_w, min_h, &monitors)
+        });
+
+        if let Some(bounds) = restored_bounds {
+            let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
+            let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        } else {
+            apply_default_centered(
+                window,
+                DEFAULT_LIVE_SEARCH_LOGICAL_WIDTH,
+                DEFAULT_LIVE_SEARCH_LOGICAL_HEIGHT,
+                MIN_LIVE_SEARCH_LOGICAL_WIDTH,
+                MIN_LIVE_SEARCH_LOGICAL_HEIGHT,
+            );
+        }
+
+        if saved_search.always_on_top {
+            let _ = window.set_always_on_top(true);
+        }
+        let _ = window.show();
+        if saved_search.maximized {
+            let _ = window.maximize();
+        }
+        let _ = window.set_focus();
+    }
+
     fn persist(&self, preferences: &Preferences) -> Result<(), String> {
         let value = json!({
             "startup_mode": preferences.startup_mode.key(),
@@ -847,6 +967,11 @@ impl WindowPreferencesHost {
             "product_window": {
                 "bounds": preferences.product_window.bounds.map(WindowRect::to_value),
                 "always_on_top": preferences.product_window.always_on_top,
+            },
+            "live_search_window": {
+                "bounds": preferences.live_search_window.bounds.map(WindowRect::to_value),
+                "maximized": preferences.live_search_window.maximized,
+                "always_on_top": preferences.live_search_window.always_on_top,
             },
         });
         let contents = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
@@ -960,6 +1085,12 @@ pub fn set_window_preferences(
         {
             let _ = product_window.set_zoom(factor);
         }
+        if let Some(search_window) = window
+            .app_handle()
+            .get_webview_window(crate::live_search_window::LABEL)
+        {
+            let _ = search_window.set_zoom(factor);
+        }
         for (label, child_webview) in window.app_handle().webviews() {
             if crate::creator_window::is_assistant_webview_label(&label) {
                 let _ = child_webview.set_zoom(factor);
@@ -1001,6 +1132,9 @@ pub fn save_all_window_states(app: &tauri::AppHandle) {
     }
     if let Some(product) = app.get_webview_window(crate::product_window::LABEL) {
         preferences.capture_product_window(&product.as_ref().window());
+    }
+    if let Some(search) = app.get_webview_window(crate::live_search_window::LABEL) {
+        preferences.capture_live_search_window(&search.as_ref().window());
     }
     preferences.flush_if_dirty();
 }
@@ -1109,6 +1243,19 @@ mod tests {
         let (_, zoom_changed) = host.update("maximized", "exit", 110, false, true).unwrap();
         assert!(zoom_changed);
         host.set_product_window_always_on_top(true);
+        host.set_live_search_window_always_on_top(true);
+        {
+            let mut prefs = host.preferences.lock().unwrap();
+            prefs.live_search_window.bounds = Some(WindowRect {
+                x: 120,
+                y: 80,
+                width: 1280,
+                height: 800,
+            });
+            prefs.live_search_window.maximized = true;
+            prefs.dirty = true;
+        }
+        host.flush_if_dirty();
         drop(host);
 
         let reloaded = WindowPreferencesHost::load(path.clone(), true).unwrap();
@@ -1119,9 +1266,25 @@ mod tests {
         assert_eq!(state.startup_mode, StartupMode::Maximized);
         assert!(state.start_minimized_to_tray);
         assert!(state.product_window.always_on_top);
+        assert!(state.live_search_window.always_on_top);
+        assert!(state.live_search_window.maximized);
+        assert_eq!(
+            state.live_search_window.bounds,
+            Some(WindowRect {
+                x: 120,
+                y: 80,
+                width: 1280,
+                height: 800,
+            })
+        );
         drop(state);
 
         reloaded.clear_saved_bounds().unwrap();
+        {
+            let state = reloaded.preferences.lock().unwrap();
+            assert_eq!(state.live_search_window.bounds, None);
+            assert!(!state.live_search_window.maximized);
+        }
         fs::remove_file(path).unwrap();
     }
 

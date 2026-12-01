@@ -90,6 +90,7 @@ onUnmounted(() => {
       <span class="app-titlebar-title">{{ title }}</span>
     </div>
     <div class="app-titlebar-controls" role="group" aria-label="窗口控制">
+      <slot name="controls" />
       <button
         type="button"
         class="app-titlebar-btn"

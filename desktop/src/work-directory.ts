@@ -3,7 +3,7 @@ export type DirectoryState = {
   path: string | null
   message: string
 }
-type Action = 'inspect' | 'select' | 'open'
+type Action = 'inspect' | 'select' | 'select_new' | 'open'
 type Invoke = (command: string, args: { action: Action }) => Promise<DirectoryState>
 
 export function createWorkDirectoryFlow(invoke: Invoke) {

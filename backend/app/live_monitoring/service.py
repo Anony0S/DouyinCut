@@ -72,6 +72,12 @@ class LiveProductMerge(Model):
     confirmed_missing_sources: list[str] = Field(default_factory=list, max_length=1000)
 
 
+class LiveCrossSessionMerge(Model):
+    period_ids: list[str] = Field(min_length=2, max_length=1000)
+    product_name: str = Field(default="", max_length=200)
+    confirmed_missing_sources: list[str] = Field(default_factory=list, max_length=1000)
+
+
 def normalize_douyin_url(raw: str) -> str:
     match = re.search(r"https?://[^\s，。；;]+", raw.strip())
     value = (match.group(0) if match else raw.strip()).rstrip(".,，。;；)")
@@ -169,6 +175,17 @@ class LiveStore:
                 );
                 CREATE INDEX IF NOT EXISTS live_merged_clips_session
                     ON live_merged_product_clips(session_id,start DESC);
+                CREATE TABLE IF NOT EXISTS live_cross_session_merged_clips (
+                    id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL,
+                    product_name TEXT NOT NULL DEFAULT '', promotion_id TEXT NOT NULL DEFAULT '',
+                    source_periods TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0,
+                    duration_us INTEGER, asset_id TEXT, import_job_id TEXT,
+                    error TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+                    FOREIGN KEY(monitor_id) REFERENCES live_monitors(id)
+                );
+                CREATE INDEX IF NOT EXISTS live_cross_merged_clips_monitor
+                    ON live_cross_session_merged_clips(monitor_id,created DESC);
                 CREATE TABLE IF NOT EXISTS live_monitor_liveness (
                     monitor_id TEXT PRIMARY KEY, is_live INTEGER, checked REAL NOT NULL,
                     FOREIGN KEY(monitor_id) REFERENCES live_monitors(id)
@@ -231,6 +248,14 @@ class LiveStore:
             }
             if not required_merged_clip_columns <= merged_clip_columns:
                 raise RuntimeError("合并商品片段表结构不完整，请备份并修复当前工作目录数据库后重新启动。")
+            cross_merged_columns = {row["name"] for row in conn.execute(
+                "PRAGMA table_info(live_cross_session_merged_clips)")}
+            required_cross_merged_columns = {
+                "id", "monitor_id", "product_name", "promotion_id", "source_periods", "path",
+                "status", "size_bytes", "duration_us", "asset_id", "import_job_id", "error", "created",
+            }
+            if not required_cross_merged_columns <= cross_merged_columns:
+                raise RuntimeError("跨场次合并商品片段表结构不完整，请备份并修复当前工作目录数据库后重新启动。")
 
     def create_monitor(self, url: str, name: str, product_platform: RoomPlatformBinding | None = None):
         url = normalize_douyin_url(url)
@@ -410,14 +435,17 @@ class LiveStore:
             ).fetchall()
             active = conn.execute(
                 "SELECT 1 FROM jobs WHERE state IN (" + ",".join("?" for _ in ACTIVE_JOB_STATES) + ") AND ("
-                "(kind=? AND json_extract(payload,'$.session_id')=?) OR "
+                "(kind=? AND (json_extract(payload,'$.session_id')=? OR EXISTS ("
+                "SELECT 1 FROM json_each(jobs.payload,'$.windows') AS window "
+                "WHERE json_extract(window.value,'$.segment_id') IN "
+                "(SELECT id FROM live_segments WHERE session_id=?)))) OR "
                 "(kind='import' AND (json_extract(payload,'$.live_segment_id') IN "
                 "(SELECT id FROM live_segments WHERE session_id=?) OR "
                 "json_extract(payload,'$.live_product_clip_id') IN "
                 "(SELECT id FROM live_segment_product_clips WHERE session_id=?) OR "
                 "json_extract(payload,'$.live_product_clip_id') IN "
                 "(SELECT id FROM live_merged_product_clips WHERE session_id=?)))) LIMIT 1",
-                (*ACTIVE_JOB_STATES, PRODUCT_CLIP_JOB, session_id, session_id, session_id, session_id),
+                (*ACTIVE_JOB_STATES, PRODUCT_CLIP_JOB, session_id, session_id, session_id, session_id, session_id),
             ).fetchone()
             if active or any(row["status"] in {"recording", "importing"} for row in segments) \
                     or any(row["status"] in {"processing", "importing"} for row in clips) \
@@ -944,11 +972,19 @@ class LiveStore:
                                   (monitor_id,)).fetchone()
             if active:
                 raise ValueError("该直播间正在录制，请先停止录制并等待文件封存")
+            active_cross = conn.execute(
+                "SELECT 1 FROM live_cross_session_merged_clips WHERE monitor_id=? AND status IN ('processing','importing') LIMIT 1",
+                (monitor_id,),
+            ).fetchone()
+            if active_cross:
+                raise ValueError("该直播间仍有跨场次合并或导入任务进行中，请等待完成后再移除")
             conn.execute("DELETE FROM live_segments WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
                          (monitor_id,))
             conn.execute("DELETE FROM live_segment_product_clips WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
                          (monitor_id,))
             conn.execute("DELETE FROM live_merged_product_clips WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
+                         (monitor_id,))
+            conn.execute("DELETE FROM live_cross_session_merged_clips WHERE monitor_id=?",
                          (monitor_id,))
             conn.execute("DELETE FROM live_product_periods WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
                          (monitor_id,))
@@ -1218,10 +1254,9 @@ class LiveStore:
                 (PRODUCT_CLIP_JOB, *ACTIVE_JOB_STATES),
             ):
                 active_payload = json.loads(row["payload"])
-                if active_payload.get("session_id") == session_id and any(
-                    window["segment_id"] in segment_ids for window in active_payload["windows"]
-                ):
-                    if (active_payload.get("merge_clip_id")
+                if any(window["segment_id"] in segment_ids for window in active_payload.get("windows", [])):
+                    if (active_payload.get("session_id") == session_id
+                            and active_payload.get("merge_clip_id")
                             and active_payload.get("period_ids") == [period["id"] for period in selected]):
                         return self.store.job(row["id"])
                     raise ValueError("对应录制来源正在执行其他切分任务，请等待完成后重试")
@@ -1287,6 +1322,342 @@ class LiveStore:
             conn.execute("UPDATE live_merged_product_clips SET status='failed',error=? "
                          "WHERE id=? AND status='processing'", (error[:1000], clip_id))
 
+    def search_product_periods(
+        self,
+        monitor_id: str,
+        *,
+        keyword: str = "",
+        days: int | None = None,
+        min_duration_seconds: int = 0,
+        only_available: bool = False,
+        sort: Literal["time_desc", "time_asc", "duration_desc"] = "time_desc",
+        limit: int = 100,
+        offset: int = 0,
+    ):
+        cleaned_keyword = keyword.strip()
+        cutoff = time.time() - days * 86400 if days is not None else None
+        now = time.time()
+        with self.store.connection() as conn:
+            conn.execute("BEGIN")
+            monitor = conn.execute("SELECT id,name FROM live_monitors WHERE id=?", (monitor_id,)).fetchone()
+            if monitor is None:
+                raise KeyError(monitor_id)
+            where = ["s.monitor_id=?"]
+            params: list[object] = [monitor_id]
+            if cleaned_keyword:
+                like = f"%{cleaned_keyword.lower()}%"
+                where.append("(lower(p.product_name) LIKE ? OR lower(p.promotion_id) LIKE ?)")
+                params.extend([like, like])
+            if cutoff is not None:
+                where.append("(p.started >= ? OR COALESCE(p.ended, ?) >= ?)")
+                params.extend([cutoff, now, cutoff])
+            matched_rows = conn.execute(
+                "SELECT p.id, p.session_id FROM live_product_periods p "
+                "JOIN live_sessions s ON s.id=p.session_id "
+                f"WHERE {' AND '.join(where)} ORDER BY p.started DESC, p.id DESC",
+                params,
+            ).fetchall()
+            if not matched_rows:
+                return {
+                    "monitor_id": monitor["id"],
+                    "monitor_name": monitor["name"] or "抖音直播间",
+                    "total": 0,
+                    "items": [],
+                }
+            matched_ids = {row["id"] for row in matched_rows}
+            session_ids = list(dict.fromkeys(row["session_id"] for row in matched_rows))
+            items = []
+            for session_id in session_ids:
+                session = conn.execute("SELECT * FROM live_sessions WHERE id=?", (session_id,)).fetchone()
+                if session is None:
+                    continue
+                all_segments = [dict(row) for row in conn.execute(
+                    "SELECT * FROM live_segments WHERE session_id=? ORDER BY segment_index", (session_id,)
+                )]
+                single_clips = [dict(row) for row in conn.execute(
+                    "SELECT * FROM live_segment_product_clips WHERE session_id=?", (session_id,)
+                )]
+                periods = self._period_details(conn, session, all_segments, single_clips, {})
+                for period in periods:
+                    if period["id"] not in matched_ids:
+                        continue
+                    end_time = float(period["ended"] if period["ended"] is not None else now)
+                    duration_seconds = max(0.0, end_time - float(period["started"]))
+                    if min_duration_seconds > 0 and duration_seconds < min_duration_seconds:
+                        continue
+                    ready_sources = [
+                        source for source in period["sources"]
+                        if source["state"] == "ready" and source["end"] - source["start"] >= 1
+                    ]
+                    available_seconds = sum(source["end"] - source["start"] for source in ready_sources)
+                    has_missing = any(source["state"] in {"missing", "deleted", "failed"} for source in period["sources"])
+                    has_recording = any(source["state"] == "recording" for source in period["sources"])
+                    can_merge = not period["mapping_error"] and bool(ready_sources)
+                    if only_available and not can_merge:
+                        continue
+                    first_ready = ready_sources[0] if ready_sources else None
+                    items.append({
+                        "id": period["id"],
+                        "session_id": session["id"],
+                        "session_started": session["started"],
+                        "session_ended": session["ended"],
+                        "session_status": session["status"],
+                        "promotion_id": period["promotion_id"],
+                        "product_name": period["product_name"],
+                        "started": period["started"],
+                        "ended": period["ended"],
+                        "duration_seconds": duration_seconds,
+                        "available_seconds": available_seconds,
+                        "can_merge": can_merge,
+                        "has_missing_sources": has_missing,
+                        "has_recording_sources": has_recording,
+                        "mapping_error": period["mapping_error"],
+                        "sources": period["sources"],
+                        "first_ready_source": first_ready,
+                    })
+            if sort == "time_asc":
+                items.sort(key=lambda item: (item["started"], item["id"]))
+            elif sort == "duration_desc":
+                items.sort(key=lambda item: (-item["duration_seconds"], -item["started"], item["id"]))
+            else:
+                items.sort(key=lambda item: (-item["started"], item["id"]))
+            total = len(items)
+            page_items = items[offset:offset + limit]
+            availability = resolve_session_period_availability(conn, monitor_id, page_items)
+            for item in page_items:
+                item["platform_product"] = availability.get(item["id"])
+            return {
+                "monitor_id": monitor["id"],
+                "monitor_name": monitor["name"] or "抖音直播间",
+                "total": total,
+                "items": page_items,
+            }
+
+    def list_cross_session_merges(self, monitor_id: str):
+        with self.store.connection() as conn:
+            conn.execute("BEGIN")
+            monitor = conn.execute("SELECT id,name FROM live_monitors WHERE id=?", (monitor_id,)).fetchone()
+            if monitor is None:
+                raise KeyError(monitor_id)
+            rows = conn.execute(
+                "SELECT * FROM live_cross_session_merged_clips WHERE monitor_id=? ORDER BY created DESC, id DESC",
+                (monitor_id,),
+            ).fetchall()
+            clips = [dict(row) for row in rows]
+            statuses = project_workflow_statuses(
+                conn, {clip["asset_id"] for clip in clips if clip["status"] == "imported" and clip["asset_id"]},
+            )
+            active_jobs = {}
+            placeholders = ",".join("?" * len(ACTIVE_JOB_STATES))
+            for row in conn.execute(
+                f"SELECT id,state,progress,payload FROM jobs WHERE kind=? AND state IN ({placeholders})",
+                (PRODUCT_CLIP_JOB, *ACTIVE_JOB_STATES),
+            ):
+                payload = json.loads(row["payload"])
+                clip_id = payload.get("cross_merge_clip_id")
+                if clip_id:
+                    active_jobs[clip_id] = {"id": row["id"], "state": row["state"], "progress": row["progress"]}
+            for clip in clips:
+                clip["source_periods"] = json.loads(clip["source_periods"])
+                clip["project_status"] = (
+                    statuses.get(clip["asset_id"], "project_missing") if clip["status"] == "imported" else None
+                )
+                clip["job"] = active_jobs.get(clip["id"])
+            return {
+                "monitor_id": monitor["id"],
+                "monitor_name": monitor["name"] or "抖音直播间",
+                "items": clips,
+            }
+
+    def request_cross_session_merge(
+        self,
+        monitor_id: str,
+        period_ids: list[str],
+        product_name: str,
+        confirmed_missing_sources: list[str],
+        recordings_root: Path,
+    ):
+        if len(set(period_ids)) != len(period_ids) or len(period_ids) < 2:
+            raise ValueError("请选择至少两次不同的商品讲解")
+        recordings_root = recordings_root.resolve()
+        with self.store.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            monitor = conn.execute("SELECT id FROM live_monitors WHERE id=?", (monitor_id,)).fetchone()
+            if monitor is None:
+                raise KeyError(monitor_id)
+            placeholders_p = ",".join("?" * len(period_ids))
+            rows = conn.execute(
+                f"SELECT p.id, p.session_id FROM live_product_periods p "
+                f"JOIN live_sessions s ON s.id=p.session_id "
+                f"WHERE s.monitor_id=? AND p.id IN ({placeholders_p})",
+                (monitor_id, *period_ids),
+            ).fetchall()
+            if len(rows) != len(period_ids):
+                raise ValueError("所选讲解不存在或不属于当前直播间")
+            session_ids = list(dict.fromkeys(row["session_id"] for row in rows))
+            periods_by_id = {}
+            session_map = {}
+            for session_id in session_ids:
+                session = conn.execute("SELECT * FROM live_sessions WHERE id=?", (session_id,)).fetchone()
+                if session is None:
+                    raise ValueError("所选讲解所属录制场次已不存在")
+                session_map[session_id] = dict(session)
+                all_segments = [dict(row) for row in conn.execute(
+                    "SELECT * FROM live_segments WHERE session_id=? ORDER BY segment_index", (session_id,)
+                )]
+                single_clips = [dict(row) for row in conn.execute(
+                    "SELECT * FROM live_segment_product_clips WHERE session_id=?", (session_id,)
+                )]
+                for period in self._period_details(conn, session, all_segments, single_clips, {}):
+                    periods_by_id[period["id"]] = period
+            selected = [periods_by_id[period_id] for period_id in period_ids]
+            selected.sort(key=lambda period: (period["started"], period["id"]))
+            if any(period["mapping_error"] for period in selected):
+                raise ValueError(next(period["mapping_error"] for period in selected if period["mapping_error"]))
+
+            windows, missing, waiting_periods = [], [], []
+            for period in selected:
+                session = session_map[period["session_id"]]
+                period_windows = []
+                period_missing = False
+                for source in period["sources"]:
+                    if source["state"] in {"missing", "deleted", "failed"}:
+                        missing.append({
+                            "period_id": period["id"],
+                            "session_id": period["session_id"],
+                            "session_started": session["started"],
+                            "period_started": period["started"],
+                            "product_name": period["product_name"],
+                            **source,
+                        })
+                        period_missing = True
+                    elif source["state"] == "recording":
+                        continue
+                    elif source["state"] == "ready" and source["end"] - source["start"] >= 1:
+                        period_windows.append({
+                            "period_id": period["id"],
+                            "session_id": period["session_id"],
+                            "segment_id": source["segment_id"],
+                            "start": source["start"],
+                            "end": source["end"],
+                            "clip_start": source["clip_start"],
+                            "clip_end": source["clip_end"],
+                            "promotion_id": period["promotion_id"],
+                            "product_name": period["product_name"],
+                        })
+                if not period_windows and not period_missing:
+                    waiting_periods.append(period["id"])
+                windows.extend(period_windows)
+            missing_keys = {f"{source['period_id']}:{source['segment_id']}" for source in missing}
+            if missing_keys != set(confirmed_missing_sources):
+                return {"state": "confirmation_required", "missing_sources": missing,
+                        "available_count": len(windows)}
+            if waiting_periods:
+                return {"state": "noop", "message": "所选讲解尚无已封存可用内容，请等待封存或取消勾选后再合并"}
+            if not windows:
+                raise ValueError("没有可用的已封存讲解来源")
+
+            chosen_name = product_name.strip()[:200]
+            if not chosen_name:
+                chosen_name = next((period["product_name"].strip() for period in selected if period["product_name"].strip()), "")
+            promotion_ids = list(dict.fromkeys(period["promotion_id"] for period in selected if period["promotion_id"]))
+            primary_promotion_id = promotion_ids[0] if len(promotion_ids) == 1 else (promotion_ids[0] if promotion_ids else "")
+
+            segment_ids = {window["segment_id"] for window in windows}
+            placeholders_s = ",".join("?" * len(ACTIVE_JOB_STATES))
+            ordered_period_ids = [period["id"] for period in selected]
+            for row in conn.execute(
+                f"SELECT id,payload FROM jobs WHERE kind=? AND state IN ({placeholders_s})",
+                (PRODUCT_CLIP_JOB, *ACTIVE_JOB_STATES),
+            ):
+                active_payload = json.loads(row["payload"])
+                if any(window["segment_id"] in segment_ids for window in active_payload.get("windows", [])):
+                    if (active_payload.get("cross_merge_clip_id")
+                            and active_payload.get("monitor_id") == monitor_id
+                            and active_payload.get("period_ids") == ordered_period_ids
+                            and active_payload.get("product_name", "") == chosen_name):
+                        return self.store.job(row["id"])
+                    raise ValueError("对应录制来源正在执行其他切分或合并任务，请等待完成后重试")
+
+            job_id, clip_id, now = new_id("job"), new_id("crossclip"), time.time()
+            safe_product = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", chosen_name).strip(" ._")[:48]
+            label = safe_product or primary_promotion_id or "商品合并"
+            target_dir = (recordings_root / monitor_id / "cross_merged").resolve()
+            if not target_dir.is_relative_to(recordings_root):
+                raise ValueError("跨场次合并目录不在直播录制目录中")
+            target = (target_dir / f"跨场次合并_{label}_{clip_id[-8:]}.mp4").resolve()
+            source_snapshots = [
+                {
+                    "period_id": period["id"],
+                    "session_id": period["session_id"],
+                    "session_started": session_map[period["session_id"]]["started"],
+                    "promotion_id": period["promotion_id"],
+                    "product_name": period["product_name"],
+                    "started": period["started"],
+                    "ended": period["ended"],
+                    "duration_seconds": max(
+                        0.0,
+                        float(period["ended"] if period["ended"] is not None else now) - float(period["started"]),
+                    ),
+                }
+                for period in selected
+            ]
+            conn.execute(
+                "INSERT INTO live_cross_session_merged_clips("
+                "id,monitor_id,product_name,promotion_id,source_periods,path,status,created"
+                ") VALUES(?,?,?,?,?,?,'processing',?)",
+                (clip_id, monitor_id, chosen_name, primary_promotion_id,
+                 json.dumps(source_snapshots, ensure_ascii=False), str(target), now),
+            )
+            payload = {
+                "monitor_id": monitor_id,
+                "period_ids": ordered_period_ids,
+                "cross_merge_clip_id": clip_id,
+                "promotion_id": primary_promotion_id,
+                "product_name": chosen_name,
+                "source_periods": source_snapshots,
+                "target_path": str(target),
+                "windows": windows,
+            }
+            conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
+                         (job_id, PRODUCT_CLIP_JOB, json.dumps(payload, ensure_ascii=False), now, now))
+        return self.store.job(job_id)
+
+    def begin_cross_session_merged_clip(
+        self,
+        clip_id: str,
+        monitor_id: str,
+        product_name: str,
+        promotion_id: str,
+        source_periods: list[dict],
+        path: Path,
+    ):
+        with self.store.connection() as conn:
+            conn.execute(
+                "INSERT INTO live_cross_session_merged_clips("
+                "id,monitor_id,product_name,promotion_id,source_periods,path,status,created"
+                ") VALUES(?,?,?,?,?,?,'processing',?) "
+                "ON CONFLICT(id) DO UPDATE SET status='processing',error='',path=excluded.path",
+                (clip_id, monitor_id, product_name, promotion_id,
+                 json.dumps(source_periods, ensure_ascii=False), str(path.resolve()), time.time()),
+            )
+
+    def finish_cross_session_merged_clip(self, clip_id: str, path: Path, duration_us: int):
+        with self.store.connection() as conn:
+            conn.execute(
+                "UPDATE live_cross_session_merged_clips SET status='completed',size_bytes=?,duration_us=?,error='' "
+                "WHERE id=?",
+                (path.stat().st_size, duration_us, clip_id),
+            )
+
+    def fail_cross_session_merged_clip(self, clip_id: str, error: str):
+        with self.store.connection() as conn:
+            conn.execute(
+                "UPDATE live_cross_session_merged_clips SET status='failed',error=? "
+                "WHERE id=? AND status='processing'",
+                (error[:1000], clip_id),
+            )
+
     def import_product_clip(self, clip_id: str):
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1295,6 +1666,9 @@ class LiveStore:
             if row is None:
                 row = conn.execute("SELECT * FROM live_merged_product_clips WHERE id=?", (clip_id,)).fetchone()
                 table = "live_merged_product_clips"
+            if row is None:
+                row = conn.execute("SELECT * FROM live_cross_session_merged_clips WHERE id=?", (clip_id,)).fetchone()
+                table = "live_cross_session_merged_clips"
             if row is None:
                 raise KeyError(clip_id)
             clip = dict(row)
@@ -1307,10 +1681,14 @@ class LiveStore:
             if clip["status"] == "importing":
                 return self.store.job(clip["import_job_id"])
             job_id, now = new_id("job"), time.time()
-            room = conn.execute("SELECT monitor_id FROM live_sessions WHERE id=?", (clip["session_id"],)).fetchone()
+            if table == "live_cross_session_merged_clips":
+                source_monitor_id = clip["monitor_id"]
+            else:
+                room = conn.execute("SELECT monitor_id FROM live_sessions WHERE id=?", (clip["session_id"],)).fetchone()
+                source_monitor_id = room["monitor_id"]
             payload = {"path": clip["path"], "display_name": Path(clip["path"]).name,
                        "live_product_clip_id": clip_id, "product_name": clip["product_name"],
-                       "source_monitor_id": room["monitor_id"]}
+                       "source_monitor_id": source_monitor_id}
             conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
                          (job_id, "import", json.dumps(payload, ensure_ascii=False), now, now))
             conn.execute(f"UPDATE {table} SET status='importing',import_job_id=? WHERE id=?", (job_id, clip_id))
@@ -1318,19 +1696,19 @@ class LiveStore:
 
     def finish_product_clip_import(self, clip_id: str, asset_id: str):
         with self.store.connection() as conn:
-            cursor = conn.execute("UPDATE live_segment_product_clips SET status='imported',asset_id=? WHERE id=?",
-                                  (asset_id, clip_id))
-            if not cursor.rowcount:
-                conn.execute("UPDATE live_merged_product_clips SET status='imported',asset_id=? WHERE id=?",
-                             (asset_id, clip_id))
+            for table in ("live_segment_product_clips", "live_merged_product_clips", "live_cross_session_merged_clips"):
+                cursor = conn.execute(f"UPDATE {table} SET status='imported',asset_id=? WHERE id=?",
+                                      (asset_id, clip_id))
+                if cursor.rowcount:
+                    break
 
     def retry_product_clip_import(self, clip_id: str):
         with self.store.connection() as conn:
-            cursor = conn.execute("UPDATE live_segment_product_clips SET status='completed',import_job_id=NULL "
-                                  "WHERE id=? AND status='importing'", (clip_id,))
-            if not cursor.rowcount:
-                conn.execute("UPDATE live_merged_product_clips SET status='completed',import_job_id=NULL "
-                             "WHERE id=? AND status='importing'", (clip_id,))
+            for table in ("live_segment_product_clips", "live_merged_product_clips", "live_cross_session_merged_clips"):
+                cursor = conn.execute(f"UPDATE {table} SET status='completed',import_job_id=NULL "
+                                      "WHERE id=? AND status='importing'", (clip_id,))
+                if cursor.rowcount:
+                    break
 
     def import_segment(self, segment_id: str):
         with self.store.connection() as conn:
@@ -1363,6 +1741,8 @@ class LiveStore:
             row = conn.execute("SELECT path FROM live_segment_product_clips WHERE id=?", (clip_id,)).fetchone()
             if row is None:
                 row = conn.execute("SELECT path FROM live_merged_product_clips WHERE id=?", (clip_id,)).fetchone()
+            if row is None:
+                row = conn.execute("SELECT path FROM live_cross_session_merged_clips WHERE id=?", (clip_id,)).fetchone()
         if row is None:
             raise KeyError(clip_id)
         path = Path(row["path"]).resolve()
@@ -1414,6 +1794,9 @@ class LiveStore:
             if row is None:
                 row = conn.execute("SELECT * FROM live_merged_product_clips WHERE id=?", (clip_id,)).fetchone()
                 table = "live_merged_product_clips"
+            if row is None:
+                row = conn.execute("SELECT * FROM live_cross_session_merged_clips WHERE id=?", (clip_id,)).fetchone()
+                table = "live_cross_session_merged_clips"
             if row is None:
                 raise KeyError(clip_id)
             clip = dict(row)
@@ -1493,7 +1876,64 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
     from ..media.live_clips import cut_product_clip
 
     live = LiveStore(store)
+    recordings_root = (settings.data_dir / "recordings" / "live").resolve()
+    cross_merged = "cross_merge_clip_id" in payload
     merged = "merge_clip_id" in payload
+    if cross_merged:
+        monitor_id = payload["monitor_id"]
+        clip_id = payload["cross_merge_clip_id"]
+        period_ids = payload.get("period_ids", [])
+        windows = sorted(payload["windows"], key=lambda piece: (piece["start"], piece["segment_id"]))
+        if not windows:
+            raise ValueError("没有可合并的商品讲解区间")
+        target = Path(payload["target_path"]).resolve()
+        if not target.is_relative_to(recordings_root):
+            raise ValueError("跨场次合并输出路径不在直播录制目录中，拒绝切分")
+        live.begin_cross_session_merged_clip(
+            clip_id, monitor_id, payload.get("product_name", ""),
+            payload.get("promotion_id", ""), payload.get("source_periods", []), target,
+        )
+        try:
+            sources = []
+            for piece in windows:
+                if checkpoint:
+                    checkpoint()
+                with store.connection() as conn:
+                    row = conn.execute(
+                        "SELECT seg.* FROM live_segments seg "
+                        "JOIN live_sessions s ON s.id=seg.session_id "
+                        "WHERE seg.id=? AND s.monitor_id=?",
+                        (piece["segment_id"], monitor_id),
+                    ).fetchone()
+                if row is None or row["status"] not in {"completed", "importing", "imported"}:
+                    raise ValueError("对应录制分段已不可用，无法合并商品片段")
+                segment = dict(row)
+                original = Path(segment["path"]).resolve()
+                if not original.is_relative_to(recordings_root):
+                    raise ValueError("录制分段不在直播录制目录中，拒绝切分")
+                if not original.is_file():
+                    raise ValueError("对应录制分段文件已不存在")
+                sources.append((segment, original, piece))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".cross-merge-", dir=target.parent) as directory:
+                stage = Path(directory)
+                output = stage / "selected.mp4"
+                cut_product_clip([(original, piece) for _segment, original, piece in sources],
+                                 output, settings, checkpoint=checkpoint, progress=progress,
+                                 log_prefix=settings.data_dir / "logs" / f"product-clip-{clip_id}")
+                duration_us = probe(output, settings)["duration_us"]
+                if checkpoint:
+                    checkpoint()
+                output.replace(target)
+                live.finish_cross_session_merged_clip(clip_id, target, duration_us)
+            if progress:
+                progress(1)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:800]}"
+            live.fail_cross_session_merged_clip(clip_id, error)
+            raise
+        return {"cross_merge_clip_id": clip_id, "period_ids": period_ids, "created": 1, "skipped": 0, "failed": 0}
+
     period_ids = payload.get("period_ids", [payload.get("period_id")])
     with store.connection() as conn:
         rows = [conn.execute("SELECT * FROM live_product_periods WHERE id=? AND session_id=?",
@@ -1516,7 +1956,7 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
             raise ValueError("对应录制分段已不可用，无法切分商品")
         segment = dict(row)
         original = Path(segment["path"]).resolve()
-        if not original.is_relative_to((settings.data_dir / "recordings" / "live").resolve()):
+        if not original.is_relative_to(recordings_root):
             raise ValueError("录制分段不在直播录制目录中，拒绝切分")
         if not original.is_file():
             raise ValueError("对应录制分段文件已不存在")

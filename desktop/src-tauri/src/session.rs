@@ -408,6 +408,28 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
 
+    if crate::creator_window::is_creator_window_label(window.label()) {
+        if let Some(preferences) = window
+            .app_handle()
+            .try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    preferences.capture_creator_window(window);
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    preferences.flush_if_dirty();
+                }
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                    preferences.capture_creator_window(window);
+                    preferences.flush_if_dirty();
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
     if !matches!(window.label(), "main" | "workbench") {
         return;
     }

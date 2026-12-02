@@ -17,6 +17,11 @@ const DEFAULT_LIVE_SEARCH_LOGICAL_HEIGHT: f64 = 740.0;
 const MIN_LIVE_SEARCH_LOGICAL_WIDTH: f64 = 840.0;
 const MIN_LIVE_SEARCH_LOGICAL_HEIGHT: f64 = 520.0;
 
+pub const DEFAULT_CREATOR_LOGICAL_WIDTH: f64 = 1460.0;
+pub const DEFAULT_CREATOR_LOGICAL_HEIGHT: f64 = 880.0;
+pub const MIN_CREATOR_LOGICAL_WIDTH: f64 = 980.0;
+pub const MIN_CREATOR_LOGICAL_HEIGHT: f64 = 640.0;
+
 const VALID_UI_ZOOMS: [u16; 5] = [85, 90, 100, 110, 125];
 const DEFAULT_UI_ZOOM: u16 = 100;
 
@@ -132,6 +137,12 @@ struct SavedLiveSearchWindow {
     always_on_top: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SavedCreatorWindow {
+    bounds: Option<WindowRect>,
+    maximized: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Preferences {
     startup_mode: StartupMode,
@@ -143,6 +154,7 @@ struct Preferences {
     main_window: SavedMainWindow,
     product_window: SavedProductWindow,
     live_search_window: SavedLiveSearchWindow,
+    creator_window: SavedCreatorWindow,
     dirty: bool,
     pending_maximize: bool,
 }
@@ -159,6 +171,7 @@ impl Default for Preferences {
             main_window: SavedMainWindow::default(),
             product_window: SavedProductWindow::default(),
             live_search_window: SavedLiveSearchWindow::default(),
+            creator_window: SavedCreatorWindow::default(),
             dirty: false,
             pending_maximize: false,
         }
@@ -221,6 +234,53 @@ fn fit_bounds_to_monitors(
         width,
         height,
     })
+}
+
+fn cascade_bounds_if_occupied(
+    bounds: WindowRect,
+    monitors: &[MonitorRect],
+    occupied_positions: &[(i32, i32)],
+    scale_factor: f64,
+) -> WindowRect {
+    if occupied_positions.is_empty()
+        || !occupied_positions
+            .iter()
+            .any(|&(ox, oy)| (ox - bounds.x).abs() <= 4 && (oy - bounds.y).abs() <= 4)
+    {
+        return bounds;
+    }
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let step = (28.0 * scale).round().max(16.0) as i32;
+    let mut candidate = bounds;
+    for _ in 0..8 {
+        let next = WindowRect {
+            x: candidate.x + step,
+            y: candidate.y + step,
+            width: candidate.width,
+            height: candidate.height,
+        };
+        let Some(fitted) = fit_bounds_to_monitors(next, candidate.width, candidate.height, monitors)
+        else {
+            break;
+        };
+        candidate = WindowRect {
+            x: fitted.x,
+            y: fitted.y,
+            width: bounds.width,
+            height: bounds.height,
+        };
+        if !occupied_positions
+            .iter()
+            .any(|&(ox, oy)| (ox - candidate.x).abs() <= 4 && (oy - candidate.y).abs() <= 4)
+        {
+            return candidate;
+        }
+    }
+    candidate
 }
 
 fn default_size_for_work_area(
@@ -532,6 +592,18 @@ impl WindowPreferencesHost {
             })
             .unwrap_or_default();
 
+        let creator_window = saved
+            .get("creator_window")
+            .and_then(Value::as_object)
+            .map(|obj| SavedCreatorWindow {
+                bounds: obj.get("bounds").and_then(WindowRect::from_value),
+                maximized: obj
+                    .get("maximized")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .unwrap_or_default();
+
         let preferences = Preferences {
             startup_mode,
             close_behavior,
@@ -542,6 +614,7 @@ impl WindowPreferencesHost {
             main_window,
             product_window,
             live_search_window,
+            creator_window,
             dirty: false,
             pending_maximize: false,
         };
@@ -671,6 +744,7 @@ impl WindowPreferencesHost {
         preferences.product_window.bounds = None;
         preferences.live_search_window.bounds = None;
         preferences.live_search_window.maximized = false;
+        preferences.creator_window = SavedCreatorWindow::default();
         preferences.pending_maximize = false;
         preferences.dirty = false;
         self.persist(&preferences)
@@ -792,6 +866,39 @@ impl WindowPreferencesHost {
         }
     }
 
+    pub fn capture_creator_window(&self, window: &tauri::Window) {
+        if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let maximized = window.is_maximized().unwrap_or(false);
+        let normal_bounds = if maximized {
+            None
+        } else {
+            match (window.outer_position(), window.inner_size()) {
+                (Ok(pos), Ok(size)) if size.width >= 200 && size.height >= 200 => Some(WindowRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                }),
+                _ => return,
+            }
+        };
+        let Ok(mut preferences) = self.preferences.lock() else {
+            return;
+        };
+        if preferences.creator_window.maximized != maximized {
+            preferences.creator_window.maximized = maximized;
+            preferences.dirty = true;
+        }
+        if let Some(bounds) = normal_bounds {
+            if preferences.creator_window.bounds != Some(bounds) {
+                preferences.creator_window.bounds = Some(bounds);
+                preferences.dirty = true;
+            }
+        }
+    }
+
     pub fn flush_if_dirty(&self) {
         let Ok(mut preferences) = self.preferences.lock() else {
             return;
@@ -805,7 +912,7 @@ impl WindowPreferencesHost {
     pub fn apply_setup_window_startup(&self, window: &tauri::WebviewWindow) {
         let _ = window.set_zoom(self.ui_zoom_factor());
         apply_default_centered(
-            window,
+            &window.as_ref().window(),
             DEFAULT_MAIN_LOGICAL_WIDTH,
             DEFAULT_MAIN_LOGICAL_HEIGHT,
             MIN_MAIN_LOGICAL_WIDTH,
@@ -825,11 +932,12 @@ impl WindowPreferencesHost {
             )
         };
         let _ = window.set_zoom(zoom);
+        let raw_window = window.as_ref().window();
 
         let restored_bounds = if startup_mode == StartupMode::Restore {
             saved_main.bounds.and_then(|bounds| {
-                let monitors = available_work_areas(window);
-                let scale = window.scale_factor().unwrap_or(1.0);
+                let monitors = available_work_areas(&raw_window);
+                let scale = raw_window.scale_factor().unwrap_or(1.0);
                 let min_w = (MIN_MAIN_LOGICAL_WIDTH * scale).round() as u32;
                 let min_h = (MIN_MAIN_LOGICAL_HEIGHT * scale).round() as u32;
                 fit_bounds_to_monitors(bounds, min_w, min_h, &monitors)
@@ -843,7 +951,7 @@ impl WindowPreferencesHost {
             let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         } else {
             apply_default_centered(
-                window,
+                &raw_window,
                 DEFAULT_MAIN_LOGICAL_WIDTH,
                 DEFAULT_MAIN_LOGICAL_HEIGHT,
                 MIN_MAIN_LOGICAL_WIDTH,
@@ -881,10 +989,11 @@ impl WindowPreferencesHost {
             )
         };
         let _ = window.set_zoom(zoom);
+        let raw_window = window.as_ref().window();
 
         let restored_bounds = saved_product.bounds.and_then(|bounds| {
-            let monitors = available_work_areas(window);
-            let scale = window.scale_factor().unwrap_or(1.0);
+            let monitors = available_work_areas(&raw_window);
+            let scale = raw_window.scale_factor().unwrap_or(1.0);
             let min_w = (MIN_PRODUCT_LOGICAL_WIDTH * scale).round() as u32;
             let min_h = (MIN_PRODUCT_LOGICAL_HEIGHT * scale).round() as u32;
             fit_bounds_to_monitors(bounds, min_w, min_h, &monitors)
@@ -895,7 +1004,7 @@ impl WindowPreferencesHost {
             let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         } else {
             apply_default_centered(
-                window,
+                &raw_window,
                 DEFAULT_PRODUCT_LOGICAL_WIDTH,
                 DEFAULT_PRODUCT_LOGICAL_HEIGHT,
                 MIN_PRODUCT_LOGICAL_WIDTH,
@@ -920,10 +1029,11 @@ impl WindowPreferencesHost {
             )
         };
         let _ = window.set_zoom(zoom);
+        let raw_window = window.as_ref().window();
 
         let restored_bounds = saved_search.bounds.and_then(|bounds| {
-            let monitors = available_work_areas(window);
-            let scale = window.scale_factor().unwrap_or(1.0);
+            let monitors = available_work_areas(&raw_window);
+            let scale = raw_window.scale_factor().unwrap_or(1.0);
             let min_w = (MIN_LIVE_SEARCH_LOGICAL_WIDTH * scale).round() as u32;
             let min_h = (MIN_LIVE_SEARCH_LOGICAL_HEIGHT * scale).round() as u32;
             fit_bounds_to_monitors(bounds, min_w, min_h, &monitors)
@@ -934,7 +1044,7 @@ impl WindowPreferencesHost {
             let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         } else {
             apply_default_centered(
-                window,
+                &raw_window,
                 DEFAULT_LIVE_SEARCH_LOGICAL_WIDTH,
                 DEFAULT_LIVE_SEARCH_LOGICAL_HEIGHT,
                 MIN_LIVE_SEARCH_LOGICAL_WIDTH,
@@ -950,6 +1060,52 @@ impl WindowPreferencesHost {
             let _ = window.maximize();
         }
         let _ = window.set_focus();
+    }
+
+    pub fn prepare_creator_window_startup(
+        &self,
+        window: &tauri::Window,
+        occupied_positions: &[(i32, i32)],
+    ) -> bool {
+        let saved_creator = {
+            let Ok(preferences) = self.preferences.lock() else {
+                apply_default_centered(
+                    window,
+                    DEFAULT_CREATOR_LOGICAL_WIDTH,
+                    DEFAULT_CREATOR_LOGICAL_HEIGHT,
+                    MIN_CREATOR_LOGICAL_WIDTH,
+                    MIN_CREATOR_LOGICAL_HEIGHT,
+                );
+                return false;
+            };
+            preferences.creator_window.clone()
+        };
+
+        let monitors = available_work_areas(window);
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let restored_bounds = saved_creator.bounds.and_then(|bounds| {
+            let min_w = (MIN_CREATOR_LOGICAL_WIDTH * scale).round() as u32;
+            let min_h = (MIN_CREATOR_LOGICAL_HEIGHT * scale).round() as u32;
+            fit_bounds_to_monitors(bounds, min_w, min_h, &monitors)
+        });
+
+        if let Some(mut bounds) = restored_bounds {
+            if !saved_creator.maximized {
+                bounds = cascade_bounds_if_occupied(bounds, &monitors, occupied_positions, scale);
+            }
+            let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+            let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
+        } else {
+            apply_default_centered(
+                window,
+                DEFAULT_CREATOR_LOGICAL_WIDTH,
+                DEFAULT_CREATOR_LOGICAL_HEIGHT,
+                MIN_CREATOR_LOGICAL_WIDTH,
+                MIN_CREATOR_LOGICAL_HEIGHT,
+            );
+        }
+
+        saved_creator.maximized
     }
 
     fn persist(&self, preferences: &Preferences) -> Result<(), String> {
@@ -973,13 +1129,17 @@ impl WindowPreferencesHost {
                 "maximized": preferences.live_search_window.maximized,
                 "always_on_top": preferences.live_search_window.always_on_top,
             },
+            "creator_window": {
+                "bounds": preferences.creator_window.bounds.map(WindowRect::to_value),
+                "maximized": preferences.creator_window.maximized,
+            },
         });
         let contents = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
         fs::write(&self.path, contents).map_err(|error| format!("无法保存窗口设置：{error}"))
     }
 }
 
-fn available_work_areas(window: &tauri::WebviewWindow) -> Vec<MonitorRect> {
+fn available_work_areas(window: &tauri::Window) -> Vec<MonitorRect> {
     window
         .available_monitors()
         .unwrap_or_default()
@@ -996,7 +1156,7 @@ fn available_work_areas(window: &tauri::WebviewWindow) -> Vec<MonitorRect> {
         .collect()
 }
 
-fn active_work_area(window: &tauri::WebviewWindow) -> (f64, Option<MonitorRect>) {
+fn active_work_area(window: &tauri::Window) -> (f64, Option<MonitorRect>) {
     let monitor = window
         .current_monitor()
         .ok()
@@ -1020,7 +1180,7 @@ fn active_work_area(window: &tauri::WebviewWindow) -> (f64, Option<MonitorRect>)
 }
 
 fn apply_default_centered(
-    window: &tauri::WebviewWindow,
+    window: &tauri::Window,
     default_w: f64,
     default_h: f64,
     min_w: f64,
@@ -1111,7 +1271,7 @@ pub fn reset_main_window(
         let _ = window.unmaximize();
     }
     apply_default_centered(
-        &window,
+        &window.as_ref().window(),
         DEFAULT_MAIN_LOGICAL_WIDTH,
         DEFAULT_MAIN_LOGICAL_HEIGHT,
         MIN_MAIN_LOGICAL_WIDTH,
@@ -1136,14 +1296,27 @@ pub fn save_all_window_states(app: &tauri::AppHandle) {
     if let Some(search) = app.get_webview_window(crate::live_search_window::LABEL) {
         preferences.capture_live_search_window(&search.as_ref().window());
     }
+    let mut focused_creator = None;
+    for (label, window) in app.windows() {
+        if crate::creator_window::is_creator_window_label(&label) {
+            if window.is_focused().unwrap_or(false) {
+                focused_creator = Some(window);
+            } else {
+                preferences.capture_creator_window(&window);
+            }
+        }
+    }
+    if let Some(window) = focused_creator {
+        preferences.capture_creator_window(&window);
+    }
     preferences.flush_if_dirty();
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        autostart, default_size_for_work_area, fit_bounds_to_monitors, parse_ui_zoom,
-        CloseBehavior, MonitorRect, StartupMode, WindowPreferencesHost, WindowRect,
+        autostart, cascade_bounds_if_occupied, default_size_for_work_area, fit_bounds_to_monitors,
+        parse_ui_zoom, CloseBehavior, MonitorRect, StartupMode, WindowPreferencesHost, WindowRect,
     };
     use std::{
         fs,
@@ -1253,6 +1426,13 @@ mod tests {
                 height: 800,
             });
             prefs.live_search_window.maximized = true;
+            prefs.creator_window.bounds = Some(WindowRect {
+                x: 160,
+                y: 60,
+                width: 1520,
+                height: 920,
+            });
+            prefs.creator_window.maximized = true;
             prefs.dirty = true;
         }
         host.flush_if_dirty();
@@ -1277,6 +1457,16 @@ mod tests {
                 height: 800,
             })
         );
+        assert!(state.creator_window.maximized);
+        assert_eq!(
+            state.creator_window.bounds,
+            Some(WindowRect {
+                x: 160,
+                y: 60,
+                width: 1520,
+                height: 920,
+            })
+        );
         drop(state);
 
         reloaded.clear_saved_bounds().unwrap();
@@ -1284,8 +1474,35 @@ mod tests {
             let state = reloaded.preferences.lock().unwrap();
             assert_eq!(state.live_search_window.bounds, None);
             assert!(!state.live_search_window.maximized);
+            assert_eq!(state.creator_window.bounds, None);
+            assert!(!state.creator_window.maximized);
         }
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cascade_offsets_overlapping_creator_windows_while_preserving_size() {
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        }];
+        let saved = WindowRect {
+            x: 100,
+            y: 80,
+            width: 1400,
+            height: 840,
+        };
+        assert_eq!(
+            cascade_bounds_if_occupied(saved, &monitors, &[], 1.0),
+            saved
+        );
+        let cascaded = cascade_bounds_if_occupied(saved, &monitors, &[(100, 80)], 1.0);
+        assert_eq!(cascaded.x, 128);
+        assert_eq!(cascaded.y, 108);
+        assert_eq!(cascaded.width, saved.width);
+        assert_eq!(cascaded.height, saved.height);
     }
 
     #[test]

@@ -253,13 +253,28 @@ pub async fn open_douyin_creator_window(
     let profile = profile_dir(app, &account_id)?;
     fs::create_dir_all(&profile).map_err(|error| format!("无法准备账号数据目录：{error}"))?;
 
-    let initial_width = 1460.0;
-    let initial_height = 880.0;
+    let occupied_positions: Vec<(i32, i32)> = app
+        .windows()
+        .into_iter()
+        .filter(|(label, other)| {
+            is_creator_window_label(label)
+                && other.is_visible().unwrap_or(false)
+                && !other.is_minimized().unwrap_or(false)
+                && !other.is_maximized().unwrap_or(false)
+        })
+        .filter_map(|(_, other)| other.outer_position().ok().map(|pos| (pos.x, pos.y)))
+        .collect();
+
     let host_window = WindowBuilder::new(app, &win_label)
         .title(&title)
-        .inner_size(initial_width, initial_height)
-        .min_inner_size(980.0, 640.0)
-        .center()
+        .inner_size(
+            crate::window_preferences::DEFAULT_CREATOR_LOGICAL_WIDTH,
+            crate::window_preferences::DEFAULT_CREATOR_LOGICAL_HEIGHT,
+        )
+        .min_inner_size(
+            crate::window_preferences::MIN_CREATOR_LOGICAL_WIDTH,
+            crate::window_preferences::MIN_CREATOR_LOGICAL_HEIGHT,
+        )
         .visible(false)
         .build()
         .map_err(|error| format!("无法创建抖音创作者窗口：{error}"))?;
@@ -267,10 +282,29 @@ pub async fn open_douyin_creator_window(
     if let Some(appearance) = app.try_state::<crate::appearance_preferences::AppearanceHost>() {
         appearance.apply_to_raw_window(&host_window);
     }
+    let should_maximize = if let Some(preferences) =
+        app.try_state::<crate::window_preferences::WindowPreferencesHost>()
+    {
+        preferences.prepare_creator_window_startup(&host_window, &occupied_positions)
+    } else {
+        let _ = host_window.center();
+        false
+    };
     if let Some(state) = app.try_state::<CreatorWindowState>() {
         state.set_collapsed(&account_id, false);
     }
 
+    let (initial_width, initial_height) = host_window
+        .inner_size()
+        .ok()
+        .map(|size| {
+            let scale = host_window.scale_factor().unwrap_or(1.0);
+            (f64::from(size.width) / scale, f64::from(size.height) / scale)
+        })
+        .unwrap_or((
+            crate::window_preferences::DEFAULT_CREATOR_LOGICAL_WIDTH,
+            crate::window_preferences::DEFAULT_CREATOR_LOGICAL_HEIGHT,
+        ));
     let (left_w, right_w, height) = split_metrics(initial_width, initial_height, false);
     let assistant_origin = assistant_target.origin();
     let assistant_builder = WebviewBuilder::new(
@@ -335,6 +369,10 @@ pub async fn open_douyin_creator_window(
     host_window
         .show()
         .map_err(|error| format!("无法显示抖音创作者窗口：{error}"))?;
+    if should_maximize {
+        let _ = host_window.maximize();
+        layout_split_window(app, &account_id);
+    }
     let _ = host_window.set_focus();
     Ok(())
 }
@@ -348,6 +386,12 @@ pub async fn reset_douyin_creator_profile(
     let win_label = window_label(&account_id)?;
     let app = window.app_handle();
     if let Some(existing) = app.get_window(&win_label) {
+        if let Some(preferences) =
+            app.try_state::<crate::window_preferences::WindowPreferencesHost>()
+        {
+            preferences.capture_creator_window(&existing);
+            preferences.flush_if_dirty();
+        }
         let _ = existing.destroy();
     }
     let profile = profile_dir(app, &account_id)?;
@@ -588,6 +632,22 @@ pub async fn creator_assistant_inject_video(
 }
 
 pub fn close_all_creator_windows(app: &tauri::AppHandle) {
+    if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
+        let mut focused = None;
+        for (label, window) in app.windows() {
+            if is_creator_window_label(&label) {
+                if window.is_focused().unwrap_or(false) {
+                    focused = Some(window);
+                } else {
+                    preferences.capture_creator_window(&window);
+                }
+            }
+        }
+        if let Some(window) = focused {
+            preferences.capture_creator_window(&window);
+        }
+        preferences.flush_if_dirty();
+    }
     for (label, window) in app.windows() {
         if is_creator_window_label(&label) {
             let _ = window.destroy();

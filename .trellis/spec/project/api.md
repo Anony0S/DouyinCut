@@ -86,8 +86,10 @@
 | Tauri `open_douyin_creator_window`、`reset_douyin_creator_profile`、`pick_publish_folder` | 仅限本机工作台调用：打开或聚焦带左侧发布助手栏的账号独立分栏创作者窗口（可选携带 `videoKey` 定位目标视频）、关闭并清理对应账号登录态目录、或打开 Windows 原生导出目录选择器 |
 | Tauri `creator_assistant_*` | 仅授权给 `publish-assistant-*` 本地助手子视图（不授权给外部创作者网页）：控制分栏折叠（`set_collapsed`）、通知主窗口刷新（`notify_updated`），以及通过 WebView2 CDP 向同窗口右侧创作者页面注入本地视频文件（`inject_video`） |
 | `GET/PUT /settings/workspace-layout` | 素材与粗剪页的布局偏好：left_width 为左侧卡片宽度（像素，230–10000）或 null（默认宽度）；随工作目录保存，只保留最新值 |
-| `GET /settings/cleanup-unused-files` | 只读统计到期数据，接受 `clear_expired_data`（默认 false）和 `retention_days`（默认 7，正整数）。返回 `file_count`、`directory_count`、`record_count`、`original_videos`、`estimated_bytes` 和 `preview_id`。 |
-| `POST /settings/cleanup-unused-files` | 确认后提交 `clear_expired_data`、`retention_days` 和 `preview_id`。按选项、天数及文件和记录重新核对预览，变化时返回 409，数据正在写入时返回 423。返回 `deleted_files`、`deleted_directories`、`deleted_records`、`retained_files`、`retained_directories`、`retained_records`、`bytes_reclaimed` 和 `cutoff_timestamp`。 |
+| `GET /settings/storage-overview` | 扫描工作目录总占用、磁盘剩余空间及各业务分类的总占用与超过 `retention_days`（默认 7，0 表示全部）的可清理文件 / 记录统计，返回互斥分类明细、外部登记原视频列表及 `snapshot_id` |
+| `POST /settings/storage-cleanup` | 确认后提交 `retention_days`、`categories`（勾选的分类列表）和 `snapshot_id`。在事务内重新核对快照，变化返回 409，写入冲突返回 423；按所选分类安全清理文件、空目录及记录，返回实际释放空间与保留数量 |
+| `GET /settings/cleanup-unused-files` | 保留的只读统计端点，接受 `clear_expired_data` 和 `retention_days` |
+| `POST /settings/cleanup-unused-files` | 保留的按选项提交清理端点 |
 | `GET /health`（无前缀）、`GET /diagnostics` | 服务存活检查与本机环境诊断 |
 | `GET /logs` | 返回 files（非空日志文件：category=runtime / live / task、name、size、modified，直播录制日志含 group=monitor_id、group_type=live_session、monitor_name、session_started、session_status，任务日志含 group、group_type=job / product_clip、job_kind、product_name）与 runtime_available；应用运行日志在前，直播录制与任务日志按修改时间倒序 |
 | `GET /logs/{category}/{name}?after=…` | 读取日志内容。不带 after 时返回末尾最多 512 KB 并从整行开始；带 after（字节偏移）时返回其后的新增内容。返回 text、start、next（下次读取的偏移）、size、truncated、reset（文件短于 after，已改为返回新内容末尾）。只接受三处受控日志目录内的有效 `.log` 文件名（运行日志仅限当前与上一份，直播录制日志限 `session_<id>.log` 并自动脱敏签名流地址）；名称无效返回 422，文件不存在返回 404 |

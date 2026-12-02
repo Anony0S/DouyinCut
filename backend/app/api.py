@@ -24,6 +24,7 @@ from .core.config import Settings
 from .core.logs import ACTIVE_JOB_STATES, LogLibrary, configure_logging
 from .core.credentials import read_secret, secret_preview, storage_status, write_secret
 from .cleanup import DEFAULT_RETENTION_DAYS, CleanupPreviewChanged, cleanup_unused_files
+from .storage_cleanup import (StorageCleanupSnapshotChanged, execute_storage_cleanup, get_storage_overview)
 from .core.domain import Asset, Candidate, Model, Plan, Product, Transcript
 from .media.editing import make_batches, remap_subtitles, validate_plan
 from .media.processing import diagnostics, probe_stream_timing
@@ -96,6 +97,21 @@ class CleanupRequest(Model):
     clear_expired_data: bool = False
     retention_days: int = Field(DEFAULT_RETENTION_DAYS, ge=1, le=MAX_RETENTION_DAYS)
     preview_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class StorageCleanupRequest(Model):
+    retention_days: int = Field(DEFAULT_RETENTION_DAYS, ge=0, le=MAX_RETENTION_DAYS)
+    categories: list[Literal[
+        "temp_cache",
+        "live_recordings",
+        "live_unimported_clips",
+        "cover_images",
+        "projects_unedited",
+        "projects_edited",
+        "live_history_records",
+        "external_originals",
+    ]] = Field(min_length=1, max_length=16)
+    snapshot_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class LocalVideoRequest(Model):
@@ -299,6 +315,35 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise HTTPException(409, "可清理的文件或记录已变化，请确认重新统计的结果。") from None
         finally:
             if body.clear_expired_data:
+                clearing_data = False
+
+    @app.get("/api/v1/settings/storage-overview")
+    def storage_overview(retention_days: int = Query(DEFAULT_RETENTION_DAYS, ge=0, le=MAX_RETENTION_DAYS)):
+        return get_storage_overview(store, settings.data_dir, retention_days=retention_days)
+
+    @app.post("/api/v1/settings/storage-cleanup")
+    async def run_storage_cleanup(body: StorageCleanupRequest):
+        nonlocal clearing_data
+        mutates_records = bool(set(body.categories) - {"temp_cache", "cover_images"})
+        if mutates_records:
+            if active_mutations != 1 or clearing_data:
+                raise HTTPException(423, "其他本地操作正在写入数据，请稍后再试。")
+            clearing_data = True
+        try:
+            return await asyncio.to_thread(
+                execute_storage_cleanup,
+                store,
+                settings.data_dir,
+                retention_days=body.retention_days,
+                categories=list(body.categories),
+                snapshot_id=body.snapshot_id,
+            )
+        except StorageCleanupSnapshotChanged:
+            raise HTTPException(409, "可清理的文件或记录已变化，请核对重新统计的结果。") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        finally:
+            if mutates_records:
                 clearing_data = False
 
     @app.get("/api/v1/logs")

@@ -355,7 +355,7 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
                 :disabled="busy || analyzingAsset"
                 :connected="connected"
               />
-              <div class="mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2">
+              <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2.5">
                 <label for="target-duration" class="m-0! shrink-0 whitespace-nowrap">目标时长</label>
                 <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="range range-xs w-full min-w-0 text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
                 <output for="target-duration" class="min-w-14 text-right text-xs tabular-nums text-base-content/80 whitespace-nowrap">约 {{ targetSeconds }} 秒</output>

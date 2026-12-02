@@ -116,7 +116,8 @@ class Plan(Model):
     clips: list[Clip] = Field(min_length=1, max_length=100)
     subtitles: list[Subtitle] = Field(default_factory=list, max_length=5000)
     status: Literal["needs_review", "approved"] = "needs_review"
-    instructions: str = Field(default="", max_length=4000)
+    prompt_name: str = Field(default="", max_length=80)
+    instructions: str = Field(default="", max_length=5200)
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

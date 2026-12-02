@@ -216,8 +216,8 @@ class ApiTests(unittest.TestCase):
         status = self.client.get('/api/v1/jobs', headers=self.headers)
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.json()[0]['state'], 'paused')
-        self.assertEqual(self.client.put('/api/v1/settings/editing-defaults', json={},
-                                         headers=self.headers).status_code, 503)
+        self.assertEqual(self.client.post('/api/v1/settings/editing-prompts', json={'name': 'n', 'prompt': 'p'},
+                                          headers=self.headers).status_code, 503)
         self.assertEqual(self.client.post(f"/api/v1/jobs/{job['id']}/resume",
                                           headers=self.headers).status_code, 503)
 

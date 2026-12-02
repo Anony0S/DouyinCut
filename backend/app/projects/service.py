@@ -7,34 +7,17 @@ from pydantic import Field
 
 from ..core.domain import Model
 from ..ai.roughcut import DEFAULT_INSTRUCTIONS
+from .editing_prompts import default_editing_prompt
 
 
 class ProjectDraft(Model):
     product_name: str = Field(default="", max_length=200)
+    prompt_id: str | None = Field(default=None, max_length=100)
+    prompt_name: str = Field(default="", max_length=80)
     instructions: str = Field(default=DEFAULT_INSTRUCTIONS, max_length=4000)
-    target_duration_us: int = Field(default=60_000_000, ge=15_000_000, le=180_000_000)
+    supplement: str = Field(default="", max_length=1000)
+    target_duration_us: int = Field(default=60_000_000, ge=15_000_000, le=120_000_000)
     duration_tolerance_us: int = Field(default=15_000_000, ge=0, le=30_000_000)
-
-
-class EditingDefaults(Model):
-    instructions: str = Field(default=DEFAULT_INSTRUCTIONS, max_length=4000)
-
-
-def editing_defaults(store):
-    try:
-        return EditingDefaults.model_validate(store.get("config", "editing_defaults")["config"])
-    except KeyError:
-        return EditingDefaults()
-
-
-def save_editing_defaults(store, defaults):
-    normalized = EditingDefaults(instructions=defaults.instructions.strip() or DEFAULT_INSTRUCTIONS)
-    data = {"id": "editing_defaults", "config": normalized.model_dump()}
-    try:
-        store.next_revision("config", "editing_defaults", data)
-    except KeyError:
-        store.put("config", data)
-    return normalized
 
 
 class WorkspaceLayout(Model):
@@ -59,7 +42,16 @@ def save_workspace_layout(store, layout):
 
 
 def new_project_draft(store, **fields):
-    return ProjectDraft(**{"instructions": editing_defaults(store).instructions, **fields})
+    if "instructions" in fields and "prompt_id" not in fields:
+        defaults = {"prompt_id": None, "prompt_name": "", "instructions": DEFAULT_INSTRUCTIONS}
+    else:
+        default_prompt = default_editing_prompt(store)
+        defaults = {
+            "prompt_id": default_prompt["id"] if default_prompt else None,
+            "prompt_name": default_prompt["name"] if default_prompt else "",
+            "instructions": default_prompt["prompt"] if default_prompt else DEFAULT_INSTRUCTIONS,
+        }
+    return ProjectDraft(**{**defaults, **fields})
 
 
 # Each source video is one project. Read current revisions, never all revision bodies in Python.

@@ -9,7 +9,7 @@ from .providers import (ProviderError, interruptible_network_call, aggregate_tra
                         parsed_response_details)
 
 
-DEFAULT_INSTRUCTIONS = "保留上身效果、版型、面料和穿着感受的介绍，去掉价格、优惠、催单、无关互动及重复口播，保持表达完整，生成约 60 秒的视频。"
+DEFAULT_INSTRUCTIONS = "保留上身效果、版型、面料和穿着感受的介绍，去掉价格、优惠、催单、无关互动及重复口播，保持表达完整。"
 MAX_CLIP_DURATION_US = 10_000_000
 # Reasoning models count hidden thinking against this budget, so it must leave room for the JSON answer.
 PLANNER_MAX_TOKENS = 16_000
@@ -84,10 +84,21 @@ class ShortFillerFilter(Model):
         return 0 < len(characters) < self.max_chars and _FILLER_CHARACTERS.issuperset(characters)
 
 
+def combine_instructions(instructions: str, supplement: str = "") -> str:
+    base = instructions.strip() or DEFAULT_INSTRUCTIONS
+    extra = supplement.strip()
+    if not extra:
+        return base
+    return f"{base}\n\n## 本视频补充要求\n{extra}"
+
+
 class RoughcutRequest(Model):
     product_name: str = Field(min_length=1, max_length=200)
+    prompt_id: str | None = Field(default=None, max_length=100)
+    prompt_name: str = Field(default="", max_length=80)
     instructions: str = Field(default=DEFAULT_INSTRUCTIONS, max_length=4000)
-    target_duration_us: int = Field(default=60_000_000, ge=15_000_000, le=180_000_000)
+    supplement: str = Field(default="", max_length=1000)
+    target_duration_us: int = Field(default=60_000_000, ge=15_000_000, le=120_000_000)
     duration_tolerance_us: int = Field(default=15_000_000, ge=0, le=30_000_000)
     refresh_asr: bool = False
     short_filler_filter: ShortFillerFilter | None = None
@@ -218,7 +229,7 @@ def validate_transcripts(transcripts, asset):
 
 def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, config, duration_us: int, *,
                      operation=None) -> TimeSelection:
-    instructions = request.instructions.strip() or DEFAULT_INSTRUCTIONS
+    instructions = combine_instructions(request.instructions, request.supplement)
     planner_transcripts = transcripts
     if request.short_filler_filter is not None:
         planner_transcripts = [sentence for sentence in transcripts

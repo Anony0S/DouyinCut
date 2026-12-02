@@ -12,8 +12,10 @@ const assets = ref<Asset[]>([]), candidates = ref<Candidate[]>([])
 const plans = ref<Plan[]>([]), jobs = ref<Job[]>([]), artifacts = ref<Artifact[]>([])
 const assetId = ref(''), productName = ref('')
 const pendingAnalyzeId = ref('')
-const defaultInstructions = '保留上身效果、版型、面料和穿着感受的介绍，去掉价格、优惠、催单、无关互动及重复口播，保持表达完整，生成约 60 秒的视频。'
-const instructions = ref(defaultInstructions), targetSeconds = ref(60), toleranceSeconds = ref(15)
+const defaultInstructions = '保留上身效果、版型、面料和穿着感受的介绍，去掉价格、优惠、催单、无关互动及重复口播，保持表达完整。'
+const promptId = ref<string | null>('default'), promptName = ref('通用商品口播')
+const instructions = ref(defaultInstructions), supplement = ref('')
+const targetSeconds = ref(60), toleranceSeconds = ref(15)
 const refreshAsr = ref(false)
 const transcript = ref<{ready:boolean;sentences:{start_us:number;end_us:number;text:string}[]} | null>(null)
 const transcriptVisible = ref(false)
@@ -31,14 +33,32 @@ const assetJobs = computed(() => jobs.value.filter(j => j.payload?.asset_id === 
 const analyzingAsset = computed(() => jobs.value.some(j => j.payload?.asset_id===assetId.value && j.kind === 'analyze' && ['queued','running','paused','pause_requested'].includes(j.state)))
 const latestAnalysis = computed(() => projectAnalysis.value)
 function currentDraft(): ProjectDraft {
-  return {product_name:productName.value,instructions:instructions.value,
-    target_duration_us:Math.round(targetSeconds.value*1e6),duration_tolerance_us:Math.round(toleranceSeconds.value*1e6)}
+  return {
+    product_name: productName.value,
+    prompt_id: promptId.value,
+    prompt_name: promptName.value,
+    instructions: instructions.value,
+    supplement: supplement.value,
+    target_duration_us: Math.round(targetSeconds.value * 1e6),
+    duration_tolerance_us: Math.round(toleranceSeconds.value * 1e6),
+  }
+}
+function normalizeDraft(draft: ProjectDraft): ProjectDraft {
+  return {
+    product_name: draft.product_name,
+    prompt_id: draft.prompt_id ?? null,
+    prompt_name: draft.prompt_name ?? '',
+    instructions: draft.instructions,
+    supplement: draft.supplement ?? '',
+    target_duration_us: draft.target_duration_us,
+    duration_tolerance_us: draft.duration_tolerance_us,
+  }
 }
 async function persistDraft() {
   if(!assetId.value || savedDraft.value===JSON.stringify(currentDraft())) return
   const id=assetId.value, draft=currentDraft()
   const saved=await projectsApi.saveDraft(id,draft)
-  if(assetId.value===id) savedDraft.value=JSON.stringify(saved)
+  if(assetId.value===id) savedDraft.value=JSON.stringify(normalizeDraft(saved))
 }
 function clonePlan(plan?: Plan): Plan | null { return plan ? JSON.parse(JSON.stringify(plan)) : null }
 function applyProject(detail: ProjectDetail, opening: boolean) {
@@ -47,9 +67,13 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
   if(opening) {
     assetId.value=detail.asset.id
     productName.value=detail.draft.product_name
-    instructions.value=detail.draft.instructions;targetSeconds.value=detail.draft.target_duration_us/1e6
+    promptId.value=detail.draft.prompt_id ?? null
+    promptName.value=detail.draft.prompt_name ?? ''
+    instructions.value=detail.draft.instructions
+    supplement.value=detail.draft.supplement ?? ''
+    targetSeconds.value=detail.draft.target_duration_us/1e6
     toleranceSeconds.value=detail.draft.duration_tolerance_us/1e6
-    savedDraft.value=JSON.stringify(detail.draft)
+    savedDraft.value=JSON.stringify(currentDraft())
     selectedPlan.value=clonePlan(detail.plans[0]);refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
   }
   if(pendingAnalyzeId.value) {
@@ -96,14 +120,6 @@ async function refreshAfterCleanup() {
   }
 }
 async function saveProjectInfo() {await session.act(async()=>{await persistDraft();session.message='项目资料与剪辑设置已保存'})}
-async function saveDefaultInstructions() {await session.act(async()=>{
-  const id=assetId.value
-  const value=instructions.value.trim()||defaultInstructions
-  await persistDraft()
-  const saved=await projectsApi.saveEditingDefaults(value)
-  if(assetId.value===id && (instructions.value.trim()||defaultInstructions)===value) instructions.value=saved.instructions
-  session.message='剪辑要求已保存为默认；后续新项目自动使用，分析失败不会丢失'
-})}
 function checkSwitch(id?: string) {
   if((!id || id!==assetId.value) && planDirty.value) throw new Error('当前片段有未保存调整，请先保存，再打开其他项目或新建视频')
 }
@@ -118,7 +134,11 @@ async function analyze(shortFillerFilter: ShortFillerFilter | null) { await sess
   await persistDraft()
   const job=await projectsApi.analyze(assetId.value,{
     product_name:productName.value.trim(),
-    instructions:instructions.value.trim()||defaultInstructions,target_duration_us:Math.round(targetSeconds.value*1e6),
+    prompt_id:promptId.value,
+    prompt_name:promptName.value.trim(),
+    instructions:instructions.value.trim()||defaultInstructions,
+    supplement:supplement.value.trim(),
+    target_duration_us:Math.round(targetSeconds.value*1e6),
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
   }, { refresh_asr: refreshAsr.value, short_filler_filter: shortFillerFilter })
   refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
@@ -174,8 +194,8 @@ function moveClipTo(from: number, slot: number) {
 function moveClip(index: number, delta: number) { moveClipTo(index,delta<0?index+delta:index+delta+1) }
 
 return {projectAnalysis,savedDraft,assets,candidates,plans,jobs,artifacts,assetId,productName,pendingAnalyzeId,
- defaultInstructions,instructions,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,selectedPlan,
+ defaultInstructions,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,selectedPlan,
  activeAsset,assetPlans,previewArtifact,planDirty,assetJobs,analyzingAsset,latestAnalysis,
- currentDraft,persistDraft,saveProjectInfo,saveDefaultInstructions,load,refresh,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
+ currentDraft,persistDraft,saveProjectInfo,load,refresh,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
  analyze,loadTranscript,createJianyingDraft,savePlan,deletePlan,moveClip,moveClipTo}
 })

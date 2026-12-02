@@ -157,7 +157,8 @@ class Worker:
         elif job["kind"] == "analyze":
             from .ai.providers import CloudConfig, transcribe
             from .ai.roughcut import (RoughcutRequest, TimeSelection, candidates_from_intervals,
-                                   select_intervals, validate_selection_duration, validate_transcripts)
+                                   combine_instructions, select_intervals, validate_selection_duration,
+                                   validate_transcripts)
             asset = Asset.model_validate(store.get("asset", payload["asset_id"]))
             config = CloudConfig.model_validate(payload["config"])
             workdir = settings.data_dir / "analysis" / job["id"]
@@ -187,8 +188,10 @@ class Worker:
             validate_selection_duration(decision, request.target_duration_us, request.duration_tolerance_us)
             candidates = candidates_from_intervals(decision, transcripts, product.id)
             plan = build_plan(product, candidates, {asset.id: asset}, transcripts, request.target_duration_us,
-                              request.instructions, ordered_ids=[c.id for c in candidates],
-                              tolerance_us=request.duration_tolerance_us)
+                              combine_instructions(request.instructions, request.supplement),
+                              ordered_ids=[c.id for c in candidates],
+                              tolerance_us=request.duration_tolerance_us,
+                              prompt_name=request.prompt_name)
             result = {"asset_id": asset.id, "product_id": product.id, "plan_id": plan.id,
                       "candidate_ids": [c.id for c in candidates], "transcript_count": len(transcripts),
                       "selected_intervals": decision.model_dump()["clips"], "timestamp_unit": "milliseconds",

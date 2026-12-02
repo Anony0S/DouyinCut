@@ -85,6 +85,36 @@ class RoughcutTests(unittest.TestCase):
         self.assertNotIn('image_url', json.dumps(payload))
         self.assertEqual(network.call_args.kwargs, {'timeout_seconds': 300, 'operation': 'planner'})
 
+    def test_planner_appends_video_supplement_and_build_plan_preserves_prompt_name(self):
+        from app.media.editing import build_plan
+        request = RoughcutRequest(
+            product_name='奶黄千层',
+            prompt_id='p1',
+            prompt_name='强卖点模板',
+            instructions='# 模板规则\n- 保留上身',
+            supplement='  跳过尺码口播  ',
+            target_duration_us=75_000_000,
+        )
+        response = {'choices': [{'message': {'content': indexed_clips((2, 2), (0, 0))}}]}
+        with patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                patch('app.ai.roughcut.cloud_json', return_value=response) as network:
+            select_intervals(self.sentences, request, self.config, self.asset.duration_us)
+        prompt = json.loads(network.call_args.args[2]['messages'][1]['content'])
+        self.assertEqual(prompt['target_duration_ms'], 75000)
+        self.assertEqual(prompt['instructions'], '# 模板规则\n- 保留上身\n\n## 本视频补充要求\n跳过尺码口播')
+        from app.core.domain import Product
+        from app.ai.roughcut import candidates_from_intervals, combine_instructions
+        product = Product(name='奶黄千层', confirmed=True)
+        candidates = candidates_from_intervals(self.selection, self.sentences, product.id)
+        plan = build_plan(
+            product, candidates, {self.asset.id: self.asset}, self.sentences,
+            request.target_duration_us, combine_instructions(request.instructions, request.supplement),
+            ordered_ids=[c.id for c in candidates], tolerance_us=request.duration_tolerance_us,
+            prompt_name=request.prompt_name,
+        )
+        self.assertEqual(plan.prompt_name, '强卖点模板')
+        self.assertIn('## 本视频补充要求', plan.instructions)
+
     def test_short_filler_filter_keeps_short_meaningful_text_and_exact_thresholds(self):
         rows = [
             (5000, 5400, '嗯，啊。'),

@@ -44,7 +44,8 @@ def remap_subtitles(clips: list[Clip], transcripts: list[Transcript]) -> list[Su
 def build_plan(product: Product, candidates: list[Candidate], assets: dict[str, Asset],
                transcripts: list[Transcript], target_us: int = 60_000_000,
                instructions: str = "", exclude_tags: list[str] | None = None,
-               ordered_ids: list[str] | None = None, tolerance_us: int = 15_000_000) -> Plan:
+               ordered_ids: list[str] | None = None, tolerance_us: int = 15_000_000,
+               prompt_name: str = "") -> Plan:
     if not product.confirmed:
         raise ValueError("请先确认商品归属，再生成单款方案")
     banned = set(exclude_tags or [])
@@ -90,7 +91,7 @@ def build_plan(product: Product, candidates: list[Candidate], assets: dict[str, 
     return Plan(product_id=product.id, target_duration_us=target_us,
                 canvas=Canvas(width=first.width // 2 * 2, height=first.height // 2 * 2),
                 clips=clips, subtitles=remap_subtitles(clips, transcripts),
-                instructions=instructions, warnings=warnings)
+                prompt_name=prompt_name.strip(), instructions=instructions, warnings=warnings)
 
 
 def validate_plan(plan: Plan, product: Product, candidates: dict[str, Candidate], assets: dict[str, Asset]):

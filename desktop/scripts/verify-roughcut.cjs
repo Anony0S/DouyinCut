@@ -10,13 +10,14 @@ const {modules}=require('./test-modules.cjs')
 const {createPinia,setActivePinia,storeToRefs}=require('pinia')
 const {createMemoryHistory}=require('vue-router')
 const copy = value => JSON.parse(JSON.stringify(value))
-let bindings, uploaded, analyzeBody, savedDraft, savedDefaultInstructions
+let bindings, uploaded, analyzeBody, savedDraft
 let failDefaultSave=false
 let releaseOtherProject
 const requests=[]
 const coverSearches=[]
 let coverRequest
 let coverPrompts=[{id:'default',name:'默认提示词',prompt:'# 默认生成要求'}]
+let editingPrompts=[{id:'default',name:'通用商品口播',prompt:'保留上身效果、版型、面料和穿着感受的介绍，去掉价格、优惠、催单、无关互动及重复口播，保持表达完整。',is_default:true}]
 let localCoverReferences=[{id:'local',url:'/reference-local.png'}]
 const networkCoverReference={id:'network',url:'/reference-network.png'}
 const xingdongliCoverReference={id:'xingdongli',url:'/reference-xingdongli.png'}
@@ -65,24 +66,50 @@ const api = async (url, method = 'GET', body) => {
     coverPrompts = coverPrompts.map(item => item.id === updated.id ? updated : item)
     return copy(updated)
   }
+  if (url === '/settings/editing-prompts') {
+    if (method === 'GET') return copy(editingPrompts)
+    const makeDefault = Boolean(body.is_default) || !editingPrompts.length
+    if (makeDefault) editingPrompts = editingPrompts.map(item => ({...item, is_default: false}))
+    const added = {id:'edit-custom', name:body.name.trim(), prompt:body.prompt.trim(), is_default:makeDefault}
+    editingPrompts.push(added)
+    return copy(added)
+  }
+  if (url === '/settings/editing-prompts/edit-custom/default' && method === 'POST') {
+    if (failDefaultSave) throw new Error('默认要求保存失败')
+    editingPrompts = editingPrompts.map(item => ({...item, is_default: item.id === 'edit-custom'}))
+    return copy(editingPrompts)
+  }
+  if (url === '/settings/editing-prompts/edit-custom') {
+    if (method === 'DELETE') {
+      const removed = editingPrompts.find(item => item.id === 'edit-custom')
+      editingPrompts = editingPrompts.filter(item => item.id !== 'edit-custom')
+      if (removed?.is_default && editingPrompts.length) editingPrompts[0].is_default = true
+      return {deleted:true}
+    }
+    const makeDefault = Boolean(body.is_default)
+    if (makeDefault) editingPrompts = editingPrompts.map(item => ({...item, is_default: false}))
+    const updated = {id:'edit-custom', name:body.name.trim(), prompt:body.prompt.trim(), is_default:makeDefault}
+    editingPrompts = editingPrompts.map(item => item.id === updated.id ? updated : item)
+    if (!editingPrompts.some(item => item.is_default) && editingPrompts.length) editingPrompts[0].is_default = true
+    return copy(editingPrompts.find(item => item.id === updated.id))
+  }
   if (url === '/jobs-summary') return {active:0}
   if (url.startsWith('/projects?')) return {items:lists['/assets'].map(item=>({...item,product_name:savedDraft?.product_name||'',status:'pending',updated_at:1,plan_id:null,output_duration_us:null})),total:lists['/assets'].length,page:1,page_size:20,pages:1}
   if (url.startsWith('/jobs/') && !url.endsWith('/retry') && !url.endsWith('/transcript')) return copy(lists['/jobs'].find(task=>url===`/jobs/${task.id}`))
   if (url === '/projects/video') {
     if(method==='PATCH') { savedDraft=copy(body); return copy(body) }
-    return copy({asset,draft:savedDraft||{product_name:'',instructions:bindings.defaultInstructions,target_duration_us:60e6,duration_tolerance_us:15e6},
+    return copy({asset,draft:savedDraft||{product_name:'',prompt_id:'default',prompt_name:'通用商品口播',instructions:bindings.defaultInstructions,supplement:'',target_duration_us:60e6,duration_tolerance_us:15e6},
       plans:lists['/plans'],candidates:lists['/candidates'],artifacts:lists['/exports'],jobs:lists['/jobs'],latest_analysis:lists['/jobs'].find(task=>task.kind==='analyze')||null})
   }
   if (url === '/projects/other') {
     if(method==='GET') {
       await new Promise(resolve=>{releaseOtherProject=resolve})
       return copy({asset:{...asset,id:'other',name:'其他商品.mp4'},
-        draft:{product_name:'另一款商品',instructions:'保留面料介绍',target_duration_us:90e6,duration_tolerance_us:10e6},
+        draft:{product_name:'另一款商品',prompt_id:null,prompt_name:'',instructions:'保留面料介绍',supplement:'重点突出面料',target_duration_us:90e6,duration_tolerance_us:10e6},
         plans:[],candidates:[],artifacts:[],jobs:[],latest_analysis:null})
     }
     return copy(body)
   }
-  if (url === '/settings/editing-defaults' && method === 'PUT') { if(failDefaultSave) throw new Error('默认要求保存失败');savedDefaultInstructions=body.instructions;return copy(body) }
   if (url === '/settings/cloud') return { config, secrets: {}, secret_previews: {} }
   if (url === '/jobs/analysis/transcript') return { ready: true, sentences: [
     {start_us: 0, end_us: 5e6, text: '上身显瘦。'}, {start_us: 20e6, end_us: 25e6, text: '面料柔软。'}] }
@@ -219,14 +246,15 @@ async function verify() {
     assert.equal(bindings.transcript.value, null)
     assert.ok(bindings.message.value.includes('qwen-audio-3.1-asr-flash'), 'Retry reports the saved speech model actually used')
     bindings.instructions.value='已保存的剪辑要求'
-    await bindings.saveDefaultInstructions()
-    assert.equal(savedDefaultInstructions,'已保存的剪辑要求')
-    assert.ok(bindings.message.value.includes('保存为默认'))
+    bindings.supplement.value='跳过尺码'
+    await bindings.saveProjectInfo()
     await bindings.navigate('projects')
     assert.equal(savedDraft.instructions,'已保存的剪辑要求')
+    assert.equal(savedDraft.supplement,'跳过尺码')
     assert.equal(bindings.page.value,'projects')
     await bindings.openProject('video')
     assert.equal(bindings.instructions.value,'已保存的剪辑要求')
+    assert.equal(bindings.supplement.value,'跳过尺码')
     assert.equal(bindings.selectedPlan.value.id,'roughcut')
     bindings.moveClip(1,-1)
     await bindings.openProject('other')
@@ -256,40 +284,50 @@ async function verify() {
   } finally { app.unmount() }
 }
 async function verifyEditingControls() {
-  const source=fs.readFileSync(path.join(__dirname,'../src/views/WorkspaceView.vue'),'utf8')
-  const compiled=compileScript(parse(source).descriptor,{id:'editing-controls-check',inlineTemplate:true})
-  const code=ts.transpileModule(compiled.content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  const componentModule={exports:{}}
   const split={setup(_, {slots}) { return ()=>vue.h('div',[slots.left?.(),slots.right?.()]) }}
   const empty={render(){return null}}
   const confirm={props:['title'],setup(props,{slots}){
     return ()=>vue.h('div',{'data-confirm-title':props.title},slots.default?.({}))
   }}
-  const pickerSource = fs.readFileSync(path.join(__dirname, '../src/components/CoverPromptPicker.vue'), 'utf8')
-  const pickerCompiled = compileScript(parse(pickerSource).descriptor, {id:'cover-prompt-check', inlineTemplate:true})
-  const pickerCode = ts.transpileModule(pickerCompiled.content, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText
-  const pickerModule = {exports:{}}
-  new Function('require','module','exports',pickerCode)(name=>{
-    if (name === 'vue') return {...vue,vModelText:{}}
-    if (name === '../services/projects') return loaded.load('services/projects.ts')
-    return require(name)
-  },pickerModule,pickerModule.exports)
-  new Function('require','module','exports',code)(name=>{
-    if(name==='vue') return {...vue,vModelText:{},vModelSelect:{},vModelCheckbox:{}}
-    if(name==='vue-router') return {...require(name),useRoute:()=>router.currentRoute.value,useRouter:()=>router}
-    if(name==='../api') return {duration:value=>String(value/1e6),seconds:value=>String(value/1e6)}
-    if(name==='../stores/project') return loaded.load('stores/project.ts')
-    if(name==='../stores/session') return loaded.load('stores/session.ts')
-    if(name==='../presentation') return loaded.load('presentation.ts')
-    if(name==='../workspace') return {useWorkspace:()=>workspace}
-    if(name==='../composables/useVideoImport') return {useVideoImport:()=>({chooseNewVideo(){}})}
-    if(name.startsWith('../services/')) return loaded.load(name.slice(3)+'.ts')
-    if(name.endsWith('WorkspaceSplit.vue')) return {__esModule:true,default:split}
-    if(name.endsWith('ConfirmPopover.vue')) return {__esModule:true,default:confirm}
-    if(name.endsWith('CoverPromptPicker.vue')) return pickerModule.exports
-    if(name.endsWith('.vue')) return {__esModule:true,default:empty}
-    return require(name)
-  },componentModule,componentModule.exports)
+  function loadSfc(relPath, id, resolver) {
+    const source = fs.readFileSync(path.join(__dirname, '../src', relPath), 'utf8')
+    const compiled = compileScript(parse(source).descriptor, { id, inlineTemplate: true })
+    const code = ts.transpileModule(compiled.content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    }).outputText
+    const mod = { exports: {} }
+    new Function('require', 'module', 'exports', code)(name => {
+      const resolved = resolver?.(name)
+      if (resolved !== undefined) return resolved
+      if (name === 'vue') return { ...vue, vModelText: {}, vModelSelect: {}, vModelCheckbox: {} }
+      if (name.startsWith('../services/')) return loaded.load(name.slice(3) + '.ts')
+      if (name.startsWith('../stores/')) return loaded.load(name.slice(3) + '.ts')
+      if (name.startsWith('../utils/')) return loaded.load(name.slice(3) + '.ts')
+      return require(name)
+    }, mod, mod.exports)
+    return mod.exports
+  }
+  const modalModule = loadSfc('components/PromptMarkdownModal.vue', 'prompt-markdown-modal-check')
+  const coverPickerModule = loadSfc('components/CoverPromptPicker.vue', 'cover-prompt-check', name => {
+    if (name === './PromptMarkdownModal.vue') return modalModule
+  })
+  const editingPickerModule = loadSfc('components/EditingPromptPicker.vue', 'editing-prompt-check', name => {
+    if (name === './PromptMarkdownModal.vue') return modalModule
+  })
+  const componentModule = {
+    exports: loadSfc('views/WorkspaceView.vue', 'editing-controls-check', name => {
+      if (name === 'vue-router') return { ...require(name), useRoute: () => router.currentRoute.value, useRouter: () => router }
+      if (name === '../api') return { duration: value => String(value / 1e6), seconds: value => String(value / 1e6) }
+      if (name === '../presentation') return loaded.load('presentation.ts')
+      if (name === '../workspace') return { useWorkspace: () => workspace }
+      if (name === '../composables/useVideoImport') return { useVideoImport: () => ({ chooseNewVideo() {} }) }
+      if (name.endsWith('WorkspaceSplit.vue')) return { __esModule: true, default: split }
+      if (name.endsWith('ConfirmPopover.vue')) return { __esModule: true, default: confirm }
+      if (name.endsWith('CoverPromptPicker.vue')) return coverPickerModule
+      if (name.endsWith('EditingPromptPicker.vue')) return editingPickerModule
+      if (name.endsWith('.vue')) return { __esModule: true, default: empty }
+    }),
+  }
   const element=type=>({
     type,props:{},children:[],parent:null,text:'',open:false,
     showModal(){this.open=true},close(){this.open=false},
@@ -311,11 +349,12 @@ async function verifyEditingControls() {
   try {
     app.use(pinia);app.mount(root);await settle()
     const oldPlan = copy(project.plans[0])
-    const newPlan = {...oldPlan, id:'newer-plan', revision:1}
+    const newPlan = {...oldPlan, id:'newer-plan', revision:1, prompt_name:'服饰上身模板'}
     project.plans = [newPlan, oldPlan]
     await settle()
     const planRows = all(root, el => el.props.class === 'saved-plan-row')
     assert.deepEqual(planRows.map(row => text(row).trim().match(/^方案 (\d+)/)?.[1]), ['2', '1'])
+    assert.ok(text(planRows[0]).includes('服饰上身模板'), 'Plan row shows prompt template name when present')
     assert.deepEqual(all(root, el => /^删除方案 \d+$/.test(el.props['aria-label'])).map(el => el.props['aria-label']),
       ['删除方案 2', '删除方案 1'])
     assert.deepEqual(all(root, el => /^删除方案 \d/.test(el.props['data-confirm-title']))
@@ -334,6 +373,12 @@ async function verifyEditingControls() {
     project.jobs = []
     await settle()
     assert.equal(all(root,el=>el.props.id==='product-info').length,0,'Supplementary-info control is removed')
+    const targetRange=all(root,el=>el.props.id==='target-duration')[0]
+    assert.equal(targetRange.props.type,'range')
+    assert.equal(targetRange.props.min,'15');assert.equal(targetRange.props.max,'120');assert.equal(targetRange.props.step,'15')
+    targetRange.props['onUpdate:modelValue'](75);await settle()
+    assert.equal(project.targetSeconds,75)
+    assert.ok(text(root).includes('约 75 秒'))
     const range=all(root,el=>el.props.id==='duration-tolerance')[0]
     assert.equal(range.props.type,'range')
     assert.equal(range.props.min,'0');assert.equal(range.props.max,'30');assert.equal(range.props.step,'1')
@@ -343,21 +388,52 @@ async function verifyEditingControls() {
     assert.ok(text(root).includes('± 0 秒'),'Slider output shows zero without restoring a fallback')
     range.props['onUpdate:modelValue'](30);await settle()
     assert.ok(text(root).includes(String(project.targetSeconds+30)+' 秒'))
-    const save=all(root,el=>el.type==='button'&&text(el).trim()==='保存为默认')[0]
-    assert.equal(save.props.type,'button','Saving requirements must not submit analysis')
-    project.instructions='保留领口和面料介绍';await settle()
-    await save.props.onClick();await settle()
-    assert.equal(savedDefaultInstructions,'保留领口和面料介绍')
-    assert.equal(savedDraft.duration_tolerance_us,30e6)
-    assert.ok(!('product_info' in savedDraft))
-    failDefaultSave=true;project.instructions='失败时保留的要求'
-    await save.props.onClick();await settle()
-    assert.equal(savedDefaultInstructions,'保留领口和面料介绍')
-    assert.equal(project.instructions,'失败时保留的要求')
-    assert.equal(session.error,'默认要求保存失败')
-    assert.equal(requests.filter(url=>url.endsWith('/analyze')).length,paidBefore,'Saving requirements never creates paid analysis')
-    console.log('Editing controls passed: removed info, real template save button, slider endpoints, isolated persistence and failed-save recovery.')
+
     const button=label=>all(root,el=>el.type==='button'&&text(el).trim()===label)[0]
+    const editingEditor=all(root,el=>el.props['aria-labelledby']==='editing-prompt-editor-title')[0]
+    const editingField=id=>all(editingEditor,el=>el.props.id===id)[0]
+    const editingEditorButton=label=>all(editingEditor,el=>el.type==='button'&&text(el).trim()===label)[0]
+    const submitEditingPrompt=()=>all(editingEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0].props.onSubmit({preventDefault(){}})
+    await button('新增模板').props.onClick()
+    await settle()
+    assert.equal(editingEditor.open,true)
+    editingField('editing-prompt-name').props['onUpdate:modelValue']('强卖点模板')
+    editingField('editing-prompt-content').props['onUpdate:modelValue']('# 卖点优先\n\n- 突出面料')
+    await settle()
+    assert.ok(all(editingEditor,el=>el.props.innerHTML?.includes('<h1>卖点优先</h1>')).length,'Live markdown preview renders immediately')
+    await submitEditingPrompt()
+    await settle()
+    assert.equal(editingEditor.open,false)
+    assert.equal(project.promptId,'edit-custom')
+    assert.equal(project.promptName,'强卖点模板')
+    assert.equal(project.instructions,'# 卖点优先\n\n- 突出面料')
+    const promptAction=label=>all(root,el=>el.props['aria-label']===label)[0]
+    failDefaultSave=true
+    await promptAction('设为默认 强卖点模板').props.onClick()
+    await settle()
+    assert.equal(session.error,'默认要求保存失败')
+    failDefaultSave=false
+    await promptAction('设为默认 强卖点模板').props.onClick()
+    await settle()
+    assert.equal(promptAction('设为默认 强卖点模板'),undefined,'Default prompt no longer shows set-default action')
+    await promptAction('编辑剪辑要求 强卖点模板').props.onClick()
+    await settle()
+    editingField('editing-prompt-content').props['onUpdate:modelValue']('# 卖点升级')
+    await submitEditingPrompt()
+    await settle()
+    assert.equal(project.instructions,'# 卖点升级')
+    await promptAction('查看剪辑要求 强卖点模板').props.onClick()
+    await settle()
+    assert.ok(all(editingEditor,el=>el.props.innerHTML?.includes('<h1>卖点升级</h1>')).length)
+    await editingEditorButton('关闭').props.onClick()
+    await settle()
+    await promptAction('删除剪辑要求 强卖点模板').props.onClick()
+    await settle()
+    await editingEditorButton('删除').props.onClick()
+    await settle()
+    assert.equal(project.promptId,'default','Deleting selected editing prompt falls back to default prompt')
+    assert.equal(requests.filter(url=>url.endsWith('/analyze')).length,paidBefore,'Managing editing templates never creates paid analysis')
+    console.log('Editing controls passed: template CRUD, live markdown preview, set-default, 15s target duration slider and plan prompt name.')
     await button('生成带封面剪映草稿').props.onClick()
     await settle()
     const search=all(root,el=>el.props.id==='cover-image-keyword')[0]
@@ -372,13 +448,10 @@ async function verifyEditingControls() {
     promptField('cover-prompt-name').props['onUpdate:modelValue']('商品特写')
     promptField('cover-prompt-content').props['onUpdate:modelValue']('# 特写\n\n- 保留面料')
     await settle()
-    await editorButton('预览').props.onClick()
-    await settle()
-    assert.ok(all(promptEditor,el=>el.props.innerHTML?.includes('<h1>特写</h1>')).length)
+    assert.ok(all(promptEditor,el=>el.props.innerHTML?.includes('<h1>特写</h1>')).length,'Cover prompt modal renders live markdown preview')
     await submitPrompt()
     await settle()
     assert.equal(promptEditor.open,false)
-    const promptAction=label=>all(root,el=>el.props['aria-label']===label)[0]
     await promptAction('编辑 商品特写').props.onClick()
     await settle()
     promptField('cover-prompt-content').props['onUpdate:modelValue']('# 原有生成要求')

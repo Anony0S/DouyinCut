@@ -132,29 +132,65 @@ class ProjectTests(unittest.TestCase):
         cleared = self.client.put(url, headers=self.headers, json={'left_width': None})
         self.assertEqual(cleared.json(), {'left_width': None})
 
-    def test_saved_default_instructions_survive_failure_and_new_app(self):
+    def test_editing_prompt_library_defaults_survive_failure_and_new_app(self):
         from app.ai.roughcut import DEFAULT_INSTRUCTIONS
         from app.projects.service import new_project_draft
-        url='/api/v1/settings/editing-defaults'
-        self.assertEqual(self.client.put(url, json={'instructions':'新要求'}).status_code, 401)
-        self.assertEqual(self.client.get(url, headers=self.headers).json()['instructions'], DEFAULT_INSTRUCTIONS)
-        self.asset('existing'); self.asset('new')
-        save_draft(self.store, 'existing', ProjectDraft(product_name='已编辑', instructions='此项目专用'))
-        result=self.client.put(url, headers=self.headers, json={'instructions':'  保留细节，去掉价格  '})
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json()['instructions'], '保留细节，去掉价格')
-        job=self.store.enqueue('analyze', {'asset_id':'existing'})
+        url = '/api/v1/settings/editing-prompts'
+        self.assertEqual(self.client.post(url, json={'name': '新要求', 'prompt': '正文'}).status_code, 401)
+        initial = self.client.get(url, headers=self.headers).json()
+        self.assertEqual(len(initial), 1)
+        self.assertEqual(initial[0]['prompt'], DEFAULT_INSTRUCTIONS)
+        self.assertTrue(initial[0]['is_default'])
+        self.assertNotIn('60 秒', initial[0]['prompt'])
+        self.asset('existing')
+        self.asset('new')
+        save_draft(self.store, 'existing', ProjectDraft(
+            product_name='已编辑', prompt_id=None, prompt_name='', instructions='此项目专用', supplement='跳过尺码'))
+        created = self.client.post(url, headers=self.headers, json={
+            'name': '  强卖点服饰  ', 'prompt': '  # 规则\n\n- 保留细节，去掉价格  ', 'is_default': False})
+        self.assertEqual(created.status_code, 201, created.text)
+        custom = created.json()
+        self.assertEqual(custom['name'], '强卖点服饰')
+        self.assertEqual(custom['prompt'], '# 规则\n\n- 保留细节，去掉价格')
+        self.assertFalse(custom['is_default'])
+        switched = self.client.post(f"{url}/{custom['id']}/default", headers=self.headers)
+        self.assertEqual(switched.status_code, 200, switched.text)
+        self.assertTrue(next(item for item in switched.json() if item['id'] == custom['id'])['is_default'])
+        self.assertFalse(next(item for item in switched.json() if item['id'] == initial[0]['id'])['is_default'])
+        job = self.store.enqueue('analyze', {'asset_id': 'existing'})
         self.store.claim('test-worker')
         self.store.finish(job['id'], 'test-worker', 'failed', error='模型调用失败')
-        self.assertEqual(project_detail(self.store, 'new')['draft']['instructions'], '保留细节，去掉价格')
-        self.assertEqual(project_detail(self.store, 'existing')['draft']['instructions'], '此项目专用')
-        self.assertEqual(new_project_draft(self.store, product_name='直播导入').instructions, '保留细节，去掉价格')
-        app=create_app(Settings(Path(self.temp.name)),token='test')
+        new_draft = project_detail(self.store, 'new')['draft']
+        self.assertEqual(new_draft['prompt_id'], custom['id'])
+        self.assertEqual(new_draft['prompt_name'], '强卖点服饰')
+        self.assertEqual(new_draft['instructions'], '# 规则\n\n- 保留细节，去掉价格')
+        existing_draft = project_detail(self.store, 'existing')['draft']
+        self.assertIsNone(existing_draft['prompt_id'])
+        self.assertEqual(existing_draft['instructions'], '此项目专用')
+        self.assertEqual(existing_draft['supplement'], '跳过尺码')
+        live_draft = new_project_draft(self.store, product_name='直播导入')
+        self.assertEqual(live_draft.prompt_id, custom['id'])
+        self.assertEqual(live_draft.prompt_name, '强卖点服饰')
+        self.assertEqual(live_draft.instructions, '# 规则\n\n- 保留细节，去掉价格')
+        app = create_app(Settings(Path(self.temp.name)), token='test')
         with TestClient(app) as client:
-            self.assertEqual(client.get(url,headers=self.headers).json()['instructions'],'保留细节，去掉价格')
-        self.assertEqual(self.client.put(url,headers=self.headers,json={'instructions':'x'*4001}).status_code,422)
-        reset=self.client.put(url,headers=self.headers,json={'instructions':'  '})
-        self.assertEqual(reset.json()['instructions'],DEFAULT_INSTRUCTIONS)
+            persisted = client.get(url, headers=self.headers).json()
+            self.assertEqual(len(persisted), 2)
+            self.assertTrue(next(item for item in persisted if item['id'] == custom['id'])['is_default'])
+        self.assertEqual(self.client.post(url, headers=self.headers, json={'name': '过长', 'prompt': 'x' * 4001}).status_code, 422)
+        updated = self.client.put(f"{url}/{custom['id']}", headers=self.headers, json={
+            'name': '强卖点升级版', 'prompt': '# 升级规则'})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()['name'], '强卖点升级版')
+        self.assertTrue(updated.json()['is_default'])
+        deleted = self.client.delete(f"{url}/{custom['id']}", headers=self.headers)
+        self.assertEqual(deleted.status_code, 200)
+        remaining = self.client.get(url, headers=self.headers).json()
+        self.assertEqual(len(remaining), 1)
+        self.assertTrue(remaining[0]['is_default'])
+        self.assertEqual(self.client.delete(f"{url}/{remaining[0]['id']}", headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(url, headers=self.headers).json(), [])
+        self.assertEqual(self.client.delete(f"{url}/{custom['id']}", headers=self.headers).status_code, 404)
 
     def test_tolerance_draft_persists_and_invalid_fields_are_rejected(self):
         self.asset('a')
@@ -164,6 +200,8 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.client.get(url,headers=self.headers).json()['draft']['duration_tolerance_us'],30_000_000)
         for value in (-1,30_000_001,'15000000',False,1.5):
             self.assertEqual(self.client.patch(url,headers=self.headers,json={**draft,'duration_tolerance_us':value}).status_code,422)
+        self.assertEqual(self.client.patch(url,headers=self.headers,json={**draft,'target_duration_us':120_000_000}).status_code,200)
+        self.assertEqual(self.client.patch(url,headers=self.headers,json={**draft,'target_duration_us':120_000_001}).status_code,422)
         self.assertEqual(self.client.patch(url,headers=self.headers,json={**draft,'product_info':'removed'}).status_code,422)
 
     def test_auth_validation_and_saved_draft_survive_restart(self):

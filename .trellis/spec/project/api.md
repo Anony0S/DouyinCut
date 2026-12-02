@@ -12,12 +12,12 @@
 | `GET /health` | 认证的桌面会话就绪检查，返回 status / version；处理时只返回固定状态 |
 | `GET /projects` | page（默认 1）、page_size（默认 20，最大 100）、search、status；返回 items / total / page / page_size / pages |
 | `GET /projects/{asset_id}` | 当前视频、资料草稿、同源方案 / 候选 / 产物 / 相关任务及最新分析。同源方案返回各自最新修订，按首次创建时间和方案 ID 倒序排列 |
-| `PATCH /projects/{asset_id}` | 保存 product_name、instructions、target_duration_us、duration_tolerance_us（0–30000000，默认15000000） |
+| `PATCH /projects/{asset_id}` | 保存 product_name、prompt_id、prompt_name、instructions、supplement（可选本视频补充要求，最多 1000 字符）、target_duration_us（15000000–120000000，默认 60000000）、duration_tolerance_us（0–30000000，默认 15000000） |
 | `DELETE /projects/{asset_id}` | 删除项目及本地专属数据；活动任务时拒绝，OSS 临时音频保留 |
 | `POST /assets/upload?filename=...` | 认证的原始二进制流，本地复制与排队探测 |
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
 | `GET /assets`、`GET /assets/{id}/media` | 素材查询与原素材范围预览 |
-| `POST /assets/{id}/analyze` | product_name、instructions、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置和模型配置 |
+| `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与模型配置，生成的方案保留 prompt_name |
 | `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览、删除单个方案及其本地产物 |
 | `POST /plans/{id}/approve` | 审核保存版本；当前界面不调用 |
 | `POST /plans/{id}/exports` | 只接受 format=mp4，默认 mp4；当前界面不调用 |
@@ -59,7 +59,7 @@
 | `GET /jobs/{id}/error-detail` | 完整脱敏错误详情 |
 | `GET /events` | fetch SSE，jobs 事件发送任务汇总变化信号；共用认证、退避重连与卸载取消 |
 | `GET /settings/cover-prompts`、`POST /settings/cover-prompts`、`PUT/DELETE /settings/cover-prompts/{prompt_id}` | 读取和管理当前工作目录共享的封面提示词。新增和修改传 name（最多 80 字符）和 prompt（Markdown，最多 4000 字符），两项必填。列表条目含 id、name、prompt |
-| `GET/PUT /settings/editing-defaults` | 认证读取 / 保存本机默认剪辑要求 instructions（最多4000字符，空白重置为内置要求），不创建分析或调用云端；项目草稿与全局默认要求分别持久化 |
+| `GET /settings/editing-prompts`、`POST /settings/editing-prompts`、`PUT/DELETE /settings/editing-prompts/{prompt_id}`、`POST /settings/editing-prompts/{prompt_id}/default` | 读取和管理当前工作目录共享的剪辑要求模板。新增和修改传 name（最多 80 字符）、prompt（Markdown，最多 4000 字符）和可选 is_default；`/default` 将指定模板设为新项目唯一默认项；列表条目含 id、name、prompt、is_default。首次返回“通用商品口播”默认模板 |
 | `GET/PATCH /settings/cloud`、`POST /settings/secrets` | 文本字段 base_url、planner_model、chat_timeout_seconds、封面字段 image_base_url、image_model、image_timeout_seconds 与语音字段 asr_base_url、asr_model、asr_timeout_seconds 分开保存；密钥名 llm_api_key、image_generation_api_key、asr_api_key 分别使用系统凭据存储，配置加载仅返回各自状态及缩略值 |
 | `POST /settings/cloud/test-model` | 本地认证后按 body.config 中的 Base URL、planner_model、chat_timeout_seconds 与可选 api_key 测试文本生成；空密钥使用已保存 llm_api_key。只发一次请求，成功与可预期测试失败返回 ok、model、elapsed_ms、message，不保存设置或密钥；非法配置返回 422，未授权返回 401 |
 | `POST /settings/cloud/test-oss` | 本地认证后按 body.config 的 oss_endpoint、oss_bucket 与可选 access_key_id / access_key_secret 测试小对象上传；两项空密钥分别使用已保存凭据。返回 ok、elapsed_ms、message，不保存表单或创建任务；总等待不超过 30 秒及进程清理时间，未授权返回 401 |

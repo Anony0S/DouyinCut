@@ -35,9 +35,10 @@ from .ai.connection import (ModelConnectionTestRequest, check_model_connection, 
 from .ai.roughcut import DEFAULT_INSTRUCTIONS, RoughcutRequest
 from .core.storage import SessionStopping, Store
 from .projects.cover_prompts import CoverPromptDraft, change_cover_prompt, list_cover_prompts
-from .projects.service import (EditingDefaults, editing_defaults, save_editing_defaults, WorkspaceLayout,
-                       workspace_layout, save_workspace_layout, ProjectDraft, delete_plan, delete_project, job_summary,
-                       project_detail, project_list, save_draft)
+from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt, list_editing_prompts,
+                                       set_default_editing_prompt)
+from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
+                               delete_plan, delete_project, job_summary, project_detail, project_list, save_draft)
 from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
 from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
@@ -989,7 +990,9 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         save_draft(store, asset_id, ProjectDraft(**{field: getattr(body, field) for field in ProjectDraft.model_fields}))
         return store.enqueue("analyze", {"asset_id": asset_id, "config": config.model_dump(),
                              **body.model_dump(), "product_name": body.product_name.strip(),
-                             "instructions": body.instructions.strip() or DEFAULT_INSTRUCTIONS})
+                             "prompt_name": body.prompt_name.strip(),
+                             "instructions": body.instructions.strip() or DEFAULT_INSTRUCTIONS,
+                             "supplement": body.supplement.strip()})
 
     @app.get("/api/v1/jobs")
     def jobs(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
@@ -1221,13 +1224,25 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     def delete_cover_prompt(prompt_id: str):
         return change_cover_prompt(store, prompt_id, None)
 
-    @app.get("/api/v1/settings/editing-defaults")
-    def get_editing_defaults():
-        return editing_defaults(store)
+    @app.get("/api/v1/settings/editing-prompts")
+    def get_editing_prompts():
+        return list_editing_prompts(store)
 
-    @app.put("/api/v1/settings/editing-defaults")
-    def set_editing_defaults(body: EditingDefaults):
-        return save_editing_defaults(store, body)
+    @app.post("/api/v1/settings/editing-prompts", status_code=201)
+    def add_editing_prompt(body: EditingPromptDraft):
+        return change_editing_prompt(store, None, body)
+
+    @app.put("/api/v1/settings/editing-prompts/{prompt_id}")
+    def update_editing_prompt(prompt_id: str, body: EditingPromptDraft):
+        return change_editing_prompt(store, prompt_id, body)
+
+    @app.post("/api/v1/settings/editing-prompts/{prompt_id}/default")
+    def mark_default_editing_prompt(prompt_id: str):
+        return set_default_editing_prompt(store, prompt_id)
+
+    @app.delete("/api/v1/settings/editing-prompts/{prompt_id}")
+    def delete_editing_prompt(prompt_id: str):
+        return change_editing_prompt(store, prompt_id, None)
 
     @app.get("/api/v1/settings/workspace-layout")
     def get_workspace_layout():

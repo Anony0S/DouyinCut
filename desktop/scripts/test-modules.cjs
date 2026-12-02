@@ -13,7 +13,7 @@ exports.modules=function(overrides={}) {
     if(file.endsWith('.vue')) return {__esModule:true,default:{render:()=>null}}
     const result={exports:{}};cache.set(file,result)
     const source=fs.readFileSync(file,'utf8')
-    const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+    const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText
     new Function('require','module','exports',code)(name=>{
       if(!name.startsWith('.')) return require(name)
       const dependency=path.resolve(path.dirname(file),name)

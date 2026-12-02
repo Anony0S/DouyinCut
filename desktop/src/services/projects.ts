@@ -6,8 +6,17 @@ export type CoverReference = { id: string; url: string }
 export type JianyingDraftCover = { id: string; referenceIds: string[] }
 export type CoverPromptDraft = { name: string; prompt: string }
 export type CoverPrompt = CoverPromptDraft & { id: string }
+export type EditingPromptDraft = { name: string; prompt: string; is_default?: boolean }
+export type EditingPrompt = { id: string; name: string; prompt: string; is_default: boolean }
 export const projectsApi = {
-  saveEditingDefaults: (instructions: string) => api<{instructions:string}>('/settings/editing-defaults', 'PUT', {instructions}),
+  editingPrompts: () => api<EditingPrompt[]>('/settings/editing-prompts'),
+  createEditingPrompt: (draft: EditingPromptDraft) => api<EditingPrompt>('/settings/editing-prompts', 'POST', draft),
+  updateEditingPrompt: (id: string, draft: EditingPromptDraft) =>
+    api<EditingPrompt>(`/settings/editing-prompts/${encodeURIComponent(id)}`, 'PUT', draft),
+  setDefaultEditingPrompt: (id: string) =>
+    api<EditingPrompt[]>(`/settings/editing-prompts/${encodeURIComponent(id)}/default`, 'POST'),
+  deleteEditingPrompt: (id: string) =>
+    api<{deleted: boolean}>(`/settings/editing-prompts/${encodeURIComponent(id)}`, 'DELETE'),
   list: (filter: ProjectFilter) => api<ProjectPage>(`/projects?${new URLSearchParams({page:String(filter.page),page_size:'20',search:filter.search,status:filter.status})}`),
   detail: (id: string) => api<ProjectDetail>(`/projects/${encodeURIComponent(id)}`),
   saveDraft: (id: string, draft: ProjectDraft) => api<ProjectDraft>(`/projects/${encodeURIComponent(id)}`, 'PATCH', draft),

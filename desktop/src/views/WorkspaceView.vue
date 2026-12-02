@@ -13,11 +13,12 @@ import WorkspaceSplit from '../components/WorkspaceSplit.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import CoverPromptPicker from '../components/CoverPromptPicker.vue'
+import EditingPromptPicker from '../components/EditingPromptPicker.vue'
 import { projectsApi, type CoverReference } from '../services/projects'
 import { productPlatformApi, isProductPlatformAuthError, isXingdongliAuthError } from '../services/productPlatform'
 const project=useProjectStore(),session=useSessionStore(),workspace=useWorkspace(),route=useRoute(),router=useRouter()
 const {busy,connected,pendingImportId}=storeToRefs(session)
-const {assetId,activeAsset,productName,instructions,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
+const {assetId,activeAsset,productName,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
  latestAnalysis,transcript,transcriptVisible,assetJobs,selectedPlan,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
 const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   plan,
@@ -342,38 +343,46 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
           <template #left>
           <section class="panel roughcut-controls">
             <div class="roughcut-config-group"><div class="panel-title"><h2>01 / 商品资料与要求</h2></div>
-            <form @submit.prevent="submitAnalysis">
-              <label for="product-name">商品名称</label><input id="product-name" v-model="productName" required maxlength="200" placeholder="独束分身型微定制【奶黄千层】假两件针织开衫"/>
-              <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <label for="roughcut-instructions" class="m-0">剪辑要求</label>
-                <button type="button" class="btn btn-sm" :disabled="busy||!connected" @click="project.saveDefaultInstructions()">保存为默认</button>
+            <form id="roughcut-analysis-form" class="hidden" @submit.prevent="submitAnalysis"></form>
+            <div>
+              <label for="product-name">商品名称</label><input id="product-name" form="roughcut-analysis-form" v-model="productName" required maxlength="200" placeholder="独束分身型微定制【奶黄千层】假两件针织开衫"/>
+              <EditingPromptPicker
+                v-model:prompt-id="promptId"
+                v-model:prompt-name="promptName"
+                v-model:instructions="instructions"
+                v-model:supplement="supplement"
+                :asset-id="assetId"
+                :disabled="busy || analyzingAsset"
+                :connected="connected"
+              />
+              <div class="mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2">
+                <label for="target-duration" class="m-0! shrink-0 whitespace-nowrap">目标时长</label>
+                <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="range range-xs w-full min-w-0 text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
+                <output for="target-duration" class="min-w-14 text-right text-xs tabular-nums text-base-content/80 whitespace-nowrap">约 {{ targetSeconds }} 秒</output>
+                <label for="duration-tolerance" class="m-0! shrink-0 whitespace-nowrap">允许偏差</label>
+                <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="range range-xs w-full min-w-0 text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
+                <output for="duration-tolerance" class="min-w-14 text-right text-xs tabular-nums text-base-content/80 whitespace-nowrap">± {{ toleranceSeconds }} 秒</output>
               </div>
-              <textarea id="roughcut-instructions" v-model="instructions" class="textarea mt-2 w-full" maxlength="4000" rows="8" aria-describedby="instructions-save-hint"/>
-              <p id="instructions-save-hint" class="hint">保存后用于后续新项目；当前项目的要求可单独修改，分析失败不会丢失已保存内容。</p>
-              <label for="target-duration">目标时长</label><select id="target-duration" v-model.number="targetSeconds"><option :value="60">约 60 秒</option><option :value="90">约 90 秒</option></select>
-              <label for="duration-tolerance" class="flex flex-wrap items-center justify-between gap-2">允许偏差 <output for="duration-tolerance">± {{ toleranceSeconds }} 秒</output></label>
-              <input id="duration-tolerance" v-model.number="toleranceSeconds" class="range range-sm mt-2 w-full text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
-              <div class="mt-1 flex justify-between text-xs text-base-content/60" aria-hidden="true"><span>0 秒</span><span>15 秒</span><span>30 秒</span></div>
               <p id="duration-tolerance-hint" class="hint">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；素材不足可更短，最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
               <div class="mt-3 flex items-center gap-1.5 whitespace-nowrap sm:gap-2">
                 <label class="m-0! flex shrink-0 cursor-pointer items-center gap-1">
-                  <input v-model="filterShortFillers" class="checkbox checkbox-xs" type="checkbox" :disabled="busy||analyzingAsset" />
+                  <input form="roughcut-analysis-form" v-model="filterShortFillers" class="checkbox checkbox-xs" type="checkbox" :disabled="busy||analyzingAsset" />
                   过滤短语气词
                 </label>
                 <template v-if="filterShortFillers">
                   <label class="m-0! flex min-w-0 items-center gap-1">
-                    <input v-model.number="fillerMaxChars" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
+                    <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
                     字
                   </label>
                   <label class="m-0! flex min-w-0 items-center gap-1">
-                    <input v-model.number="fillerMaxSeconds" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
+                    <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
                     秒
                   </label>
                 </template>
               </div>
-              <label class="asr-refresh"><input v-model="refreshAsr" class="checkbox checkbox-xs" type="checkbox"/>重新识别语音（会再次调用 ASR）</label>
-              <button class="primary full" :disabled="busy||!connected||!activeAsset||!productName.trim()||analyzingAsset">{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
-            </form>
+              <label class="asr-refresh"><input form="roughcut-analysis-form" v-model="refreshAsr" class="checkbox checkbox-xs" type="checkbox"/>重新识别语音（会再次调用 ASR）</label>
+              <button type="submit" form="roughcut-analysis-form" class="primary full" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset">{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
+            </div>
             <p class="hint">每 2 分钟上传识别，完成整个视频的带时间戳对话后统一决策，按选中的时间区间裁剪并拼接。</p>
             <button v-if="latestAnalysis" class="secondary" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible?'收起全量 ASR 对话与时间戳':'查看全量 ASR 对话与时间戳' }}</button>
             <div v-if="transcriptVisible" class="transcript-list"><p v-if="!transcript?.ready" class="hint">全量转写尚未完成，请稍后再次查看。</p><template v-else><p class="hint">共 {{ transcript.sentences.length }} 条口播。</p><p v-for="(line,index) in transcript.sentences" :key="index"><strong>{{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</strong><br/>{{ line.text }}</p></template></div>
@@ -433,8 +442,9 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
                   <div class="saved-plan-list">
                     <div v-for="{ plan, number } in numberedPlans" :key="plan.id" class="saved-plan-row">
                       <button class="secondary saved-plan" :class="{ 'saved-plan-selected': plan.id === selectedPlan?.id }"
+                        :title="`方案 ${number}${plan.prompt_name ? ` · ${plan.prompt_name}` : ''} · ${seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0))} 秒 · 修订 ${plan.revision}`"
                         :aria-pressed="plan.id === selectedPlan?.id" :disabled="busy" @click="selectPlan(plan)">
-                        方案 {{ number }} · {{ seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0)) }} 秒 · 修订 {{ plan.revision }}
+                        方案 {{ number }}<template v-if="plan.prompt_name"> · {{ plan.prompt_name }}</template> · {{ seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0)) }} 秒 · 修订 {{ plan.revision }}
                       </button>
                       <ConfirmPopover :title="planDeleteTitle(plan, number)" :message="planDeleteMessage(plan)"
                         :confirm-action="() => deletePlan(plan.id)" :disabled="busy" v-slot="{ open, expanded, popoverId }">

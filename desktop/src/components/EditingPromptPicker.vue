@@ -195,7 +195,7 @@ async function remove() {
   <section class="my-4 border-y border-[var(--app-border)] py-4" aria-labelledby="editing-prompt-heading">
     <div class="flex items-center justify-between gap-2">
       <h4 id="editing-prompt-heading" class="m-0 text-sm font-semibold">剪辑要求</h4>
-      <button type="button" class="btn btn-xs text-xs"
+      <button type="button" class="btn btn-xs text-xs! font-normal!"
         :disabled="disabled || !connected || loading || Boolean(loadError)"
         @click="open('new')">
         新增模板
@@ -209,8 +209,8 @@ async function remove() {
           当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}
         </span>
         <div class="flex flex-wrap gap-1">
-          <button type="button" class="btn btn-ghost btn-xs text-xs" @click="openSnapshotView">查看</button>
-          <button type="button" class="btn btn-ghost btn-xs text-xs" :disabled="disabled || !connected"
+          <button type="button" class="btn btn-ghost btn-xs text-xs! font-normal!" @click="openSnapshotView">查看</button>
+          <button type="button" class="btn btn-ghost btn-xs text-xs! font-normal!" :disabled="disabled || !connected"
             @click="openSaveSnapshotAsTemplate">另存为模板</button>
         </div>
       </div>
@@ -220,7 +220,7 @@ async function remove() {
       <p v-if="loading" class="text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
       <div v-else-if="loadError" class="flex flex-wrap items-center gap-2 text-xs text-error" role="alert">
         <span>{{ loadError }}</span>
-        <button type="button" class="btn btn-xs text-xs" @click="load">重试</button>
+        <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
       </div>
       <p v-else-if="!prompts.length"
         class="rounded-box border border-dashed border-base-300 p-3 text-xs text-base-content/60">
@@ -232,23 +232,23 @@ async function remove() {
           :class="promptId === item.id ? 'border-primary/40 bg-primary/8' : 'border-base-300 bg-base-100 hover:bg-base-200/65'">
           <div class="flex flex-wrap items-center gap-1 px-2 py-1.5">
             <button type="button"
-              class="btn btn-ghost btn-sm h-auto min-h-7 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1.5 py-0.5 text-left text-sm font-semibold shadow-none!"
+              class="btn btn-ghost btn-sm h-auto min-h-7 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1.5 py-0.5 text-left text-sm! font-semibold! shadow-none!"
               :aria-pressed="promptId === item.id" :disabled="disabled" @click="selectItem(item)">
               <span class="truncate">{{ item.name }}</span>
               <span v-if="item.is_default" class="badge badge-soft badge-xs shrink-0 font-normal">默认</span>
             </button>
             <div class="flex shrink-0 flex-wrap items-center gap-0.5">
-              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs font-normal"
+              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
                 :aria-label="'查看剪辑要求 ' + item.name" @click="open('view', item)">查看</button>
-              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs font-normal"
+              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
                 :disabled="disabled || !connected" :aria-label="'编辑剪辑要求 ' + item.name"
                 @click="open('edit', item)">编辑</button>
-              <button v-if="!item.is_default" type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs font-normal"
+              <button v-if="!item.is_default" type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
                 :disabled="disabled || !connected || Boolean(defaultBusyId)"
                 :aria-label="'设为默认 ' + item.name" @click="setDefault(item)">
                 {{ defaultBusyId === item.id ? '设置中…' : '设为默认' }}
               </button>
-              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs font-normal text-error"
+              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal! text-error"
                 :disabled="disabled || !connected" :aria-label="'删除剪辑要求 ' + item.name"
                 @click="open('delete', item)">删除</button>
             </div>
@@ -259,7 +259,7 @@ async function remove() {
 
     <div class="mt-2.5 rounded-box border border-base-300/80 bg-base-200/35 px-2.5 py-1.5">
       <button type="button"
-        class="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-base-content/80"
+        class="flex w-full items-center justify-between gap-2 text-left text-xs! font-medium! text-base-content/80"
         :aria-expanded="supplementOpen" aria-controls="roughcut-supplement-panel"
         @click="supplementOpen = !supplementOpen">
         <span>{{ supplementOpen ? '▾' : '▸' }} 本视频补充要求（可选）</span>
@@ -267,7 +267,7 @@ async function remove() {
       </button>
       <div v-if="supplementOpen" id="roughcut-supplement-panel" class="mt-2">
         <textarea id="roughcut-supplement" v-model="supplement"
-          class="textarea textarea-sm w-full text-xs leading-relaxed"
+          class="textarea textarea-sm w-full text-xs! leading-relaxed"
           maxlength="1000" rows="3" :disabled="disabled"
           placeholder="仅对本条视频生效，例如：跳过主播说错尺码的部分，重点保留显瘦对比"></textarea>
         <p class="mt-1 text-[11px] text-base-content/60">分析时自动追加在所选模板之后，不修改公共模板。</p>

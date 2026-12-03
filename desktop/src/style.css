@@ -87,6 +87,10 @@ body {
   margin: 0;
 }
 
+button,input,select,textarea {
+  font:inherit
+}
+
 button:disabled {
   cursor:not-allowed;
   opacity:.45
@@ -138,10 +142,6 @@ select.select {
 }
 
 @layer base {
-  button,input,select,textarea {
-    font:inherit
-  }
-
   button {
     cursor:pointer;
     border:0;

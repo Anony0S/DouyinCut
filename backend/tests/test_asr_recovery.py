@@ -304,17 +304,22 @@ class QwenAudioTests(unittest.TestCase):
             return audio_segments({"sentence": {"text": text, "words": words}}, self.asset.id,
                                   120_000_000, 124_000_999)
 
-        rows = parse(200, 3900, 4050)
+        rows = parse(200, 3900, 4250)
         self.assertEqual([(row.start_us, row.end_us, row.text) for row in rows],
                          [(120_020_000, 120_200_000, "面料"), (123_900_000, 124_000_000, "柔软")])
-        with self.assertRaisesRegex(ProviderError, r"第 2 个词.*3900–4051 ms.*51 ms"):
-            parse(200, 3900, 4051)
-        with self.assertRaisesRegex(ProviderError, r"第 1 个词.*4010 ms"):
-            parse(4010, 3900, 4022)
-        with self.assertRaisesRegex(ProviderError, r"第 2 个词.*4000–4022 ms"):
-            parse(200, 4000, 4022)
+        merged = parse(4040, 4040, 4134)
+        self.assertEqual([(row.start_us, row.end_us, row.text) for row in merged],
+                         [(120_020_000, 124_000_000, "面料柔软")])
+        with self.assertRaisesRegex(ProviderError, r"第 2 个词.*3900–4251 ms.*251 ms"):
+            parse(200, 3900, 4251)
+        with self.assertRaisesRegex(ProviderError, r"第 1 个词.*4000–4022 ms"):
+            audio_segments({"sentence": {"text": "柔软。", "words": [
+                {"begin_time": 4000, "end_time": 4022, "text": "柔软", "fixed": True}]}},
+                self.asset.id, 120_000_000, 124_000_999)
         with self.assertRaisesRegex(ProviderError, "重叠"):
             parse(3910, 3900, 4022)
+        with self.assertRaisesRegex(ProviderError, "重叠"):
+            parse(4040, 3900, 4060)
         with self.assertRaisesRegex(ProviderError, "未完成"):
             parse(200, 3900, 4022, fixed=False)
         with self.assertRaisesRegex(ProviderError, "完整转写不一致"):

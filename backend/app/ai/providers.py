@@ -485,7 +485,7 @@ def upload_audio(audio: Path, config: CloudConfig, object_id: str, *, operation=
 
 ASR_CHUNK_US = 120_000_000
 ASR_MIN_CHUNK_US = 1_000_000
-ASR_WORD_TAIL_TOLERANCE_MS = 50
+ASR_WORD_TAIL_TOLERANCE_MS = 250
 
 
 def qwen_audio_payload(model: str, audio_url: str) -> dict:
@@ -567,6 +567,7 @@ def word_timed_sentences(sentence, asset_id, start_us, end_us):
         raise ProviderError("ASR 词级时间戳格式无效")
     chunk_end_ms = (end_us - start_us) // 1000
     tokens = []
+    last_raw_end = None
     for word_index, word in enumerate(words, start=1):
         if not isinstance(word, dict):
             raise ProviderError("ASR 词级时间戳格式无效")
@@ -574,20 +575,29 @@ def word_timed_sentences(sentence, asset_id, start_us, end_us):
         text, punctuation = word.get("text"), word.get("punctuation", "")
         if (type(begin) is not int or type(end) is not int or not 0 <= begin < end
                 or not isinstance(text, str) or not isinstance(punctuation, str)
-                or (tokens and begin < tokens[-1][1])):
+                or (last_raw_end is not None and begin < last_raw_end)):
             raise ProviderError("ASR 词级时间戳无效、重叠或超出音频段范围")
         if word.get("fixed", True) is not True:
             raise ProviderError("ASR 返回未完成的词级结果")
         has_text = bool(text.strip())
+        raw_end = end
         if end > chunk_end_ms:
             overflow_ms = end - chunk_end_ms
-            if (word_index != len(words) or not has_text or begin >= chunk_end_ms
-                    or overflow_ms > ASR_WORD_TAIL_TOLERANCE_MS):
+            if overflow_ms > ASR_WORD_TAIL_TOLERANCE_MS or (begin >= chunk_end_ms and not tokens):
                 raise ProviderError(f"ASR 词级时间戳超出音频段范围（句内第 {word_index} 个词，"
                                     f"返回 {begin}–{end} ms，超过段尾 {chunk_end_ms} ms 共 {overflow_ms} ms）")
-            end = chunk_end_ms
+            if has_text:
+                word_text = text + (punctuation if not text.endswith(punctuation) else "")
+                if begin >= chunk_end_ms:
+                    prev_begin, _, prev_text = tokens[-1]
+                    tokens[-1] = (prev_begin, chunk_end_ms, prev_text + word_text)
+                else:
+                    tokens.append((begin, chunk_end_ms, word_text))
+                last_raw_end = raw_end
+            continue
         if has_text:
             tokens.append((begin, end, text + (punctuation if not text.endswith(punctuation) else "")))
+            last_raw_end = raw_end
     # Never replace a full paragraph with an incomplete words list.
     normalize = lambda value: re.sub(r"[\W_]", "", value, flags=re.UNICODE).casefold()
     if not tokens or normalize("".join(t[2] for t in tokens)) != normalize(sentence["text"]):

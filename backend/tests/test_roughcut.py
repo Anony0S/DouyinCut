@@ -634,10 +634,54 @@ class RoughcutTests(unittest.TestCase):
     def test_invalid_or_incomplete_word_timing_is_not_used_to_guess_cuts(self):
         for words in ([{'begin_time': 0, 'end_time': 4000, 'text': '上身'}],
                       [{'begin_time': -1, 'end_time': 4000, 'text': '上身显瘦。'}],
-                      [{'begin_time': 0, 'end_time': 130000, 'text': '上身显瘦。'}]):
+                      [{'begin_time': 0, 'end_time': 130000, 'text': '上身显瘦。'}],
+                      [{'begin_time': 120010, 'end_time': 120100, 'text': '上身显瘦。'}]):
             with self.subTest(words=words), self.assertRaises(ProviderError):
                 audio_segments({'sentence': {'text': '上身显瘦。', 'begin_time': 0,
                                              'end_time': 120000, 'words': words}}, self.asset.id, 0, 120000000)
+
+    def test_tail_words_within_tolerance_clamp_and_merge_without_exceeding_chunk_end(self):
+        sentence = {
+            'begin_time': 0,
+            'end_time': 120134,
+            'text': '就是经典百搭百。',
+            'words': [
+                {'begin_time': 119200, 'end_time': 119400, 'text': '就是', 'punctuation': '', 'fixed': True},
+                {'begin_time': 119400, 'end_time': 119760, 'text': '经典', 'punctuation': '', 'fixed': True},
+                {'begin_time': 119760, 'end_time': 120040, 'text': '百搭', 'punctuation': '', 'fixed': True},
+                {'begin_time': 120040, 'end_time': 120134, 'text': '百', 'punctuation': '。', 'fixed': True},
+            ],
+        }
+        rows = audio_segments({'output': {'sentence': sentence}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].text, '就是经典百搭百。')
+        self.assertEqual((rows[0].start_us, rows[0].end_us), (119_200_000, 120_000_000))
+
+        # Overflow past 250 ms still fails with exact diagnostics.
+        too_far = {
+            'begin_time': 0,
+            'end_time': 120260,
+            'text': '经典百搭。',
+            'words': [
+                {'begin_time': 119400, 'end_time': 119760, 'text': '经典'},
+                {'begin_time': 119760, 'end_time': 120260, 'text': '百搭', 'punctuation': '。'},
+            ],
+        }
+        with self.assertRaisesRegex(ProviderError, '超过段尾 120000 ms 共 260 ms'):
+            audio_segments({'output': {'sentence': too_far}}, self.asset.id, 0, 120_000_000)
+
+        # Overlapping tail words are still rejected using raw provider timestamps.
+        overlapping = {
+            'begin_time': 0,
+            'end_time': 120150,
+            'text': '百搭百。',
+            'words': [
+                {'begin_time': 119760, 'end_time': 120120, 'text': '百搭'},
+                {'begin_time': 120080, 'end_time': 120150, 'text': '百', 'punctuation': '。'},
+            ],
+        }
+        with self.assertRaisesRegex(ProviderError, '重叠'):
+            audio_segments({'output': {'sentence': overlapping}}, self.asset.id, 0, 120_000_000)
 
     def test_cached_paragraph_response_stops_instead_of_exporting_entire_chunk(self):
         import hashlib

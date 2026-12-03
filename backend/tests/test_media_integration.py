@@ -426,6 +426,26 @@ class MediaIntegrationTests(unittest.TestCase):
             self.assertTrue(Path(asset["path"]).is_file())
             self.assertFalse(import_copy.exists())
 
+    def test_extract_audio_never_exceeds_requested_chunk_sample_budget(self):
+        import wave
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings = Settings(root / "data")
+            settings.prepare()
+            source = root / "aac-live.mp4"
+            run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                         "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=25:d=5",
+                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)])
+            asset = import_asset(source, settings)
+            target = root / "chunk.wav"
+            extract_audio(asset, target, settings, start_us=1_000_000, end_us=3_000_000)
+            with wave.open(str(target), "rb") as wav:
+                self.assertEqual(wav.getframerate(), 16000)
+                self.assertEqual(wav.getnchannels(), 1)
+                self.assertLessEqual(wav.getnframes(), 2 * 16000)
+                self.assertGreater(wav.getnframes(), 16000)
+
 
 if __name__ == "__main__":
     unittest.main()

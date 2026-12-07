@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from app.ai.providers import CloudConfig
 from app.bundled_media import bundled_settings
 from app.core.storage import Store
+from app.projects.service import ProjectDraft
 from app.work_directory import WorkDirectoryRegistry
 from runtime_process import assert_process_exited, stop_owned_process
 
@@ -264,7 +265,8 @@ def main():
             output = session.job(export['id'])['result']
             output_hash = check_artifact(output, tools, env, blue_first=False)
             assert output['revision'] == approved['revision']
-            assert session.request('GET', '/projects/' + asset_id)['draft'] == draft
+            persisted_draft = session.request('GET', '/projects/' + asset_id)['draft']
+            assert persisted_draft == ProjectDraft(**draft).model_dump(), persisted_draft
             for item in (preview, output):
                 url = '/api/v1/exports/' + item['id'] + '/media'
                 with httpx.Client(base_url=session.client.base_url, trust_env=False) as anonymous:
@@ -301,9 +303,13 @@ def main():
             assert "videos" in materials, "No videos in draft materials"
             assert len(materials["videos"]) > 0, "Draft has no video materials"
             
-            # Verify materials directory contains actual media files
-            material_files = list((draft_path / "Resources").glob("*.mp4"))
-            assert len(material_files) == len(plan['clips']), "Draft media count does not match plan"
+            # The draft carries both the complete source and the rendered clips.
+            resources = draft_path / "Resources"
+            expected_media = {"DouyinCut_source.mp4"} | {
+                f"DouyinCut_{index:03}.mp4" for index in range(1, len(plan['clips']) + 1)
+            }
+            assert {file.name for file in resources.glob("*.mp4")} == expected_media
+            assert hashlib.sha256((resources / "DouyinCut_source.mp4").read_bytes()).hexdigest() == original
             
             report = {'result': 'passed', 'bundled_version': '8.1-full_build-www.gyan.dev',
                       'jianying_draft_generated': True, 'jianying_templates_bundled': True,

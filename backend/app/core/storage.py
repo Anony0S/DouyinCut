@@ -2,12 +2,36 @@ from __future__ import annotations
 
 import json
 import hashlib
+import logging
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from .domain import new_id
+
+logger = logging.getLogger(__name__)
+DATABASE_BUSY_MESSAGE = "本地数据库繁忙，请稍后重试任务"
+
+
+def is_database_busy(error: BaseException) -> bool:
+    # The low byte identifies SQLITE_BUSY even when SQLite supplies an extended code.
+    return isinstance(error, sqlite3.OperationalError) and (
+        getattr(error, "sqlite_errorcode", 0) & 0xff
+    ) == sqlite3.SQLITE_BUSY
+
+
+def retry_database_busy(operation, /, *args, **kwargs):
+    """Retry one database-only operation after its connection has been closed."""
+    try:
+        return operation(*args, **kwargs)
+    except sqlite3.OperationalError as error:
+        if not is_database_busy(error):
+            raise
+        logger.warning("Retrying SQLite operation %s after %s (%s)", operation.__qualname__,
+                       error.sqlite_errorname, error.sqlite_errorcode)
+    time.sleep(0.2)
+    return operation(*args, **kwargs)
 
 
 class SessionStopping(RuntimeError):

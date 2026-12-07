@@ -1,7 +1,9 @@
 """Real media coverage for lecture-scoped, cross-segment product cuts."""
+from contextlib import closing, contextmanager
 import hashlib
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -112,12 +114,54 @@ class ProductPeriodMediaTests(unittest.TestCase):
             period = next(item for item in detail["product_periods"] if item["promotion_id"] == "chosen")
             selected_start, selected_end = started + 1.2, started + 4.3
             job = live.request_period_product_clips(period["id"], [], selected_start, selected_end)
-            with (patch("app.media.processing.run_process", wraps=run_process) as process,
-                  patch("app.media.encoding.select_h264_encoder", return_value=CPU_ENCODER)):
-                Worker(settings).run_once()
+            worker = Worker(settings)
+            original_connection = worker.store.connection
+            contention_injected = False
+
+            def run_with_busy_checkpoint(args, **kwargs):
+                checkpoint = kwargs.get("checkpoint")
+                if checkpoint and args[-1].endswith("source-0001.mkv"):
+
+                    def contend_once():
+                        nonlocal contention_injected
+                        if contention_injected:
+                            checkpoint()
+                            return
+                        contention_injected = True
+                        with closing(sqlite3.connect(settings.database)) as blocker:
+                            blocker.execute("PRAGMA locking_mode=EXCLUSIVE")
+                            blocker.execute("BEGIN EXCLUSIVE")
+                            blocker.execute("UPDATE jobs SET progress=progress WHERE id=?", (job["id"],))
+
+                            @contextmanager
+                            def release_after_busy():
+                                try:
+                                    with original_connection() as conn:
+                                        conn.execute("PRAGMA busy_timeout=0")
+                                        yield conn
+                                except sqlite3.OperationalError:
+                                    blocker.close()
+                                    raise
+
+                            with patch.object(worker.store, "connection", release_after_busy):
+                                checkpoint()
+
+                    kwargs["checkpoint"] = contend_once
+                return run_process(args, **kwargs)
+
+            with (patch("app.media.processing.run_process", side_effect=run_with_busy_checkpoint) as process,
+                  patch("app.media.encoding.select_h264_encoder", return_value=CPU_ENCODER),
+                  self.assertLogs("app.core.storage", level="WARNING") as logs):
+                worker.run_once()
+            self.assertTrue(contention_injected)
+            self.assertTrue(any("Store.job after SQLITE_BUSY" in line for line in logs.output), logs.output)
             completed = store.job(job["id"])
             self.assertEqual(completed["state"], "succeeded", completed["error"])
+            self.assertEqual(completed["attempts"], 1)
             self.assertEqual(completed["result"]["created"], 1)
+            remuxes = [Path(call.args[0][-1]).name for call in process.call_args_list
+                       if call.args[0][-2] == "matroska"]
+            self.assertEqual(remuxes, ["source-0000.mkv", "source-0001.mkv"])
             encodes = [call.args[0] for call in process.call_args_list
                        if "-c:v" in call.args[0] and call.args[0][-1].endswith(".mp4")
                        and call.args[0][call.args[0].index("-c:v") + 1] != "copy"]

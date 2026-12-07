@@ -1,5 +1,7 @@
 import tempfile
 import json
+import sqlite3
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -270,9 +272,12 @@ class LiveMonitoringTests(unittest.TestCase):
         with patch("app.live_monitoring.service.time.time", return_value=1200):
             self.live.stop_session(monitor["id"], failed, "failed")
             recovered = self.live.start_session(monitor["id"], Path(self.temp.name) / "recovered")
+            self.live.set_current_product(recovered, promotion_id="product", product_name="商品",
+                                          event_time=1200, received_at=1200)
         url = f"/api/v1/live/monitors/{monitor['id']}/sessions/"
         active = self.client.get(url + recovered, headers=self.headers).json()
         self.assertIsNone(active["end_time_source"])
+        self.assertIsNone(active["product_periods"][0]["ended"])
         with patch("app.live_monitoring.service.time.time", return_value=2000):
             LiveMonitorWorker(self.settings, resolver=object())
         listed = self.client.get("/api/v1/live/monitors", headers=self.headers,
@@ -288,6 +293,7 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertEqual(set(summary), {"id", "status", "started", "ended", "end_time_source", "product_error"},
                          "the polled list carries session summaries only")
         detail = self.client.get(url + recovered, headers=self.headers).json()
+        self.assertEqual(detail["product_periods"][0]["ended"], 2000)
         self.assertEqual({key: detail[key] for key in summary if key != "product_error"},
                          {key: value for key, value in summary.items() if key != "product_error"})
         # A later worker restart must not replace the first recovery check's time.
@@ -1288,6 +1294,49 @@ class LiveMonitoringTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
         return worker, started
+
+    def test_manual_stop_retries_sealing_and_keeps_the_original_end_time(self):
+        monitor = self.live.create_monitor("https://live.douyin.com/room-stop-retry", "room")
+        monitor_id = monitor["id"]
+        worker, started = self._recording_worker({"live": True})
+        worker.run_once(now=1000)
+        session_id = worker.processes[monitor_id][1]
+        directory = self.settings.data_dir / "recordings" / "live" / monitor_id / session_id
+        directory.mkdir(parents=True)
+        source = directory / "recording-000000.ts"
+        source.write_bytes(b"test recording")
+        self.live.upsert_segment(session_id, source, 1, "recording", source.stat().st_size)
+        started_at = self.live.recording_session(monitor_id, session_id)["started"]
+        self.live.set_current_product(session_id, promotion_id="product", product_name="商品",
+                                      event_time=started_at, received_at=started_at)
+        observed_end = time.time() + 20
+        self.live.request_recording(monitor_id, "stop")
+        worker._scan_segments.reset_mock()
+
+        with patch("app.live_monitoring.service.time.time", return_value=observed_end):
+            worker._scan_segments.side_effect = sqlite3.OperationalError("database is locked")
+            with self.assertRaises(sqlite3.OperationalError):
+                worker.run_once(now=1001)
+        self.assertIn(monitor_id, worker.processes)
+        self.assertEqual(self.live.recording_session(monitor_id, session_id)["status"], "recording")
+
+        worker._scan_segments.side_effect = lambda *args, **kwargs: LiveMonitorWorker._scan_segments(worker, *args, **kwargs)
+        with (patch("app.live_monitoring.service.time.time", return_value=observed_end + 10),
+              patch("app.media.processing.probe", return_value=fake_video_info())):
+            worker.run_once(now=1002)
+        detail = self.live.recording_session(monitor_id, session_id)
+        self.assertEqual((detail["status"], detail["ended"], detail["end_time_source"]),
+                         ("stopped", observed_end, "observed"))
+        period = detail["product_periods"][0]
+        self.assertEqual(period["ended"], observed_end)
+        self.assertEqual(period["sources"][0]["state"], "ready")
+        self.assertEqual(self.live.monitor(monitor_id)["live_state"], "live")
+        self.assertTrue(self.live.monitor(monitor_id)["record_held"])
+        self.assertNotIn(monitor_id, worker.pending_recording_stops)
+        self.assertNotIn(monitor_id, worker.processes)
+        self.assertEqual(started, [monitor_id])
+        worker._stop_process.assert_called_once()
+        self.assertEqual([call.kwargs for call in worker._scan_segments.call_args_list], [{"final": True}] * 2)
 
     def test_poll_records_liveness_and_auto_records_without_a_monitor_switch(self):
         monitor = self.live.create_monitor("https://live.douyin.com/room-liveness", "room")

@@ -366,3 +366,69 @@ Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
 ### Status
 
 [OK] **Completed**
+
+
+## Session 94: 商品片段切分的 SQLite 锁竞争
+<!-- trellis-session: v=2 fp=08b7971b50b760c0 -->
+
+**Date**: 2026-12-05
+**Task**: 商品片段切分的 SQLite 锁竞争
+**Branch**: `master`
+
+### Summary
+
+正式版 0.17.0 的合并切分在源文件准备阶段失败，同期只读接口与监控写入均报数据库锁。隔离 WAL 数据库的排他锁可产生相同的 SQLITE_BUSY，正式版实际持锁者仍未确认。
+Topics: [.trellis/spec/project/tasks-security.md](../../spec/project/tasks-security.md)
+
+### Main Changes
+
+- 任务检查点、进度、心跳与结果结算的 SQLite 繁忙重试限于原数据库操作，运行日志补充错误码与调用栈。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 最终相关回归 146 项通过（含双 TS 重封装时实际触发 SQLITE_BUSY，释放后同一次任务生成可播放 MP4）；全量首轮 469 项通过，商品目录测试清理临时数据库出现一次 WinError 32，该文件的 21 项单跑均通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 新安装包用原多讲解选区手动复测。持续复现时按任务 ID 对齐运行日志与数据库文件锁事件，确认异常实际来源。
+
+
+## Session 95: 数据库锁后重试停录封存
+<!-- trellis-session: v=2 fp=4b7042b7ee4c9b41 -->
+
+**Date**: 2026-12-05
+**Task**: 数据库锁后重试停录封存
+**Branch**: `master`
+
+### Summary
+
+正式版 0.17.0 的 20:29:34 场次源文件在 20:32:34 停止写入（实测约 182 秒），20:32:45 完成停录时读取媒体分块遇到 SQLite 锁。旧工作循环已移除进程记录，未能重试封存，此后场次进度继续增长且切分按钮因无封存来源禁用。
+Topics: [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monitoring.md)
+
+### Main Changes
+
+- 保留未完成的场次收尾及首次观察到的停录时间，下一轮重试封存。启动恢复同时结束开放讲解。讲解轨显示等待封存等禁用原因。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 93 项后端测试及 8 个子测试、两个前端时间线测试和生产构建通过。回归验证首轮停录封存抛出 SQLite 锁后下一轮按原时间结束、分块成为可切来源。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 新安装包在真实直播手动停录后复验时间线停止、商品讲解收尾和切分入口。

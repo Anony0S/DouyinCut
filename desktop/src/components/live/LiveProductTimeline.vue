@@ -149,6 +149,13 @@ const mergeDurationSeconds = computed(() => props.session.product_periods
   .reduce((total, period) => total + period.sources
     .filter(source => source.state === "ready" && source.end - source.start >= 1)
     .reduce((sum, source) => sum + source.end - source.start, 0), 0));
+const splitDisabledReason = computed(() => {
+  if (splitting.value || merging.value) return "";
+  if (props.busy) return "正在处理其他操作";
+  if (mergeSelected.value) return mergeDurationSeconds.value ? "" : "所选讲解暂无可用的封存内容";
+  if (cuttableSeconds.value >= 1) return "";
+  return props.session.status === "recording" ? "等待录制分块封存" : "该讲解暂无可切分的封存内容";
+});
 const splitMessage = computed(() => missing.value.map(source => "录制文件 " + String(source.segment_index).padStart(2, "0") + "（" + (source.state === "deleted" ? "已删除" : source.state === "missing" ? "文件不存在" : "文件异常") + "）").join("、") + "不可用。本次只能处理其余 " + availableCount.value + " 个已封存来源，生成结果不完整。是否继续？");
 let disposed = false;
 const clock = setInterval(() => { now.value = Date.now() / 1000; }, 1000);
@@ -318,9 +325,10 @@ async function confirmPartial() {
       <div class="live-product-rail-label"><LiveIcon name="clock" /><strong>商品讲解</strong><span>{{ periods.length }} 段</span></div>
       <div v-if="selected" class="live-product-rail-actions">
         <span class="live-product-rail-selected-name">{{ selected.product_name || ("商品 " + selected.promotion_id) }}</span>
+        <span v-if="!editing && splitDisabledReason" class="live-product-rail-hint" role="status">{{ splitDisabledReason }}</span>
         <button v-if="!editing" type="button" class="btn btn-primary btn-sm"
-          :disabled="busy || splitting || merging || (mergeSelected ? !mergeDurationSeconds : cuttableSeconds < 1)"
-          :title="mergeSelected ? `按录制顺序拼接所选同商品讲解，预计 ${duration(mergeDurationSeconds * 1000000)}` : (cuttableSeconds < 1 ? '该讲解尚无可切分的封存内容' : '为选中的商品讲解选择切分范围')"
+          :disabled="splitting || merging || !!splitDisabledReason"
+          :title="splitDisabledReason || (mergeSelected ? `按录制顺序拼接所选同商品讲解，预计 ${duration(mergeDurationSeconds * 1000000)}` : '为选中的商品讲解选择切分范围')"
           @click="mergeSelected ? mergeSelectedPeriods() : beginSplit()">
           <LiveIcon name="layers" />{{ merging ? "合并中…" : splitting ? "切分中…" : mergeSelected ? `合并切分 ${props.mergePeriodIds.length} 段 · ${duration(mergeDurationSeconds * 1000000)}` : "切分商品" }}
         </button>

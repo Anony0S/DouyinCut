@@ -89,8 +89,9 @@ function splitSummary(period: LiveProductPeriod) {
   const generated = period.sources.filter(source => ["completed", "importing", "imported"].includes(source.clip_status || "")).length;
   const ready = period.sources.filter(source => source.state === "ready" && source.end - source.start >= 1 && !["completed", "importing", "imported"].includes(source.clip_status || "")).length;
   const pending = period.sources.some(source => source.state === "recording");
+  const pendingLabel = !pending ? "" : period.sources.every(source => source.state === "recording") ? "待封存" : "部分待封存";
   const short = period.sources.filter(source => source.state !== "recording" && source.end - source.start < 1).length;
-  return [generated ? `已生成 ${generated} 个片段` : "", ready ? `${ready} 个可切分` : "", pending ? "部分待封存" : "", short ? `${short} 处不足 1 秒，跳过` : ""].filter(Boolean).join(" · ");
+  return [generated ? `已生成 ${generated} 个片段` : "", ready ? `${ready} 个可切分` : "", pendingLabel, short ? `${short} 处不足 1 秒，跳过` : ""].filter(Boolean).join(" · ");
 }
 function clipPeriodTime(periodId: string) {
   const period = props.session.product_periods.find(item => item.id === periodId);

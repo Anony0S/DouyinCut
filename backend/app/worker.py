@@ -3,6 +3,7 @@ import json
 import logging
 import mimetypes
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from .core.domain import Asset, Candidate, Plan, Product, Transcript, new_id
 from .media.editing import build_plan, validate_plan
 from .media.exporting import export_plan
 from .media.processing import convert_to_mp4, import_asset
-from .core.storage import Store
+from .core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 
 logger = logging.getLogger("douyincut.worker")
 
@@ -33,14 +34,14 @@ class Context:
     def checkpoint(self):
         if self.lost:
             raise Cancelled("任务租约失效")
-        state = self.store.job(self.job["id"])["state"]
+        state = retry_database_busy(self.store.job, self.job["id"])["state"]
         if state == "pause_requested":
             raise Paused()
         if state == "cancel_requested":
             raise Cancelled()
 
     def progress(self, value):
-        self.store.progress(self.job["id"], self.owner, value)
+        retry_database_busy(self.store.progress, self.job["id"], self.owner, value)
 
 
 class Worker:
@@ -205,7 +206,7 @@ class Worker:
             return result
         else:
             raise ValueError("未知任务类型")
-        store.commit_result(key, result, objects, followup, job_id=job["id"], owner=self.owner)
+        retry_database_busy(store.commit_result, key, result, objects, followup, job_id=job["id"], owner=self.owner)
         if job["kind"] == "import":
             original_source = Path(payload["path"]).resolve()
             imports_root = (settings.data_dir / "recordings" / "imports").resolve()
@@ -234,7 +235,15 @@ class Worker:
 
         def heartbeat():
             while not stop.wait(10):
-                if not self.store.heartbeat(job["id"], self.owner):
+                try:
+                    renewed = retry_database_busy(self.store.heartbeat, job["id"], self.owner)
+                except sqlite3.OperationalError as exc:
+                    if not is_database_busy(exc):
+                        raise
+                    logger.warning("Job %s heartbeat blocked by %s (%s)", job["id"],
+                                   exc.sqlite_errorname, exc.sqlite_errorcode, exc_info=True)
+                    continue
+                if not renewed:
                     ctx.lost = True
                     return
 
@@ -243,14 +252,12 @@ class Worker:
         try:
             ctx.checkpoint()
             result = self.execute(job, ctx)
-            self.store.finish(job["id"], self.owner, "succeeded", result=result)
-            if job["kind"] == "live_product_clips":
-                self._notify_live_product_split(job["payload"])
+            retry_database_busy(self.store.finish, job["id"], self.owner, "succeeded", result=result)
         except Paused:
-            self.store.finish(job["id"], self.owner, "paused")
+            retry_database_busy(self.store.finish, job["id"], self.owner, "paused")
         except Cancelled:
             if not ctx.lost:
-                self.store.finish(job["id"], self.owner, "cancelled")
+                retry_database_busy(self.store.finish, job["id"], self.owner, "cancelled")
                 if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                     from .live_monitoring import LiveStore
                     LiveStore(self.store).retry_import(job["payload"]["live_segment_id"])
@@ -264,26 +271,40 @@ class Worker:
                     )
         except Exception as exc:
             from .ai.providers import ProviderError
+            sqlite_failure = isinstance(exc, sqlite3.Error)
+            if sqlite_failure:
+                logger.exception("Job %s (%s) SQLite failure: %s (%s)", job["id"], job["kind"],
+                                 getattr(exc, "sqlite_errorname", type(exc).__name__),
+                                 getattr(exc, "sqlite_errorcode", "unknown"))
             # A cloud reply that already failed is a real failure, even if exit was confirmed meanwhile.
-            if (not isinstance(exc, ProviderError) and self.store.is_shutting_down()
-                    and self.store.job(job["id"])["state"] == "pause_requested"):
-                self.store.finish(job["id"], self.owner, "paused")
+            if (not isinstance(exc, ProviderError) and retry_database_busy(self.store.is_shutting_down)
+                    and retry_database_busy(self.store.job, job["id"])["state"] == "pause_requested"):
+                retry_database_busy(self.store.finish, job["id"], self.owner, "paused")
                 return True
             # Expected errors are sanitized by providers and media handlers.
             message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else f"任务失败（{type(exc).__name__}）"
+            if is_database_busy(exc):
+                message = DATABASE_BUSY_MESSAGE
             if isinstance(exc, OSError) and job['kind'] in {'export', 'preview'}:
                 output_root = self.settings.data_dir / ('previews' if job['kind'] == 'preview' else 'exports')
                 message = f'媒体输出写入失败：{output_root}；请检查权限、磁盘空间或文件占用（{type(exc).__name__}）'
-            self.store.finish(job["id"], self.owner, "failed", error=message[:1000],
-                              error_detail=getattr(exc, "details", None))
+            retry_database_busy(self.store.finish, job["id"], self.owner, "failed", error=message[:1000],
+                                error_detail=getattr(exc, "details", None))
             if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                 from .live_monitoring import LiveStore
                 LiveStore(self.store).retry_import(job["payload"]["live_segment_id"])
             if job["kind"] == "import" and job["payload"].get("live_product_clip_id"):
                 from .live_monitoring import LiveStore
                 LiveStore(self.store).retry_product_clip_import(job["payload"]["live_product_clip_id"])
-            logger.error("job %s (%s) failed: %s: %s", job["id"], job["kind"], type(exc).__name__, message[:300],
-                         exc_info=isinstance(exc, OSError) and job['kind'] in {'export', 'preview'})
+            if not sqlite_failure:
+                logger.error("job %s (%s) failed: %s: %s", job["id"], job["kind"], type(exc).__name__, message[:300],
+                             exc_info=isinstance(exc, OSError) and job['kind'] in {'export', 'preview'})
+        else:
+            if job["kind"] == "live_product_clips":
+                try:
+                    self._notify_live_product_split(job["payload"])
+                except Exception:
+                    logger.exception("Failed to notify completion of product clip job %s", job["id"])
         finally:
             stop.set()
             thread.join(timeout=2)
@@ -329,8 +350,15 @@ class Worker:
         cover_thread.start()
         try:
             while not stop.is_set():
-                if not self.run_once():
-                    stop.wait(0.5)
+                try:
+                    if self.run_once():
+                        continue
+                except sqlite3.OperationalError as exc:
+                    if not is_database_busy(exc):
+                        raise
+                    logger.warning("Worker polling interrupted by %s (%s)", exc.sqlite_errorname,
+                                   exc.sqlite_errorcode, exc_info=True)
+                stop.wait(0.5)
         finally:
             stop.set()
             cover_thread.join(timeout=3)

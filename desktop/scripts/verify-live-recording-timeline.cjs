@@ -101,6 +101,7 @@ global.window = { addEventListener() {}, removeEventListener() {}, matchMedia: (
 const visibilityListeners = new Set()
 global.document = {
   hidden: false,
+  hasFocus: () => true,
   addEventListener(type, listener) { if (type === 'visibilitychange') visibilityListeners.add(listener) },
   removeEventListener(type, listener) { if (type === 'visibilitychange') visibilityListeners.delete(listener) },
 }

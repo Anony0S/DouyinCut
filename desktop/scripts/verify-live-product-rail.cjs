@@ -198,6 +198,31 @@ async function verify() {
     app.unmount()
   }
 
+  const waitingSession = vue.reactive({
+    ...session,
+    product_periods: [{ ...session.product_periods[0], sources: [
+      { segment_id: 'tail', segment_index: 1, state: 'recording', start: 1000, end: 1100 },
+    ] }],
+  })
+  const waitingRoot = makeNode('root')
+  const waitingApp = renderer.createApp(Component, {
+    ...mergeProps,
+    session: waitingSession, selectedPeriodId: 'period', busy: false,
+    onSplit: async () => ({ state: 'noop', message: 'done' }),
+  })
+  waitingApp.mount(waitingRoot)
+  try {
+    const button = all(waitingRoot, node => node.type === 'button' && node.props.class?.includes('btn-primary'))[0]
+    assert.equal(button.props.disabled, true)
+    assert.ok(all(waitingRoot, node => node.props.role === 'status' && node.text.includes('等待录制分块封存')).length)
+    waitingSession.product_periods[0].sources[0].state = 'ready'
+    await settle()
+    assert.equal(button.props.disabled, false, 'a newly sealed source enables cutting without reselecting')
+    assert.equal(all(waitingRoot, node => node.props.role === 'status').length, 0)
+  } finally {
+    waitingApp.unmount()
+  }
+
   const longSession = {
     id: 'long-session', started: 1000, ended: 5000, status: 'stopped',
     product_periods: [{

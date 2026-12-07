@@ -21,7 +21,7 @@ from pydantic import Field
 
 from ..core.config import Settings
 from ..core.domain import Model, new_id
-from ..core.storage import Store
+from ..core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 from ..product_platform.availability import LiveProductAvailabilityWatcher, resolve_session_period_availability
 from ..product_platform.schemas import RoomPlatformBinding
 from ..projects.service import project_workflow_statuses
@@ -1060,17 +1060,20 @@ class LiveStore:
                                (str(path.resolve()),)).fetchone()
         return dict(row) if row else None
 
-    def stop_session(self, monitor_id: str, session_id: str, status: str = "stopped"):
-        now = time.time()
+    def stop_session(self, monitor_id: str, session_id: str, status: str = "stopped", *,
+                     ended: float | None = None):
+        if ended is None:
+            ended = time.time()
         with self.store.connection() as conn:
             conn.execute("UPDATE live_sessions SET status=?,ended=?,end_time_source='observed' "
-                         "WHERE id=? AND status='recording'",
-                         (status, now, session_id))
-            conn.execute("UPDATE live_monitors SET current_session_id=NULL,live_state=?,updated=? WHERE id=?",
-                         ("offline" if status == "stopped" else "error", now, monitor_id))
+                         "WHERE id=? AND monitor_id=? AND status='recording'",
+                         (status, ended, session_id, monitor_id))
+            conn.execute("UPDATE live_monitors SET current_session_id=NULL,live_state=?,updated=? "
+                         "WHERE id=? AND current_session_id=?",
+                         ("offline" if status == "stopped" else "error", time.time(), monitor_id, session_id))
             conn.execute("UPDATE live_product_periods SET ended=MAX(?,started) "
                          "WHERE session_id=? AND ended IS NULL",
-                         (now, session_id))
+                         (ended, session_id))
 
     @staticmethod
     def _period_details(conn, session, segments, clips, period_jobs):
@@ -1925,12 +1928,12 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
                 if checkpoint:
                     checkpoint()
                 output.replace(target)
-                live.finish_cross_session_merged_clip(clip_id, target, duration_us)
+                retry_database_busy(live.finish_cross_session_merged_clip, clip_id, target, duration_us)
             if progress:
                 progress(1)
         except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:800]}"
-            live.fail_cross_session_merged_clip(clip_id, error)
+            error = DATABASE_BUSY_MESSAGE if is_database_busy(exc) else f"{type(exc).__name__}: {str(exc)[:800]}"
+            retry_database_busy(live.fail_cross_session_merged_clip, clip_id, error)
             raise
         return {"cross_merge_clip_id": clip_id, "period_ids": period_ids, "created": 1, "skipped": 0, "failed": 0}
 
@@ -1990,17 +1993,17 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
                 checkpoint()
             output.replace(target)
             if merged:
-                live.finish_merged_product_clip(clip_id, target, duration_us)
+                retry_database_busy(live.finish_merged_product_clip, clip_id, target, duration_us)
             else:
-                live.finish_segment_product_clip(clip_id, target, duration_us)
+                retry_database_busy(live.finish_segment_product_clip, clip_id, target, duration_us)
         if progress:
             progress(1)
     except Exception as exc:
-        error = f"{type(exc).__name__}: {str(exc)[:800]}"
+        error = DATABASE_BUSY_MESSAGE if is_database_busy(exc) else f"{type(exc).__name__}: {str(exc)[:800]}"
         if merged:
-            live.fail_merged_product_clip(clip_id, error)
+            retry_database_busy(live.fail_merged_product_clip, clip_id, error)
         else:
-            live.fail_segment_product_clip(clip_id, error)
+            retry_database_busy(live.fail_segment_product_clip, clip_id, error)
         raise
     return ({"period_ids": period_ids, "created": 1, "skipped": 0, "failed": 0} if merged
             else {"period_id": period["id"], "created": 1, "skipped": 0, "failed": 0})
@@ -2099,6 +2102,7 @@ class LiveMonitorWorker:
         self.platform_watcher = platform_watcher or LiveProductAvailabilityWatcher(self.store)
         self.poll_seconds = poll_seconds
         self.processes: dict[str, tuple[subprocess.Popen, str]] = {}
+        self.pending_recording_stops: dict[str, tuple[str, float]] = {}
         self.product_threads: dict[str, tuple[threading.Thread, threading.Event, str]] = {}
         self.product_clients: dict[str, object] = {}
         self.product_catalogs: dict[str, ProductCatalogRefresher] = {}
@@ -2124,12 +2128,16 @@ class LiveMonitorWorker:
                             os.kill(pid, 15)
                     except (OSError, subprocess.TimeoutExpired):
                         pass
+                recovered_at = time.time()
                 conn.execute("UPDATE live_sessions SET status='failed',ended=?,end_time_source='recovery_check' WHERE id=?",
-                             (time.time(), row["id"]))
+                             (recovered_at, row["id"]))
                 conn.execute("UPDATE live_segments SET status='failed',ended=? WHERE session_id=? AND status='recording'",
-                             (time.time(), row["id"]))
+                             (recovered_at, row["id"]))
+                conn.execute("UPDATE live_product_periods SET ended=MAX(?,started) "
+                             "WHERE session_id=? AND ended IS NULL",
+                             (recovered_at, row["id"]))
                 conn.execute("UPDATE live_monitors SET current_session_id=NULL,live_state='unknown',updated=? WHERE id=?",
-                             (time.time(), row["monitor_id"]))
+                             (recovered_at, row["monitor_id"]))
                 conn.execute("UPDATE live_monitors SET retry_blocked=1 WHERE id=?", (row["monitor_id"],))
 
     async def _resolve(self, url: str):
@@ -2198,8 +2206,8 @@ class LiveMonitorWorker:
             thread.join(timeout=10)
         if thread.is_alive():
             return False
-        self.product_threads.pop(monitor_id, None)
         self._mark_listener_stopped(session_id, monitor_id)
+        self.product_threads.pop(monitor_id, None)
         return True
 
     def _mark_listener_stopped(self, session_id: str, monitor_id: str):
@@ -2525,21 +2533,23 @@ class LiveMonitorWorker:
         return detail
 
     def _end_recorder(self, monitor: dict, status: str):
-        managed = self.processes.pop(monitor["id"], None)
+        monitor_id = monitor["id"]
+        managed = self.processes.get(monitor_id)
         if not managed:
             return
         process, session_id = managed
-        self.product_retry_state.pop(monitor["id"], None)
+        if monitor_id not in self.pending_recording_stops:
+            self._stop_process(process)
+            self.pending_recording_stops[monitor_id] = (status, time.time())
+        status, ended = self.pending_recording_stops[monitor_id]
+        self.product_retry_state.pop(monitor_id, None)
         returncode = process.poll()
-        self._stop_product_listener(monitor["id"])
-        self._stop_process(process)
-        if returncode is None:
-            returncode = process.poll()
-        sanitized_log = self._sanitize_ffmpeg_log(monitor["id"], session_id)
-        self._scan_segments(monitor["id"], session_id, final=True)
+        self._stop_product_listener(monitor_id)
+        sanitized_log = self._sanitize_ffmpeg_log(monitor_id, session_id)
+        self._scan_segments(monitor_id, session_id, final=True)
         abnormal = status == "error" and returncode != 0
-        self.live.stop_session(monitor["id"], session_id, "failed" if abnormal else "stopped")
-        room_label = monitor.get("name") or monitor["id"]
+        self.live.stop_session(monitor_id, session_id, "failed" if abnormal else "stopped", ended=ended)
+        room_label = monitor.get("name") or monitor_id
         log_summary = " ".join(sanitized_log.strip().split())[-300:] if sanitized_log.strip() else ""
         live_logger = logging.getLogger("douyincut.live-monitor")
         if abnormal:
@@ -2547,7 +2557,7 @@ class LiveMonitorWorker:
             live_logger.error("直播录制异常退出：%s（session=%s，退出码=%s）%s",
                               room_label, session_id, returncode,
                               f"：{log_summary}" if log_summary else "")
-            self.live.set_monitor_state(monitor["id"], "error",
+            self.live.set_monitor_state(monitor_id, "error",
                                         f"{detail}；直播间离线后恢复自动录制，当前直播可手动开始录制",
                                         retry_blocked=True)
         elif status == "error":
@@ -2557,14 +2567,18 @@ class LiveMonitorWorker:
             else:
                 live_logger.info("直播录制进程正常结束：%s（session=%s，退出码=%s）",
                                  room_label, session_id, returncode)
-            self.live.set_monitor_state(monitor["id"], "live", retry_blocked=False)
+            self.live.set_monitor_state(monitor_id, "live", retry_blocked=False)
         else:
+            if status == "manual":
+                self.live.set_monitor_state(monitor_id, "live")
             if log_summary:
                 live_logger.warning("直播录制已停止（含 FFmpeg 诊断输出）：%s（session=%s，原因=%s）：%s",
                                     room_label, session_id, status, log_summary)
             else:
                 live_logger.info("直播录制已停止：%s（session=%s，原因=%s）",
                                  room_label, session_id, status)
+        self.pending_recording_stops.pop(monitor_id)
+        self.processes.pop(monitor_id)
 
     def _notify_live(self, monitor: dict):
         from .notifications import show_toast
@@ -2586,21 +2600,26 @@ class LiveMonitorWorker:
                 break
             monitor_id = monitor["id"]
             active = self.processes.get(monitor_id)
+            pending_stop = self.pending_recording_stops.get(monitor_id)
             if active:
                 process, session_id = active
-                self._scan_segments(monitor_id, session_id)
-                if process.poll() is not None:
+                if pending_stop:
+                    self._end_recorder(monitor, pending_stop[0])
+                    if pending_stop[0] == "manual":
+                        continue
+                    monitor = self.live.monitor(monitor_id)
+                elif process.poll() is not None:
                     self._end_recorder(monitor, "error")
                     monitor = self.live.monitor(monitor_id)
                 elif monitor["record_held"]:
                     # A manual stop takes effect on the next loop instead of waiting for the poll.
-                    self._end_recorder(monitor, "offline")
-                    self.live.set_monitor_state(monitor_id, "live")
+                    self._end_recorder(monitor, "manual")
                     continue
                 else:
+                    self._scan_segments(monitor_id, session_id)
                     self._process_automatic_product_retry(monitor, session_id)
             # A settings change or start / stop request is checked right away instead of waiting for the poll.
-            requested = monitor["updated_controls"] != self.seen_controls.get(monitor_id)
+            requested = pending_stop is not None or monitor["updated_controls"] != self.seen_controls.get(monitor_id)
             if not requested and now - self.last_check.get(monitor_id, 0) < self.poll_seconds:
                 continue
             self.seen_controls[monitor_id] = monitor["updated_controls"]
@@ -2611,6 +2630,8 @@ class LiveMonitorWorker:
                     return await asyncio.wait_for(self._resolve(monitor["url"]), timeout=8)
                 resolved = asyncio.run(resolve_with_timeout())
                 is_live = bool(resolved.get("is_live"))
+                if not is_live and monitor_id in self.processes:
+                    self._end_recorder(monitor, "offline")
                 if not self.live.set_liveness(monitor_id, is_live):
                     continue
                 if not monitor["name"] and resolved.get("anchor_name"):
@@ -2619,8 +2640,6 @@ class LiveMonitorWorker:
                 if not is_live:
                     was_live = monitor["is_live"] is True
                     self.notified_live.discard(monitor_id)
-                    if monitor_id in self.processes:
-                        self._end_recorder(monitor, "offline")
                     self.live.clear_broadcast_requests(monitor_id)
                     self.live.set_monitor_state(monitor_id, "offline", retry_blocked=False)
                     if was_live and monitor["notify_offline"]:
@@ -2646,6 +2665,8 @@ class LiveMonitorWorker:
                 else:
                     self._start_recorder(monitor, resolved["stream_url"])
             except Exception as exc:
+                if is_database_busy(exc):
+                    raise
                 self.live.set_liveness(monitor_id, None)
                 self.live.set_monitor_state(monitor_id, "error", f"{type(exc).__name__}: {exc}")
 

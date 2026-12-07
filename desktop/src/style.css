@@ -2,6 +2,7 @@
 
 @plugin "daisyui" {
   themes: light --default, dark --prefersdark;
+  exclude: scrollbar;
 }
 
 @plugin "daisyui/theme" {
@@ -39,6 +40,9 @@
   --titlebar-mark-bg: #ddd9ff;
   --titlebar-mark-text: #4338a6;
   --video: #191b26;
+  --scrollbar-thumb: color-mix(in oklab, var(--color-base-content) 14%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--color-base-content) 26%, transparent);
+  --scrollbar-thumb-active: color-mix(in oklab, var(--color-base-content) 36%, transparent);
   font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;
   color:var(--text);
   background:var(--page);
@@ -58,6 +62,9 @@
   --sidebar-border: #303136;
   --titlebar-mark-bg: #2f2a57;
   --titlebar-mark-text: #c7c0ff;
+  --scrollbar-thumb: color-mix(in oklab, var(--color-base-content) 18%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--color-base-content) 30%, transparent);
+  --scrollbar-thumb-active: color-mix(in oklab, var(--color-base-content) 42%, transparent);
 }
 
 * {
@@ -66,6 +73,43 @@
 
 body {
   margin:0
+}
+
+/* Narrow, light, arrowless global scrollbars for Chromium/WebView2; standard fallback for non-WebKit engines. */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-active);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 .exit-modal {

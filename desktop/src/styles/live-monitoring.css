@@ -44,7 +44,7 @@
 .live-search .input { padding-inline-start: 33px; }
 .live-room-filters { display: flex; margin: 14px 16px 10px; }
 .live-room-filters > .btn { flex: 1; }
-.live-room-items { flex: 1; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 4px 9px 10px; }
+.live-room-items { flex: 1; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; padding: 4px 9px 10px; }
 .live-room-item { --room-drag-handle-width: 20px; position: relative; display: block; width: 100%; margin-bottom: 7px; padding: 15px 12px 15px calc(var(--room-drag-handle-width) + 4px); border: 1px solid transparent; border-radius: 9px; background: var(--color-base-100); color: var(--live-ink); text-align: left; cursor: pointer; }
 .live-room-item:focus-visible { outline: 2px solid var(--live-blue); outline-offset: 2px; }
 .live-room-drag-handle { position: absolute; left: 0; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: var(--room-drag-handle-width); height: calc(100% - 20px); padding: 0; border: 0; border-radius: 4px; color: var(--text-muted); background: transparent; cursor: grab; touch-action: none; }
@@ -192,7 +192,7 @@
 .live-content-card-heading > span { color: var(--text-muted); font-size: 12px; }
 .live-section-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; background: var(--color-base-200); color: var(--text-muted); border-radius: 7px; }
 .live-section-icon .live-icon { width: 16px; height: 16px; }
-.live-product-event-list, .live-segment-list { flex: 1; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
+.live-product-event-list, .live-segment-list { flex: 1; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .live-product-event-list { padding: 20px 18px 5px; }
 .live-product-event { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 10px; }
 .live-product-event { cursor: pointer; }

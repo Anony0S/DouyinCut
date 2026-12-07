@@ -577,7 +577,7 @@ onBeforeUnmount(() => {
           <!-- 搜索结果滚动列表 -->
           <div
             ref="searchListRef"
-            class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-3 [scrollbar-gutter:stable] [scrollbar-width:thin]"
+            class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-3 [scrollbar-gutter:stable]"
             role="region"
             aria-label="搜索结果列表"
             :aria-busy="searchLoading">
@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain p-3 [scrollbar-gutter:stable] [scrollbar-width:thin]"
+            class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain p-3 [scrollbar-gutter:stable]"
             role="region"
             aria-label="合并历史列表"
             :aria-busy="mergesLoading">

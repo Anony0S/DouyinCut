@@ -128,7 +128,7 @@ onMounted(() => { void search(); void updatePin() })
           </div>
         </div>
       </div>
-      <div ref="list" class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [scrollbar-width:thin] sm:gap-3"
+      <div ref="list" class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] sm:gap-3"
         role="region" aria-label="商品列表" :aria-busy="loading" tabindex="0">
         <div v-if="loading" role="status" class="py-12 text-center text-sm text-base-content/70">
           <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>

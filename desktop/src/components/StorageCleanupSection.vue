@@ -635,7 +635,7 @@ onUnmounted(() => {
           </div>
 
           <!-- 右侧分类自主勾选列表 -->
-          <div class="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin]">
+          <div class="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]">
             <div v-if="loading && !overview" class="py-12 text-center text-sm text-base-content/60">
               正在扫描工作目录文件分布…
             </div>

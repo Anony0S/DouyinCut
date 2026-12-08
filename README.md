@@ -32,7 +32,7 @@ DouyinCut 是一款面向 Windows 的商品视频剪辑工具。它根据视频�
 
 - Python 3.12 和 [uv](https://docs.astral.sh/uv/)。
 - Node.js 20.19+ 或 22.12+，以及 pnpm 10（项目声明使用 `pnpm@10.15.1`）。
-- 开发启动器会使用当前工作树或主 Git 工作树 `.runtime/windows-packaging/media/` 中已有的 FFmpeg 和 ffprobe；若没有完整工具对，再沿用开发环境的 PATH 配置。
+- 开发启动器会使用项目工作树 `.runtime/windows-packaging/media/` 中已有的 FFmpeg 和 ffprobe；若该目录没有完整工具对，再沿用开发环境的 PATH 配置。
 - 使用 Tauri 桌面外壳时，需要 Rust、Windows MSVC 构建工具和 WebView2。
 
 ## 本地开发
@@ -56,7 +56,7 @@ cd desktop
 pnpm run tauri dev
 ```
 
-Tauri 会自动启动开发服务，并使用相同的项目 FFmpeg 查找逻辑；请勿同时运行上面的统一启动器，以免端口冲突。无需设置持久系统环境变量。
+Tauri 会自动启动开发服务，并沿用相同的项目 FFmpeg 查找逻辑；请勿同时运行上面的统一启动器，以免端口冲突。若 FFmpeg 只存在于主工作树，启动器会从 Git worktree 列表定位该工作树中的项目媒体目录。无需设置持久系统环境变量。
 
 ## 云端配置与数据
 

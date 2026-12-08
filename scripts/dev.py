@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def find_project_media_tools():
-    """Find staged media tools in this checkout or the main Git worktree."""
+    """Find the existing staged tools in this checkout or its main worktree."""
     roots = [ROOT]
     try:
         worktrees = subprocess.run(
@@ -22,13 +22,11 @@ def find_project_media_tools():
         ).stdout
     except (OSError, subprocess.SubprocessError):
         worktrees = ""
-
     for line in worktrees.splitlines():
         if line.startswith("worktree "):
-            main_worktree = Path(line.removeprefix("worktree ")).resolve()
-            if main_worktree not in roots:
-                roots.append(main_worktree)
-            break
+            root = Path(line.removeprefix("worktree ")).resolve()
+            if root not in roots:
+                roots.append(root)
 
     for root in roots:
         media_dir = root / ".runtime" / "windows-packaging" / "media"

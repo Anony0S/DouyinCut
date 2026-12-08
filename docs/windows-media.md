@@ -15,7 +15,7 @@
 
 准备阶段验证 bin/ffmpeg.exe、bin/ffprobe.exe、LICENSE、README.txt 的哈希，并实际枚举 libx264、aac、pcm_s16le、mjpeg 编码器。验证成功后复制这四个文件、来源清单和资源 manifest 到 `.runtime/windows-packaging/media/`。冻结运行时再核验来源清单哈希。PyInstaller 使用显式资源目录，构建前再次核对清单。二进制不提交到 Git。
 
-冻结输出 _internal/media/ 包含四个文件与 manifest.json。生产运行时先验证全部文件哈希，再以绝对路径传给三个后台角色。冻结程序忽略开发环境中的 DOUYINCUT_FFMPEG / DOUYINCUT_FFPROBE，资源缺失或损坏直接报错，不回退全局工具。源码开发仍可由 Settings / 环境变量指定工具；统一开发启动器会在子进程环境中优先设置当前或主 Git 工作树 `.runtime/windows-packaging/media/` 的完整 FFmpeg / ffprobe 工具对，不需要持久系统环境变量。
+冻结输出 _internal/media/ 包含四个文件与 manifest.json。生产运行时先验证全部文件哈希，再以绝对路径传给三个后台角色。冻结程序忽略开发环境中的 DOUYINCUT_FFMPEG / DOUYINCUT_FFPROBE，资源缺失或损坏直接报错，不回退全局工具。源码开发仍可由 Settings / 环境变量指定工具；统一启动器会在子进程环境中优先指定当前或主 Git 工作树 `.runtime/windows-packaging/media/` 的完整 FFmpeg / ffprobe 工具对，无需设置持久系统变量。该启动器定位不改变冻结运行时行为。
 
 ## 许可证与对外发布边界
 

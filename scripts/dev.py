@@ -12,6 +12,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def find_project_media_tools():
+    """Find staged media tools in this checkout or the main Git worktree."""
+    roots = [ROOT]
+    try:
+        worktrees = subprocess.run(
+            ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, check=True, timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        worktrees = ""
+
+    for line in worktrees.splitlines():
+        if line.startswith("worktree "):
+            main_worktree = Path(line.removeprefix("worktree ")).resolve()
+            if main_worktree not in roots:
+                roots.append(main_worktree)
+            break
+
+    for root in roots:
+        media_dir = root / ".runtime" / "windows-packaging" / "media"
+        ffmpeg = media_dir / "ffmpeg.exe"
+        ffprobe = media_dir / "ffprobe.exe"
+        if ffmpeg.is_file() and ffprobe.is_file():
+            return ffmpeg, ffprobe
+    return None
+
+
 def main():
     missing = [m for m in ("fastapi", "uvicorn", "pydantic", "streamget") if importlib.util.find_spec(m) is None]
     if missing:
@@ -32,13 +59,18 @@ def main():
     if runtime_log.is_file() and runtime_log.stat().st_size > 5 * 1024 * 1024:
         runtime_log.replace(runtime_log.with_name("desktop-runtime.previous.log"))
     env["DOUYINCUT_LOG_FILE"] = str(runtime_log)
+    backend_env = env.copy()
+    media_tools = find_project_media_tools()
+    if media_tools:
+        backend_env["DOUYINCUT_FFMPEG"] = str(media_tools[0])
+        backend_env["DOUYINCUT_FFPROBE"] = str(media_tools[1])
     port = env.get("DOUYINCUT_PORT", "8765")
     processes = []
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
     try:
-        processes.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "app.api:create_app", "--factory", "--host", "127.0.0.1", "--port", port], cwd=ROOT, env=env, creationflags=creationflags))
-        processes.append(subprocess.Popen([sys.executable, "-m", "app.worker"], cwd=ROOT, env=env, creationflags=creationflags))
-        processes.append(subprocess.Popen([sys.executable, "-m", "app.live_monitoring"], cwd=ROOT, env=env, creationflags=creationflags))
+        processes.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "app.api:create_app", "--factory", "--host", "127.0.0.1", "--port", port], cwd=ROOT, env=backend_env, creationflags=creationflags))
+        processes.append(subprocess.Popen([sys.executable, "-m", "app.worker"], cwd=ROOT, env=backend_env, creationflags=creationflags))
+        processes.append(subprocess.Popen([sys.executable, "-m", "app.live_monitoring"], cwd=ROOT, env=backend_env, creationflags=creationflags))
         processes.append(subprocess.Popen([pnpm, "run", "dev"], cwd=ROOT / "desktop", env=env, creationflags=creationflags))
         print("\n开发工作台：http://127.0.0.1:5173\n按 Ctrl+C 停止服务。")
         while all(p.poll() is None for p in processes):

@@ -6,7 +6,7 @@
 
 ### 10.1 源码开发
 
-统一开发入口 `uv run python scripts/dev.py`；前端 pnpm，开发依赖安装走项目 setup 脚本。开发环境 FFmpeg / ffprobe 需 PATH 可用；冻结运行时仅使用随包工具，见 [§10.2](runtime-release.md#102-windows-桌面与安装器)。后端更改后重启统一启动器再刷新。
+统一开发入口 `uv run python scripts/dev.py`；前端 pnpm，开发依赖安装走项目 setup 脚本。启动器先查当前工作树 `.runtime/windows-packaging/media/` 中的 `ffmpeg.exe` 与 `ffprobe.exe`，再查主 Git 工作树的同一目录，并仅为 API、worker 和直播子进程设置 `DOUYINCUT_FFMPEG` / `DOUYINCUT_FFPROBE`。未找到完整工具对时保留现有环境行为；前端进程不接收这两个变量。冻结运行时仅使用随包工具，见 [§10.2](runtime-release.md#102-windows-桌面与安装器)。后端更改后重启统一启动器再刷新。
 
 ### 10.2 Windows 桌面与安装器
 

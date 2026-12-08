@@ -461,3 +461,31 @@ Topics: [.trellis/spec/project/api.md](../../spec/project/api.md), [.trellis/spe
 ### Status
 
 [OK] **Completed**
+
+
+## Session 97: 开发启动自动使用项目 FFmpeg
+<!-- trellis-session: v=2 fp=fb22a7b85cc4fcbd -->
+
+**Date**: 2026-12-08
+**Task**: 开发启动自动使用项目 FFmpeg
+
+### Summary
+
+统一开发启动脚本自动查找当前或主 Git 工作树下项目已准备的 FFmpeg / ffprobe，并将绝对路径传给 API、worker 与直播角色；Tauri dev 复用同一启动脚本，无需持久 PATH 或手工环境变量。
+Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md)
+
+### Main Changes
+
+- 脚本以工具对为单位发现媒体程序，仅配置后端角色，未找到时保留原环境行为。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] git diff --check 通过；确认项目 ffmpeg.exe 和 ffprobe.exe 存在。未运行自动测试或启动开发服务。
+
+### Status
+
+[OK] **Completed**

@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 96
+- **Total Sessions**: 97
 - **Last Active**: 2026-12-08
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~463 | Active |
+| `journal-2.md` | ~491 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 97 | 2026-12-08 | 开发启动自动使用项目 FFmpeg | - | `-` |
 | 96 | 2026-12-08 | 任务状态变化的任务栏闪烁提醒 | - | `-` |
 | 95 | 2026-12-05 | 数据库锁后重试停录封存 | - | `master` |
 | 94 | 2026-12-05 | 商品片段切分的 SQLite 锁竞争 | - | `master` |

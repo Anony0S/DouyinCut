@@ -383,3 +383,9 @@ def job_summary(store):
         row = conn.execute("SELECT COUNT(*) total,COALESCE(MAX(updated),0) updated_at,"
                            "COALESCE(SUM(state IN ('queued','running','pause_requested','cancel_requested')),0) active FROM jobs").fetchone()
     return dict(row)
+
+
+def job_status_revision(store):
+    with store.connection() as conn:
+        row = conn.execute("SELECT revision FROM job_status_revision WHERE singleton=1").fetchone()
+    return row["revision"]

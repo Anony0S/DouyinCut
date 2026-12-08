@@ -432,3 +432,32 @@ Topics: [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monit
 ### Next Steps
 
 - 新安装包在真实直播手动停录后复验时间线停止、商品讲解收尾和切分入口。
+
+
+## Session 96: 任务状态变化的任务栏闪烁提醒
+<!-- trellis-session: v=2 fp=7d1eca5d979b2019 -->
+
+**Date**: 2026-12-08
+**Task**: 任务状态变化的任务栏闪烁提醒
+
+### Summary
+
+新增独立任务状态变化事件；SQLite 在新建任务和任务状态转换时更新修订号，SSE 轮询期间不会漏掉多次转换。Windows 工作台失焦时闪烁任务栏按钮，焦点返回后由系统停止。已同步 API、任务、数据和运行规格。
+Topics: [.trellis/spec/project/api.md](../../spec/project/api.md), [.trellis/spec/project/tasks-security.md](../../spec/project/tasks-security.md), [.trellis/spec/project/data-media.md](../../spec/project/data-media.md), [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md)
+
+### Main Changes
+
+- SSE 首次修订号作为基线，新任务或已有任务状态变化时发出提醒事件，进度、心跳与删除不发提醒。
+- 新增受工作台权限约束的 Windows 任务栏闪烁命令，窗口前台时跳过。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 通过 Vue TypeScript 检查、Vite 生产构建、Rust cargo check、后端 Python compileall；Kettu 浏览器工作台页面 HTTP 200 且无控制台错误。未手动观察原生任务栏闪烁。
+
+### Status
+
+[OK] **Completed**

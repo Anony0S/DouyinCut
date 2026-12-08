@@ -9,6 +9,7 @@
   "windows": ["main", "workbench"],
   "permissions": [
     "allow-complete-exit",
+    "allow-taskbar-status-notification",
     "allow-window-preferences",
     "allow-appearance-preferences",
     "allow-douyin-login",

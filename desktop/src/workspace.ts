@@ -70,6 +70,11 @@ export function createWorkspace(router: Router) {
       if(disposed) return
       stopEvents=subscribeJobEvents({
         onJobs:()=>{void refresh().catch(session.report)},
+        onStatusChanged:()=>{
+          const invoke=(window as Window & {__TAURI_INTERNALS__?:{invoke?:(command:string)=>Promise<void>}})
+            .__TAURI_INTERNALS__?.invoke
+          if(invoke) void invoke('flash_taskbar_for_job_status_change').catch(()=>{})
+        },
         onOpen:()=>{if(session.error==='任务连接中断，正在尝试重连') session.error=''},
         onError:message=>{session.error=message},
       })

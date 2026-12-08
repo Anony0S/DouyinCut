@@ -10,6 +10,7 @@ mod douyin_login;
 mod product_window;
 mod live_search_window;
 mod creator_window;
+mod taskbar;
 
 fn main() {
     use tauri::Manager;
@@ -59,7 +60,8 @@ fn main() {
             appearance_preferences::set_appearance_preference,
             window_preferences::get_window_preferences,
             window_preferences::set_window_preferences,
-            window_preferences::reset_main_window
+            window_preferences::reset_main_window,
+            taskbar::flash_taskbar_for_job_status_change
         ])
         .on_window_event(session::handle_window_event)
         .setup(session::setup)

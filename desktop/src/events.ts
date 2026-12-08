@@ -2,11 +2,17 @@ import { apiRequest } from './api'
 
 type JobEventHandlers = {
   onJobs: () => void
+  onStatusChanged: () => void
   onOpen?: () => void
   onError: (message: string) => void
 }
 
-async function readJobEvents(response: Response, signal: AbortSignal, onJobs: () => void) {
+async function readJobEvents(
+  response: Response,
+  signal: AbortSignal,
+  onJobs: () => void,
+  onStatusChanged: () => void,
+) {
   if (!response.body) throw new Error('Event stream unavailable')
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -14,7 +20,10 @@ async function readJobEvents(response: Response, signal: AbortSignal, onJobs: ()
   // Parse lines independently of transport chunks, including CRLF and split UTF-8.
   const line = (value: string) => {
     if (!value) {
-      if (hasData && event === 'jobs' && !signal.aborted) onJobs()
+      if (hasData && !signal.aborted) {
+        if (event === 'jobs') onJobs()
+        if (event === 'job-status-changed') onStatusChanged()
+      }
       event = ''; hasData = false
       return
     }
@@ -75,7 +84,7 @@ export function subscribeJobEvents(handlers: JobEventHandlers): () => void {
           throw new Error('Event connection failed')
         }
         handlers.onOpen?.()
-        await readJobEvents(response, signal, handlers.onJobs)
+        await readJobEvents(response, signal, handlers.onJobs, handlers.onStatusChanged)
       } catch {
         if (signal.aborted) return
       }

@@ -14,6 +14,8 @@
 
 原生开发版使用橙色标记的应用图标，正式版使用蓝色标记的应用图标，以便在窗口和任务栏区分。
 
+Windows 工作台收到后台任务状态变化事件后，在窗口未处于前台时闪烁任务栏按钮；窗口获得前台焦点后由系统停止闪烁，不激活窗口。
+
 DesktopSession 收到三个后台角色的就绪报告后，使用带会话令牌的 `GET /api/v1/health` 验证回环 API 可用。健康检查处理时只返回固定状态，启动就绪判定独立于项目列表查询耗时。
 
 安装器构建入口为 [scripts/build-windows-installer.ps1](../../../scripts/build-windows-installer.ps1)，使用 [Inno Setup 脚本](../../../packaging/windows/installer.iss) 生成当前规格版本的 `.exe` 与 SHA-256 校验附件。构建步骤见 [Windows 安装包指南](../../../docs/windows-installer.md)，应用内手动更新与发布附件约定见 [软件更新](../../../docs/software-updates.md)。2026-11-15 整理时，本地已有 0.2.154 安装器和构建清单；产物存在不代表干净系统、完整业务或覆盖安装验收通过。

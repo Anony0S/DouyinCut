@@ -57,7 +57,7 @@
 | `POST /jobs/{id}/acknowledge_asr_uncertain` | 用户核查云端请求记录后，释放当前素材 / 接口 / ASR 模型的未确定标记并重新排队；不删除成功缓存 |
 | `GET /jobs/{id}/transcript` | 查看汇总全量 ASR 对话与源时间戳 |
 | `GET /jobs/{id}/error-detail` | 完整脱敏错误详情 |
-| `GET /events` | fetch SSE，jobs 事件发送任务汇总变化信号；共用认证、退避重连与卸载取消 |
+| `GET /events` | fetch SSE，jobs 事件发送任务汇总变化信号；新建任务或已有任务状态变化时发送 `job-status-changed`，删除任务与进度刷新不触发该事件；状态变化标记由数据库事务维护，SSE 新连接先建立基线；共用认证、退避重连与卸载取消 |
 | `GET /settings/cover-prompts`、`POST /settings/cover-prompts`、`PUT/DELETE /settings/cover-prompts/{prompt_id}` | 读取和管理当前工作目录共享的封面提示词。新增和修改传 name（最多 80 字符）和 prompt（Markdown，最多 4000 字符），两项必填。列表条目含 id、name、prompt |
 | `GET /settings/editing-prompts`、`POST /settings/editing-prompts`、`PUT/DELETE /settings/editing-prompts/{prompt_id}`、`POST /settings/editing-prompts/{prompt_id}/default` | 读取和管理当前工作目录共享的剪辑要求模板。新增和修改传 name（最多 80 字符）、prompt（Markdown，最多 4000 字符）和可选 is_default；`/default` 将指定模板设为新项目唯一默认项；列表条目含 id、name、prompt、is_default。首次返回“通用商品口播”默认模板 |
 | `GET/PATCH /settings/cloud`、`POST /settings/secrets` | 文本字段 base_url、planner_model、chat_timeout_seconds、封面字段 image_base_url、image_model、image_timeout_seconds 与语音字段 asr_base_url、asr_model、asr_timeout_seconds 分开保存；密钥名 llm_api_key、image_generation_api_key、asr_api_key 分别使用系统凭据存储，配置加载仅返回各自状态及缩略值 |

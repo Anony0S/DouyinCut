@@ -38,7 +38,7 @@ from .projects.cover_prompts import CoverPromptDraft, change_cover_prompt, list_
 from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt, list_editing_prompts,
                                        set_default_editing_prompt)
 from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
-                               delete_plan, delete_project, job_summary, project_detail, project_list, save_draft)
+                               delete_plan, delete_project, job_summary, job_status_revision, project_detail, project_list, save_draft)
 from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
 from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
@@ -1361,6 +1361,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
                 shutdown_waiters.append((loop, stop_event))
             try:
                 previous = None
+                previous_status_revision = await asyncio.to_thread(job_status_revision, store)
                 while not shutdown_flag.is_set() and not await request.is_disconnected():
                     if await asyncio.to_thread(store.is_shutting_down):
                         break
@@ -1371,6 +1372,10 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
                         previous = data
                     else:
                         yield ": heartbeat\n\n"
+                    status_revision = await asyncio.to_thread(job_status_revision, store)
+                    if status_revision != previous_status_revision:
+                        yield "event: job-status-changed\ndata: {}\n\n"
+                    previous_status_revision = status_revision
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=2)
                         break

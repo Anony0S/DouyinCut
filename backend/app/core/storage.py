@@ -60,6 +60,21 @@ class Store:
                     attempts INTEGER NOT NULL DEFAULT 0, owner TEXT, lease REAL,
                     error TEXT, result TEXT, created REAL NOT NULL, updated REAL NOT NULL, error_detail TEXT
                 );
+                CREATE TABLE IF NOT EXISTS job_status_revision (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO job_status_revision(singleton,revision) VALUES(1,0);
+                CREATE TRIGGER IF NOT EXISTS job_status_revision_insert
+                AFTER INSERT ON jobs
+                BEGIN
+                    UPDATE job_status_revision SET revision=revision+1 WHERE singleton=1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS job_status_revision_update
+                AFTER UPDATE OF state ON jobs
+                WHEN OLD.state <> NEW.state
+                BEGIN
+                    UPDATE job_status_revision SET revision=revision+1 WHERE singleton=1;
+                END;
                 CREATE TABLE IF NOT EXISTS cache (
                     key TEXT PRIMARY KEY, body TEXT NOT NULL
                 );

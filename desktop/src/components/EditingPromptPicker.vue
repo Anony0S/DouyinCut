@@ -192,18 +192,19 @@ async function remove() {
 </script>
 
 <template>
-  <section class="my-4 border-y border-[var(--app-border)] py-4" aria-labelledby="editing-prompt-heading">
-    <div class="flex items-center justify-between gap-2">
-      <h4 id="editing-prompt-heading" class="m-0 text-sm font-semibold">剪辑要求</h4>
-      <button type="button" class="btn btn-xs text-xs! font-normal!"
-        :disabled="disabled || !connected || loading || Boolean(loadError)"
-        @click="open('new')">
-        新增模板
-      </button>
-    </div>
+  <section class="card card-border bg-base-200/55 my-3" aria-labelledby="editing-prompt-heading">
+    <div class="card-body gap-2 p-3">
+      <div class="flex items-center justify-between gap-2">
+        <h4 id="editing-prompt-heading" class="m-0 text-sm font-semibold">剪辑要求</h4>
+        <button type="button" class="btn btn-xs text-xs! font-normal!"
+          :disabled="disabled || !connected || loading || Boolean(loadError)"
+          @click="open('new')">
+          新增模板
+        </button>
+      </div>
 
-    <div v-if="hasDetachedSnapshot"
-      class="mt-2 rounded-box border border-warning/40 bg-warning/8 p-2.5 text-xs">
+      <div v-if="hasDetachedSnapshot"
+        class="rounded-box border border-warning/40 bg-warning/8 p-2.5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-1.5">
         <span class="font-medium text-base-content">
           当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}
@@ -216,7 +217,7 @@ async function remove() {
       </div>
     </div>
 
-    <div class="mt-2 max-h-56 overflow-y-auto pr-0.5">
+      <div class="max-h-56 overflow-y-auto pr-0.5">
       <p v-if="loading" class="text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
       <div v-else-if="loadError" class="flex flex-wrap items-center gap-2 text-xs text-error" role="alert">
         <span>{{ loadError }}</span>
@@ -257,7 +258,7 @@ async function remove() {
       </ul>
     </div>
 
-    <div class="mt-2.5 rounded-box border border-base-300/80 bg-base-200/35 px-2.5 py-1.5">
+      <div class="rounded-box border border-base-300/80 bg-base-100/80 px-2.5 py-1.5">
       <button type="button"
         class="flex w-full items-center justify-between gap-2 text-left text-xs! font-medium! text-base-content/80"
         :aria-expanded="supplementOpen" aria-controls="roughcut-supplement-panel"
@@ -272,6 +273,7 @@ async function remove() {
           placeholder="仅对本条视频生效，例如：跳过主播说错尺码的部分，重点保留显瘦对比"></textarea>
         <p class="mt-1 text-[11px] text-base-content/60">分析时自动追加在所选模板之后，不修改公共模板。</p>
       </div>
+    </div>
     </div>
 
     <PromptMarkdownModal

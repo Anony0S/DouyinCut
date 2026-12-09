@@ -30,6 +30,9 @@ from .catalog import ProductCatalogRefresher
 
 SEGMENT_SECONDS = 1200
 POLL_SECONDS = 20
+AUTO_RECONNECT_MAX_ATTEMPTS = 3
+AUTO_RECONNECT_BACKOFF_SECONDS = (10, 30, 60)
+AUTO_RECONNECT_STABLE_SECONDS = 300
 SEGMENT_PROBE_RETRY_SECONDS = 60
 # A connected listener that receives nothing is indistinguishable from a working one
 # unless it says so; this is how long it stays quiet before the badge explains itself.
@@ -2094,19 +2097,26 @@ def _safe_listener_exception(exc: Exception) -> str:
 
 class LiveMonitorWorker:
     def __init__(self, settings: Settings, resolver=None, poll_seconds: int = POLL_SECONDS,
-                 platform_watcher=None):
+                 platform_watcher=None,
+                 auto_reconnect_max_attempts: int = AUTO_RECONNECT_MAX_ATTEMPTS,
+                 auto_reconnect_backoff_seconds: tuple[int | float, ...] = AUTO_RECONNECT_BACKOFF_SECONDS,
+                 auto_reconnect_stable_seconds: int | float = AUTO_RECONNECT_STABLE_SECONDS):
         self.settings = settings
         self.store = Store(settings.database)
         self.live = LiveStore(self.store)
         self.resolver = resolver or DouyinResolver()
         self.platform_watcher = platform_watcher or LiveProductAvailabilityWatcher(self.store)
         self.poll_seconds = poll_seconds
+        self.auto_reconnect_max_attempts = max(0, int(auto_reconnect_max_attempts))
+        self.auto_reconnect_backoff_seconds = tuple(auto_reconnect_backoff_seconds) or AUTO_RECONNECT_BACKOFF_SECONDS
+        self.auto_reconnect_stable_seconds = max(0.0, float(auto_reconnect_stable_seconds))
         self.processes: dict[str, tuple[subprocess.Popen, str]] = {}
         self.pending_recording_stops: dict[str, tuple[str, float]] = {}
         self.product_threads: dict[str, tuple[threading.Thread, threading.Event, str]] = {}
         self.product_clients: dict[str, object] = {}
         self.product_catalogs: dict[str, ProductCatalogRefresher] = {}
         self.product_retry_state: dict[str, dict] = {}
+        self.reconnect_state: dict[str, dict] = {}
         self.last_check: dict[str, float] = {}
         self.seen_controls: dict[str, float] = {}
         self.segment_probe_retry_at: dict[str, float] = {}
@@ -2532,7 +2542,21 @@ class LiveMonitorWorker:
             detail += f"：{' '.join(text.strip().split())[-800:]}"
         return detail
 
-    def _end_recorder(self, monitor: dict, status: str):
+    @staticmethod
+    def _compose_monitor_error(detail: str, suffix: str) -> str:
+        full = f"{detail}；{suffix}"
+        if len(full) <= 1000:
+            return full
+        budget = max(0, 1000 - len(suffix) - 1)
+        return f"{detail[:budget]}；{suffix}"
+
+    @staticmethod
+    def _format_delay_seconds(delay: int | float) -> str:
+        value = float(delay)
+        return str(int(value)) if value.is_integer() else f"{value:g}"
+
+    def _end_recorder(self, monitor: dict, status: str, *, now: float | None = None,
+                      allow_reconnect: bool = False):
         monitor_id = monitor["id"]
         managed = self.processes.get(monitor_id)
         if not managed:
@@ -2553,14 +2577,74 @@ class LiveMonitorWorker:
         log_summary = " ".join(sanitized_log.strip().split())[-300:] if sanitized_log.strip() else ""
         live_logger = logging.getLogger("douyincut.live-monitor")
         if abnormal:
-            detail = self._ffmpeg_exit_detail(monitor["id"], session_id, returncode)
-            live_logger.error("直播录制异常退出：%s（session=%s，退出码=%s）%s",
-                              room_label, session_id, returncode,
-                              f"：{log_summary}" if log_summary else "")
-            self.live.set_monitor_state(monitor_id, "error",
-                                        f"{detail}；直播间离线后恢复自动录制，当前直播可手动开始录制",
-                                        retry_blocked=True)
+            detail = self._ffmpeg_exit_detail(monitor_id, session_id, returncode)
+            try:
+                current_monitor = self.live.monitor(monitor_id)
+            except KeyError:
+                current_monitor = monitor
+            prev_state = self.reconnect_state.get(monitor_id)
+            manual_broadcast = bool(
+                (prev_state and prev_state.get("manual_broadcast"))
+                or (not current_monitor["auto_record"] and current_monitor["record_requested"])
+            )
+            wants_recording = (
+                current_monitor["auto_record"] or current_monitor["record_requested"] or manual_broadcast
+            ) and not current_monitor["record_held"]
+            if allow_reconnect and wants_recording and self.auto_reconnect_max_attempts > 0:
+                attempts = int(prev_state["attempts"]) if prev_state else 0
+                if attempts < self.auto_reconnect_max_attempts:
+                    next_attempt = attempts + 1
+                    delay = self.auto_reconnect_backoff_seconds[
+                        min(next_attempt - 1, len(self.auto_reconnect_backoff_seconds) - 1)
+                    ]
+                    retry_base = now if now is not None else time.time()
+                    delay_text = self._format_delay_seconds(delay)
+                    message = self._compose_monitor_error(
+                        detail,
+                        f"将在 {delay_text} 秒后自动重连（第 {next_attempt}/{self.auto_reconnect_max_attempts} 次）",
+                    )
+                    self.reconnect_state[monitor_id] = {
+                        "attempts": next_attempt,
+                        "next_retry_at": retry_base + delay,
+                        "last_error": detail,
+                        "pending_error": message,
+                        "session_id": None,
+                        "session_started": None,
+                        "manual_broadcast": manual_broadcast,
+                    }
+                    live_logger.error(
+                        "直播录制异常退出：%s（session=%s，退出码=%s），将在 %s 秒后自动重连（第 %d/%d 次）%s",
+                        room_label, session_id, returncode, delay_text,
+                        next_attempt, self.auto_reconnect_max_attempts,
+                        f"：{log_summary}" if log_summary else "",
+                    )
+                    self.live.set_monitor_state(monitor_id, "error", message, retry_blocked=False)
+                else:
+                    self.reconnect_state.pop(monitor_id, None)
+                    message = self._compose_monitor_error(
+                        detail,
+                        f"连续自动重连 {self.auto_reconnect_max_attempts} 次后仍失败，直播间离线后恢复自动录制，当前直播可手动开始录制",
+                    )
+                    live_logger.error(
+                        "直播录制连续自动重连 %d 次后仍失败，已停止自动重连：%s（session=%s，退出码=%s）%s",
+                        self.auto_reconnect_max_attempts, room_label, session_id, returncode,
+                        f"：{log_summary}" if log_summary else "",
+                    )
+                    self.live.set_monitor_state(monitor_id, "error", message, retry_blocked=True)
+                    if current_monitor["notify_offline"] or current_monitor["notify_live"]:
+                        self._notify_reconnect_exhausted(current_monitor)
+            else:
+                self.reconnect_state.pop(monitor_id, None)
+                live_logger.error("直播录制异常退出：%s（session=%s，退出码=%s）%s",
+                                  room_label, session_id, returncode,
+                                  f"：{log_summary}" if log_summary else "")
+                self.live.set_monitor_state(
+                    monitor_id, "error",
+                    self._compose_monitor_error(detail, "直播间离线后恢复自动录制，当前直播可手动开始录制"),
+                    retry_blocked=True,
+                )
         elif status == "error":
+            self.reconnect_state.pop(monitor_id, None)
             if log_summary:
                 live_logger.warning("直播录制进程已结束（含 FFmpeg 诊断输出）：%s（session=%s，退出码=%s）：%s",
                                     room_label, session_id, returncode, log_summary)
@@ -2569,6 +2653,7 @@ class LiveMonitorWorker:
                                  room_label, session_id, returncode)
             self.live.set_monitor_state(monitor_id, "live", retry_blocked=False)
         else:
+            self.reconnect_state.pop(monitor_id, None)
             if status == "manual":
                 self.live.set_monitor_state(monitor_id, "live")
             if log_summary:
@@ -2590,12 +2675,24 @@ class LiveMonitorWorker:
         from .notifications import show_toast
         show_toast(f"{monitor['name'] or '抖音直播间'} 已下播", "本场直播录制已结束并完成收尾")
 
+    def _notify_reconnect_exhausted(self, monitor: dict):
+        from .notifications import show_toast
+        show_toast(
+            f"{monitor['name'] or '抖音直播间'} 录制异常中断",
+            f"连续自动重连 {self.auto_reconnect_max_attempts} 次后仍失败，当前直播可手动开始录制",
+        )
+
     def run_once(self, now: float | None = None, stop: threading.Event | None = None):
         if stop and stop.is_set():
             return
-        now = now or time.time()
+        now = now if now is not None else time.time()
         self._process_product_listener_retries()
-        for monitor in self.live.all_monitors():
+        monitors = self.live.all_monitors()
+        known_ids = {item["id"] for item in monitors}
+        for stale_id in list(self.reconnect_state):
+            if stale_id not in known_ids and stale_id not in self.processes:
+                self.reconnect_state.pop(stale_id, None)
+        for monitor in monitors:
             if stop and stop.is_set():
                 break
             monitor_id = monitor["id"]
@@ -2604,22 +2701,63 @@ class LiveMonitorWorker:
             if active:
                 process, session_id = active
                 if pending_stop:
-                    self._end_recorder(monitor, pending_stop[0])
+                    self._end_recorder(
+                        monitor, pending_stop[0], now=now,
+                        allow_reconnect=(pending_stop[0] == "error"),
+                    )
                     if pending_stop[0] == "manual":
                         continue
                     monitor = self.live.monitor(monitor_id)
-                elif process.poll() is not None:
-                    self._end_recorder(monitor, "error")
-                    monitor = self.live.monitor(monitor_id)
                 elif monitor["record_held"]:
                     # A manual stop takes effect on the next loop instead of waiting for the poll.
-                    self._end_recorder(monitor, "manual")
+                    self._end_recorder(monitor, "manual", now=now, allow_reconnect=False)
                     continue
+                elif process.poll() is not None:
+                    self._end_recorder(monitor, "error", now=now, allow_reconnect=True)
+                    monitor = self.live.monitor(monitor_id)
                 else:
                     self._scan_segments(monitor_id, session_id)
                     self._process_automatic_product_retry(monitor, session_id)
-            # A settings change or start / stop request is checked right away instead of waiting for the poll.
-            requested = pending_stop is not None or monitor["updated_controls"] != self.seen_controls.get(monitor_id)
+                    state = self.reconnect_state.get(monitor_id)
+                    if state is None or state.get("session_id") != session_id:
+                        self.reconnect_state[monitor_id] = {
+                            "attempts": int(state["attempts"]) if state else 0,
+                            "next_retry_at": None,
+                            "last_error": state.get("last_error", "") if state else "",
+                            "pending_error": "",
+                            "session_id": session_id,
+                            "session_started": now,
+                            "manual_broadcast": bool(state.get("manual_broadcast")) if state else False,
+                        }
+                    else:
+                        if monitor["record_requested"]:
+                            state["attempts"] = 0
+                        session_started = state.get("session_started")
+                        if (state["attempts"] > 0 and session_started is not None
+                                and now - session_started >= self.auto_reconnect_stable_seconds):
+                            state["attempts"] = 0
+                            state["last_error"] = ""
+                            logging.getLogger("douyincut.live-monitor").info(
+                                "直播录制稳定运行达到 %d 秒，重置自动重连计数：%s（session=%s）",
+                                int(self.auto_reconnect_stable_seconds),
+                                monitor.get("name") or monitor_id, session_id,
+                            )
+            elif monitor["record_requested"] or monitor["record_held"]:
+                self.reconnect_state.pop(monitor_id, None)
+
+            reconnect = self.reconnect_state.get(monitor_id)
+            reconnect_due = bool(
+                monitor_id not in self.processes
+                and reconnect is not None
+                and reconnect.get("next_retry_at") is not None
+                and now >= reconnect["next_retry_at"]
+            )
+            # A settings change, start / stop request, or due reconnect is checked right away instead of waiting for the poll.
+            requested = (
+                pending_stop is not None
+                or reconnect_due
+                or monitor["updated_controls"] != self.seen_controls.get(monitor_id)
+            )
             if not requested and now - self.last_check.get(monitor_id, 0) < self.poll_seconds:
                 continue
             self.seen_controls[monitor_id] = monitor["updated_controls"]
@@ -2631,7 +2769,7 @@ class LiveMonitorWorker:
                 resolved = asyncio.run(resolve_with_timeout())
                 is_live = bool(resolved.get("is_live"))
                 if not is_live and monitor_id in self.processes:
-                    self._end_recorder(monitor, "offline")
+                    self._end_recorder(monitor, "offline", now=now, allow_reconnect=False)
                 if not self.live.set_liveness(monitor_id, is_live):
                     continue
                 if not monitor["name"] and resolved.get("anchor_name"):
@@ -2640,6 +2778,7 @@ class LiveMonitorWorker:
                 if not is_live:
                     was_live = monitor["is_live"] is True
                     self.notified_live.discard(monitor_id)
+                    self.reconnect_state.pop(monitor_id, None)
                     self.live.clear_broadcast_requests(monitor_id)
                     self.live.set_monitor_state(monitor_id, "offline", retry_blocked=False)
                     if was_live and monitor["notify_offline"]:
@@ -2649,12 +2788,31 @@ class LiveMonitorWorker:
                     self.notified_live.add(monitor_id)
                     if monitor["notify_live"]:
                         self._notify_live(monitor)
-                wants_recording = (monitor["auto_record"] or monitor["record_requested"]) and not monitor["record_held"]
+                reconnect = self.reconnect_state.get(monitor_id)
+                waiting_reconnect = bool(
+                    reconnect is not None
+                    and reconnect.get("next_retry_at") is not None
+                    and now < reconnect["next_retry_at"]
+                )
+                wants_recording = (
+                    monitor["auto_record"]
+                    or monitor["record_requested"]
+                    or bool(reconnect and reconnect.get("manual_broadcast"))
+                ) and not monitor["record_held"]
                 if monitor_id in self.processes:
                     self.live.set_monitor_state(monitor_id, "recording")
                 elif not wants_recording:
+                    self.reconnect_state.pop(monitor_id, None)
                     self.live.set_monitor_state(monitor_id, "live")
+                elif waiting_reconnect:
+                    self.live.set_monitor_state(
+                        monitor_id, "error",
+                        reconnect.get("pending_error") or monitor["error"],
+                        retry_blocked=False,
+                    )
                 elif not resolved.get("stream_url"):
+                    if reconnect is not None and reconnect.get("next_retry_at") is not None:
+                        reconnect["next_retry_at"] = now + self.poll_seconds
                     self.live.set_monitor_state(monitor_id, "error", "直播间已开播，但暂时无法解析媒体流地址")
                 elif monitor["retry_blocked"]:
                     detail = monitor["error"] or "录制曾中断"
@@ -2663,10 +2821,38 @@ class LiveMonitorWorker:
                     self.live.set_monitor_state(monitor_id, "error",
                                                 detail, retry_blocked=True)
                 else:
+                    is_reconnect = bool(reconnect and reconnect.get("attempts", 0) > 0)
+                    manual_broadcast = bool(
+                        (reconnect and reconnect.get("manual_broadcast"))
+                        or (not monitor["auto_record"] and monitor["record_requested"])
+                    )
                     self._start_recorder(monitor, resolved["stream_url"])
+                    active_after = self.processes.get(monitor_id)
+                    if active_after is not None:
+                        started_session_id = active_after[1]
+                        self.reconnect_state[monitor_id] = {
+                            "attempts": int(reconnect["attempts"]) if is_reconnect else 0,
+                            "next_retry_at": None,
+                            "last_error": reconnect.get("last_error", "") if is_reconnect else "",
+                            "pending_error": "",
+                            "session_id": started_session_id,
+                            "session_started": now,
+                            "manual_broadcast": manual_broadcast,
+                        }
+                        if is_reconnect:
+                            logging.getLogger("douyincut.live-monitor").info(
+                                "自动重连成功，继续录制直播间：%s（session=%s，第 %d/%d 次重连）",
+                                monitor.get("name") or monitor_id,
+                                started_session_id,
+                                reconnect["attempts"],
+                                self.auto_reconnect_max_attempts,
+                            )
             except Exception as exc:
                 if is_database_busy(exc):
                     raise
+                reconnect = self.reconnect_state.get(monitor_id)
+                if reconnect is not None and reconnect.get("next_retry_at") is not None and now >= reconnect["next_retry_at"]:
+                    reconnect["next_retry_at"] = now + self.poll_seconds
                 self.live.set_liveness(monitor_id, None)
                 self.live.set_monitor_state(monitor_id, "error", f"{type(exc).__name__}: {exc}")
 

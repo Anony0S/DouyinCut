@@ -17,13 +17,16 @@ export function filterQuery(filter: ProjectFilter) {
 }
 export const useProjectsStore = defineStore('projects', () => {
   const projectPage=ref<ProjectPage>({items:[],total:0,page:1,page_size:20,pages:1})
-  const filter=ref<ProjectFilter>({page:1,search:'',status:'all'}), loading=ref(false)
+  const filter=ref<ProjectFilter>({page:1,search:'',status:'all'}), loading=ref(false), error=ref('')
   let request=0
   async function load(next: ProjectFilter) {
-    const current=++request;filter.value={...next};loading.value=true
+    const current=++request;filter.value={...next};loading.value=true;error.value=''
     try {
       const result=await projectsApi.list(next)
       if(current===request) {projectPage.value=result;filter.value.page=result.page}
+    } catch (cause) {
+      if(current===request) error.value=cause instanceof Error ? cause.message : '加载视频项目失败，请重试'
+      throw cause
     } finally {if(current===request) loading.value=false}
   }
   async function remove(id: string) {
@@ -31,5 +34,5 @@ export const useProjectsStore = defineStore('projects', () => {
     await load({...filter.value})
     return result
   }
-  return {projectPage,filter,loading,load,remove}
+  return {projectPage,filter,loading,error,load,remove}
 })

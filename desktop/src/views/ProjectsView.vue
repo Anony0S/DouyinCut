@@ -11,7 +11,7 @@ import { useVideoImport } from '../composables/useVideoImport'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 const session=useSessionStore(), list=useProjectsStore(), route=useRoute(), workspace=useWorkspace()
 const {busy,connected,pendingImportId}=storeToRefs(session)
-const {projectPage,loading:projectLoading}=storeToRefs(list)
+const {projectPage,loading:projectLoading,error:projectError}=storeToRefs(list)
 const projectSearch=ref(''),projectStatus=ref('all')
 const appliedSearch=computed(()=>list.filter.search)
 const {chooseNewVideo}=useVideoImport()
@@ -19,6 +19,7 @@ function projectStatusBadgeClass(status: string) {
   return ({completed:'badge-success',processing:'badge-info',failed:'badge-error',paused:'badge-warning'} as Record<string,string>)[status]||'badge-ghost'
 }
 async function filterProjects() {await workspace.goProjects({page:1,search:projectSearch.value.trim(),status:projectStatus.value})}
+async function retryProjects() { await workspace.refreshProjects(list.filter) }
 async function changeProjectPage(page: number) {await workspace.goProjects({...list.filter,page})}
 const openProject=workspace.openProject
 async function deleteProject(id: string) {
@@ -35,20 +36,24 @@ watch(()=>route.query,()=>{
     <div class="card-body">
       <div class="projects-toolbar">
         <form class="project-filters" @submit.prevent="filterProjects">
-          <input v-model="projectSearch" class="input input-md" aria-label="搜索视频或商品名称" placeholder="搜索视频名称、商品名称" maxlength="200"/>
-          <select v-model="projectStatus" class="select" aria-label="项目状态" @change="filterProjects">
-            <option value="all">全部状态</option>
-            <option v-for="(label,value) in projectStatusLabels" :key="value" :value="value">{{ label }}</option>
-          </select>
-          <div class="project-toolbar-actions">
+          <div class="project-search-group">
+            <input v-model="projectSearch" class="input input-md" aria-label="搜索视频或商品名称" placeholder="搜索视频名称、商品名称" maxlength="200"/>
             <button class="btn btn-soft btn-info" type="submit" :disabled="busy||projectLoading">搜索</button>
             <button class="btn btn-primary" type="button" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo">
               {{ pendingImportId?'正在导入…':'＋ 新建视频项目' }}
             </button>
           </div>
+          <select v-model="projectStatus" class="select" aria-label="项目状态" @change="filterProjects">
+            <option value="all">全部状态</option>
+            <option v-for="(label,value) in projectStatusLabels" :key="value" :value="value">{{ label }}</option>
+          </select>
         </form>
       </div>
       <p v-if="pendingImportId" class="hint" role="status">视频正在导入，完成后会自动进入素材与粗剪。</p>
+      <div v-if="projectError" class="alert alert-soft alert-error project-load-error" role="alert">
+        <span>{{ projectError }}</span>
+        <button class="btn btn-sm" type="button" :disabled="projectLoading" @click="retryProjects">重试</button>
+      </div>
       <div class="project-table-scroll" :aria-busy="projectLoading">
         <table class="table table-pin-rows">
           <thead>
@@ -90,8 +95,13 @@ watch(()=>route.query,()=>{
             </tr>
           </tbody>
         </table>
-        <div v-if="!projectPage.items.length" class="empty">
-          {{ projectLoading?'正在加载视频项目…':appliedSearch||projectStatus!=='all'?'没有符合条件的视频项目':'暂无视频项目，点击“新建视频项目”导入视频。' }}
+        <div v-if="!projectPage.items.length" class="project-empty-state">
+          <span v-if="projectLoading" class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
+          <span v-if="projectLoading" role="status">正在加载视频项目…</span>
+          <template v-else-if="!projectError">
+            <strong>{{ appliedSearch||projectStatus!=='all'?'没有符合条件的视频项目':'暂无视频项目' }}</strong>
+            <span>{{ appliedSearch||projectStatus!=='all'?'调整搜索词或状态筛选后再试。':'新建视频项目后会在这里显示。' }}</span>
+          </template>
         </div>
       </div>
       <div class="project-pagination">

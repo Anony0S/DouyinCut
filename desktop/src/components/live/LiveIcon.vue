@@ -29,6 +29,11 @@ const paths: Record<string, string> = {
   upload: 'M12 15V4 M7 9l5-5 5 5 M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
   'sidebar-collapse': 'M15.5 5l-7 7 7 7',
   'sidebar-expand': 'M8.5 5l7 7-7 7',
+  shield: 'M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z M9 12l2 2 4-4',
+  'chevron-down': 'M6 9l6 6 6-6',
+  'chevron-up': 'M18 15l-6-6-6 6',
+  'arrow-down': 'M12 5v14 M6 13l6 6 6-6',
+  wrap: 'M3 6h18 M3 12h15a3 3 0 1 1 0 6h-4 M16 16l-2 2 2 2 M3 18h7',
 }
 </script>
 <template><svg class="live-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.rooms" /></svg></template>

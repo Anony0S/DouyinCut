@@ -18,7 +18,7 @@
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
 | `GET /assets`、`GET /assets/{id}/media` | 素材查询与原素材范围预览 |
 | `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与模型配置，生成的方案保留 prompt_name |
-| `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览、删除单个方案及其本地产物 |
+| `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览（保存时自动为手动从全量 ASR 插入或按句界扩展的同项目片段生成新候选并重映射字幕）、删除单个方案及其本地产物 |
 | `POST /plans/{id}/approve` | 审核保存版本；当前界面不调用 |
 | `POST /plans/{id}/exports` | 只接受 format=mp4，默认 mp4；当前界面不调用 |
 | `POST /plans/{id}/jianying-drafts` | body 包含 revision、可选 cover_id 及 reference_ids（默认空列表）。带封面时 cover_id 必须属于同一视频项目、方案和修订，reference_ids 为弹窗内本地及平台参考图标识，必须属于同一视频项目；所传参考图缺失返回 410。后台为该修订创建新草稿并返回任务 |

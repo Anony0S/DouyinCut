@@ -1,8 +1,58 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, type Asset, type Candidate, type Plan, type Job, type Artifact, type ProjectDraft, type ProjectDetail } from '../api'
+import { ApiError, type Asset, type Candidate, type Clip, type Plan, type Job, type Artifact, type ProjectDraft, type ProjectDetail } from '../api'
 import { projectsApi, type JianyingDraftCover, type ShortFillerFilter } from '../services/projects'
 import { useSessionStore } from './session'
+
+export type TranscriptSentence = { start_us: number; end_us: number; text: string }
+
+export function findExpandTargetSentence(
+  sentences: readonly TranscriptSentence[],
+  clip: Pick<Clip, 'source_start_us' | 'source_end_us'>,
+  direction: 'prev' | 'next',
+): TranscriptSentence | null {
+  if (!sentences.length) return null
+  const ordered = [...sentences].sort((a, b) => (a.start_us - b.start_us) || (a.end_us - b.end_us))
+  if (direction === 'prev') {
+    let best: TranscriptSentence | null = null
+    for (const sentence of ordered) {
+      if (sentence.start_us < clip.source_start_us) {
+        if (!best || sentence.start_us > best.start_us || (sentence.start_us === best.start_us && sentence.end_us > best.end_us)) {
+          best = sentence
+        }
+      }
+    }
+    return best
+  }
+  let best: TranscriptSentence | null = null
+  for (const sentence of ordered) {
+    if (sentence.end_us > clip.source_end_us) {
+      if (!best || sentence.end_us < best.end_us || (sentence.end_us === best.end_us && sentence.start_us < best.start_us)) {
+        best = sentence
+      }
+    }
+  }
+  return best
+}
+
+export function isTranscriptSentenceSelected(
+  sentence: Pick<TranscriptSentence, 'start_us' | 'end_us'>,
+  clips: readonly Pick<Clip, 'source_start_us' | 'source_end_us'>[],
+): boolean {
+  return clips.some(clip => sentence.start_us < clip.source_end_us && sentence.end_us > clip.source_start_us)
+}
+
+export function transcriptTextForSpan(
+  sentences: readonly TranscriptSentence[],
+  startUs: number,
+  endUs: number,
+): string {
+  return sentences
+    .filter(sentence => sentence.start_us < endUs && sentence.end_us > startUs)
+    .sort((a, b) => (a.start_us - b.start_us) || (a.end_us - b.end_us))
+    .map(sentence => sentence.text)
+    .join('\n')
+}
 
 export const useProjectStore=defineStore('project',()=>{
 const projectAnalysis = ref<Job | null>(null)
@@ -17,8 +67,11 @@ const promptId = ref<string | null>('default'), promptName = ref('通用商品�
 const instructions = ref(defaultInstructions), supplement = ref('')
 const targetSeconds = ref(60), toleranceSeconds = ref(15)
 const refreshAsr = ref(false)
-const transcript = ref<{ready:boolean;sentences:{start_us:number;end_us:number;text:string}[]} | null>(null)
+const transcript = ref<{ready:boolean;sentences:TranscriptSentence[]} | null>(null)
 const transcriptVisible = ref(false)
+const transcriptLoading = ref(false)
+let transcriptRequest: { id: number; assetId: string; jobId: string; promise: Promise<boolean> } | null = null
+let transcriptRequestSeq = 0
 const session=useSessionStore()
 
 const selectedPlan = ref<Plan | null>(null)
@@ -75,6 +128,7 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
     toleranceSeconds.value=detail.draft.duration_tolerance_us/1e6
     savedDraft.value=JSON.stringify(currentDraft())
     selectedPlan.value=clonePlan(detail.plans[0]);refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
+    transcriptLoading.value=false;transcriptRequest=null
   }
   if(pendingAnalyzeId.value) {
     const task=detail.jobs.find(job=>job.id===pendingAnalyzeId.value)
@@ -117,6 +171,8 @@ async function refreshAfterCleanup() {
     pendingAnalyzeId.value = ''
     transcript.value = null
     transcriptVisible.value = false
+    transcriptLoading.value = false
+    transcriptRequest = null
   }
 }
 async function saveProjectInfo() {await session.act(async()=>{await persistDraft();session.message='项目资料与剪辑设置已保存'})}
@@ -126,6 +182,7 @@ function checkSwitch(id?: string) {
 function trackRetry(updated: Job) {
   if(updated.kind==='analyze' && updated.payload?.asset_id===assetId.value) {
     pendingAnalyzeId.value=updated.id;transcript.value=null;transcriptVisible.value=false
+    transcriptLoading.value=false;transcriptRequest=null
   }
 }
 async function analyze(shortFillerFilter: ShortFillerFilter | null) { await session.act(async()=>{
@@ -142,8 +199,42 @@ async function analyze(shortFillerFilter: ShortFillerFilter | null) { await sess
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
   }, { refresh_asr: refreshAsr.value, short_filler_filter: shortFillerFilter })
   refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
+  transcriptLoading.value=false;transcriptRequest=null
   pendingAnalyzeId.value=job.id;session.message='已排队：完成全量转写 → 决策模型选择时间区间 → 裁剪拼接预览';await refresh()
 }) }
+async function ensureTranscriptLoaded(): Promise<boolean> {
+  if (transcript.value?.ready) return true
+  const job = latestAnalysis.value
+  const currentAsset = assetId.value
+  if (!job || !currentAsset) return false
+  if (transcriptRequest && transcriptRequest.assetId === currentAsset && transcriptRequest.jobId === job.id) {
+    return transcriptRequest.promise
+  }
+  transcriptLoading.value = true
+  const requestId = ++transcriptRequestSeq
+  const promise = (async () => {
+    try {
+      const loaded = await projectsApi.transcript(job.id)
+      if (assetId.value === currentAsset && latestAnalysis.value?.id === job.id) {
+        transcript.value = loaded
+        return Boolean(loaded.ready)
+      }
+      return false
+    } catch (error) {
+      if (assetId.value === currentAsset) {
+        session.error = error instanceof Error ? error.message : '加载全量转写失败'
+      }
+      return false
+    } finally {
+      if (transcriptRequest?.id === requestId) {
+        transcriptRequest = null
+        transcriptLoading.value = false
+      }
+    }
+  })()
+  transcriptRequest = { id: requestId, assetId: currentAsset, jobId: job.id, promise }
+  return promise
+}
 async function loadTranscript() { await session.act(async()=>{
   const job=latestAnalysis.value
   if(!job) return
@@ -151,6 +242,44 @@ async function loadTranscript() { await session.act(async()=>{
   const loaded=await projectsApi.transcript(job.id)
   if(assetId.value===currentAsset) { transcript.value=loaded;transcriptVisible.value=true }
 }) }
+function expandClipBySentence(index: number, direction: 'prev' | 'next'): boolean {
+  const clips = selectedPlan.value?.clips
+  const sentences = transcript.value?.ready ? transcript.value.sentences : null
+  if (!clips || !sentences?.length || index < 0 || index >= clips.length) return false
+  const clip = clips[index]
+  const target = findExpandTargetSentence(sentences, clip, direction)
+  if (!target) return false
+  if (direction === 'prev') {
+    const nextStart = Math.max(0, target.start_us)
+    if (nextStart >= clip.source_start_us || nextStart >= clip.source_end_us) return false
+    clip.source_start_us = nextStart
+    return true
+  }
+  const maxEnd = activeAsset.value?.duration_us ?? target.end_us
+  const nextEnd = Math.min(maxEnd, target.end_us)
+  if (nextEnd <= clip.source_end_us || nextEnd <= clip.source_start_us) return false
+  clip.source_end_us = nextEnd
+  return true
+}
+function insertTranscriptSentence(sentence: TranscriptSentence): boolean {
+  if (!selectedPlan.value || !activeAsset.value) return false
+  const startUs = Math.max(0, Math.round(sentence.start_us))
+  const endUs = Math.min(activeAsset.value.duration_us, Math.round(sentence.end_us))
+  if (endUs <= startUs) return false
+  const timelineStart = selectedPlan.value.clips.reduce(
+    (sum, clip) => sum + Math.max(0, clip.source_end_us - clip.source_start_us),
+    0,
+  )
+  selectedPlan.value.clips.push({
+    source_asset_id: activeAsset.value.id,
+    source_start_us: startUs,
+    source_end_us: endUs,
+    timeline_start_us: timelineStart,
+    candidate_id: '',
+    audio_gain_db: 0,
+  })
+  return true
+}
 async function createJianyingDraft(plan: Plan, cover?: JianyingDraftCover) {
   let queued = false
   await session.act(async()=>{
@@ -173,6 +302,14 @@ async function savePlan() { await session.act(async()=>{
   selectedPlan.value=await projectsApi.savePlan(plan)
   await refresh(); session.message='修改已保存为新版本'
 }) }
+function restorePlan(): boolean {
+  if(!selectedPlan.value || !planDirty.value) return false
+  const saved=plans.value.find(p=>p.id===selectedPlan.value?.id)
+  if(!saved) return false
+  selectedPlan.value=clonePlan(saved)
+  session.message='已恢复到上次保存的片段方案'
+  return true
+}
 async function deletePlan(id: string) { await session.act(async()=>{
   const removed=plans.value.find(plan=>plan.id===id)
   if(!removed) throw new Error('粗剪方案不存在，请刷新后重试')
@@ -194,8 +331,8 @@ function moveClipTo(from: number, slot: number) {
 function moveClip(index: number, delta: number) { moveClipTo(index,delta<0?index+delta:index+delta+1) }
 
 return {projectAnalysis,savedDraft,assets,candidates,plans,jobs,artifacts,assetId,productName,pendingAnalyzeId,
- defaultInstructions,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,selectedPlan,
+ defaultInstructions,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,transcriptLoading,selectedPlan,
  activeAsset,assetPlans,previewArtifact,planDirty,assetJobs,analyzingAsset,latestAnalysis,
  currentDraft,persistDraft,saveProjectInfo,load,refresh,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
- analyze,loadTranscript,createJianyingDraft,savePlan,deletePlan,moveClip,moveClipTo}
+ analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,createJianyingDraft,savePlan,restorePlan,deletePlan,moveClip,moveClipTo}
 })

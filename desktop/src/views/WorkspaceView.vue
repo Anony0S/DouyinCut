@@ -3,8 +3,8 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { duration, seconds } from '../api'
-import type { Plan } from '../api'
-import { useProjectStore } from '../stores/project'
+import type { Clip, Plan } from '../api'
+import { findExpandTargetSentence, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
 import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
@@ -19,12 +19,12 @@ import { productPlatformApi, isProductPlatformAuthError, isXingdongliAuthError }
 const project=useProjectStore(),session=useSessionStore(),workspace=useWorkspace(),route=useRoute(),router=useRouter()
 const {busy,connected,pendingImportId}=storeToRefs(session)
 const {assetId,activeAsset,productName,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
- latestAnalysis,transcript,transcriptVisible,assetJobs,selectedPlan,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
+ latestAnalysis,transcript,transcriptVisible,transcriptLoading,assetJobs,selectedPlan,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
 const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   plan,
   number: assetPlans.value.length - index,
 })))
-const {analyze,loadTranscript,saveProjectInfo,savePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
+const {analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,saveProjectInfo,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
 const filterShortFillers = ref(false)
 const fillerMaxChars = ref<number | ''>(5)
 const fillerMaxSeconds = ref<number | ''>(1)
@@ -238,25 +238,87 @@ async function toggleTranscript() {
   await loadTranscript()
 }
 function stopSourcePlayback() {cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause()}
-async function playClip(index: number) {
-  const clip=selectedPlan.value?.clips[index]
-  if(!clip) return
+async function playSourceRange(sourceAssetId: string, startUs: number, endUs: number) {
   stopSourcePlayback()
-  mediaUrl.value=`/api/v1/assets/${clip.source_asset_id}/media`
+  mediaUrl.value=`/api/v1/assets/${sourceAssetId}/media`
   await nextTick()
   const audioStartUs=activeAsset.value?.audio_start_us??0
   const mediaStartUs=Math.min(audioStartUs,activeAsset.value?.video_start_us??0)
-  const clipStartSeconds=Math.max(0,(clip.source_start_us+audioStartUs-mediaStartUs)/1e6)
-  const clipEndSeconds=Math.max(clipStartSeconds,(clip.source_end_us+audioStartUs-mediaStartUs)/1e6)
+  const clipStartSeconds=Math.max(0,(startUs+audioStartUs-mediaStartUs)/1e6)
+  const clipEndSeconds=Math.max(clipStartSeconds,(endUs+audioStartUs-mediaStartUs)/1e6)
   const seek=()=>{if(video.value){video.value.currentTime=clipStartSeconds;void video.value.play().catch(()=>{})}}
   const stop=()=>{if(video.value&&video.value.currentTime>=clipEndSeconds){video.value.pause();stopSourcePlayback()}}
   cleanupPlayback=()=>{video.value?.removeEventListener('timeupdate',stop);video.value?.removeEventListener('loadedmetadata',seek)}
   video.value?.addEventListener('timeupdate',stop)
-  if(video.value?.readyState&&video.value.currentSrc.endsWith(`/assets/${clip.source_asset_id}/media`)) seek()
+  if(video.value?.readyState&&video.value.currentSrc.endsWith(`/assets/${sourceAssetId}/media`)) seek()
   else video.value?.addEventListener('loadedmetadata',seek,{once:true})
+}
+async function playClip(index: number) {
+  const clip=selectedPlan.value?.clips[index]
+  if(!clip) return
+  await playSourceRange(clip.source_asset_id,clip.source_start_us,clip.source_end_us)
+}
+async function playTranscriptSentence(sentence: TranscriptSentence) {
+  if(!activeAsset.value) return
+  await playSourceRange(activeAsset.value.id,sentence.start_us,sentence.end_us)
 }
 
 function clipEvidence(id: string) {return project.candidates.find(c=>c.id===id)}
+const clipLocalKeys = new WeakMap<Clip, number>()
+let nextClipLocalKey = 1
+function clipIdentityKey(clip: Clip): string {
+  if (clip.candidate_id) return clip.candidate_id
+  let localId = clipLocalKeys.get(clip)
+  if (!localId) {
+    localId = nextClipLocalKey++
+    clipLocalKeys.set(clip, localId)
+  }
+  return `manual-${localId}`
+}
+function clipDialogueText(clip: Clip): string {
+  const candidate = clip.candidate_id ? clipEvidence(clip.candidate_id) : undefined
+  const rangeChanged = !candidate
+    || clip.source_start_us !== candidate.start_us
+    || clip.source_end_us !== candidate.end_us
+  if (transcript.value?.ready && rangeChanged) {
+    const liveText = transcriptTextForSpan(transcript.value.sentences, clip.source_start_us, clip.source_end_us)
+    if (liveText) return liveText
+  }
+  return candidate?.evidence || ''
+}
+function canExpandClip(clip: Clip, direction: 'prev' | 'next'): boolean {
+  if (!latestAnalysis.value) return false
+  if (!transcript.value) return true
+  if (!transcript.value.ready) return false
+  return Boolean(findExpandTargetSentence(transcript.value.sentences, clip, direction))
+}
+async function expandClip(index: number, direction: 'prev' | 'next') {
+  if (busy.value || transcriptLoading.value || !selectedPlan.value?.clips[index]) return
+  if (!transcript.value?.ready) {
+    const ready = await ensureTranscriptLoaded()
+    if (!ready) {
+      if (!session.error) session.message = '全量转写尚未完成，暂时无法按句扩展'
+      return
+    }
+  }
+  const expanded = expandClipBySentence(index, direction)
+  if (!expanded) {
+    session.message = direction === 'prev' ? '已到达首句边界，前面没有可扩句子' : '已到达末句边界，后面没有可扩句子'
+  }
+}
+function isSentenceSelected(sentence: TranscriptSentence): boolean {
+  return isTranscriptSentenceSelected(sentence, selectedPlan.value?.clips ?? [])
+}
+const selectedTranscriptCount = computed(() => {
+  if (!transcript.value?.ready || !selectedPlan.value) return 0
+  return transcript.value.sentences.filter(line => isTranscriptSentenceSelected(line, selectedPlan.value!.clips)).length
+})
+function addTranscriptSentence(sentence: TranscriptSentence) {
+  if (busy.value) return
+  if (insertTranscriptSentence(sentence)) {
+    session.message = '已加入入选片段，请点击保存调整'
+  }
+}
 function selectPlan(plan: Plan) {
   if(plan.id===selectedPlan.value?.id) return
   if(planDirty.value&&!window.confirm('当前方案有未保存的片段调整，切换后将丢失这些调整。继续切换吗？')) return
@@ -385,7 +447,42 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
             </div>
             <p class="hint">每 2 分钟上传识别，完成整个视频的带时间戳对话后统一决策，按选中的时间区间裁剪并拼接。</p>
             <button v-if="latestAnalysis" class="secondary" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible?'收起全量 ASR 对话与时间戳':'查看全量 ASR 对话与时间戳' }}</button>
-            <div v-if="transcriptVisible" class="transcript-list"><p v-if="!transcript?.ready" class="hint">全量转写尚未完成，请稍后再次查看。</p><template v-else><p class="hint">共 {{ transcript.sentences.length }} 条口播。</p><p v-for="(line,index) in transcript.sentences" :key="index"><strong>{{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</strong><br/>{{ line.text }}</p></template></div>
+            <div v-if="transcriptVisible" class="transcript-list">
+              <p v-if="!transcript?.ready" class="hint">全量转写尚未完成，请稍后再次查看。</p>
+              <template v-else>
+                <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70">
+                  <span>共 {{ transcript.sentences.length }} 条口播<template v-if="selectedPlan"> · 已入选 {{ selectedTranscriptCount }} 条</template></span>
+                  <span class="text-[11px] text-base-content/60">点击时间试听</span>
+                </div>
+                <div class="flex flex-col gap-2">
+                  <div
+                    v-for="(line,index) in transcript.sentences"
+                    :key="`${line.start_us}-${line.end_us}-${index}`"
+                    class="rounded-field border border-base-300 border-l-4 px-2.5 py-2 transition-colors"
+                    :class="isSentenceSelected(line) ? 'border-l-primary bg-primary/10' : 'border-l-transparent bg-base-100/80'"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 font-semibold tabular-nums text-base-content"
+                        :disabled="busy || !activeAsset"
+                        title="定位左侧原素材播放器试听该句"
+                        @click="playTranscriptSentence(line)"
+                      >▶ {{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</button>
+                      <span v-if="isSentenceSelected(line)" class="badge badge-soft badge-primary badge-xs">已入选</span>
+                      <button
+                        v-else-if="selectedPlan"
+                        type="button"
+                        class="btn btn-soft btn-primary btn-xs"
+                        :disabled="busy"
+                        @click="addTranscriptSentence(line)"
+                      >+ 加入片段</button>
+                    </div>
+                    <div class="mt-1 text-xs leading-relaxed text-base-content/90 break-words">{{ line.text }}</div>
+                  </div>
+                </div>
+              </template>
+            </div>
             </div>
             <section v-if="assetJobs.length" class="asset-task-list" aria-label="当前项目任务">
             <h2>任务状态</h2>
@@ -459,13 +556,32 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
                 <div class="clip-list-heading"><h3>入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3><span>从上到下依次拼接 · 可拖动排序</span></div>
                 <template v-if="selectedPlan">
                   <div ref="clipList" class="roughcut-clip-list" :class="{'is-reordering':clipDrag}">
-                    <article v-for="(clip,index) in selectedPlan.clips" :key="`${selectedPlan.id}:${clip.candidate_id}`" :ref="element => setClipElement(index,element)" class="roughcut-clip" :class="{'is-dragging':clipDrag?.from===index,'drop-before':dropSlot===index,'drop-after':dropSlot===selectedPlan.clips.length&&index===selectedPlan.clips.length-1}">
+                    <article v-for="(clip,index) in selectedPlan.clips" :key="`${selectedPlan.id}:${clipIdentityKey(clip)}`" :ref="element => setClipElement(index,element)" class="roughcut-clip" :class="{'is-dragging':clipDrag?.from===index,'drop-before':dropSlot===index,'drop-after':dropSlot===selectedPlan.clips.length&&index===selectedPlan.clips.length-1}">
                       <div class="clip-heading"><div class="clip-identity"><button type="button" class="clip-drag-handle" :disabled="busy||selectedPlan.clips.length<2" :aria-label="`拖动片段 ${index+1} 调整顺序`" title="拖动调整顺序；聚焦后可用上下方向键移动" @pointerdown="startClipDrag(index,$event)" @pointermove="moveClipDrag" @pointerup="endClipDrag" @pointercancel="endClipDrag" @lostpointercapture="endClipDrag" @keydown="moveClipWithKey(index,$event)"><svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true"><circle cx="2.5" cy="3" r="1.3"/><circle cx="7.5" cy="3" r="1.3"/><circle cx="2.5" cy="8" r="1.3"/><circle cx="7.5" cy="8" r="1.3"/><circle cx="2.5" cy="13" r="1.3"/><circle cx="7.5" cy="13" r="1.3"/></svg></button><span class="clip-number">{{ String(index+1).padStart(2,'0') }}</span><div><h3>片段 {{ index+1 }}</h3><span class="clip-source-time">{{ seconds(clip.source_start_us) }}–{{ seconds(clip.source_end_us) }} 秒 <span>· {{ seconds(clip.source_end_us-clip.source_start_us) }} 秒</span></span></div></div><button class="secondary clip-play" @click="playClip(index)">▶ 源片段</button></div>
-                      <details class="clip-dialogue"><summary><span class="clip-dialogue-excerpt">{{ clipEvidence(clip.candidate_id)?.evidence || '暂无口播文本' }}</span><span class="clip-dialogue-toggle">展开</span></summary><p class="transcript-evidence">{{ clipEvidence(clip.candidate_id)?.evidence }}</p></details>
-                      <div class="clip-edit-row"><div class="clip-time-fields"><label :for="`clip-start-${clip.candidate_id}`" title="开始时间，单位：秒">开始<input :id="`clip-start-${clip.candidate_id}`" :value="clip.source_start_us/1e6" type="number" step="0.1" @change="clip.source_start_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label><label :for="`clip-end-${clip.candidate_id}`" title="结束时间，单位：秒">结束<input :id="`clip-end-${clip.candidate_id}`" :value="clip.source_end_us/1e6" type="number" step="0.1" @change="clip.source_end_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label></div><div class="roughcut-clip-actions"><button class="secondary" :disabled="index===0" :aria-label="`上移片段 ${index+1}`" title="上移" @click="moveClip(index,-1)">↑</button><button class="secondary" :disabled="index===selectedPlan.clips.length-1" :aria-label="`下移片段 ${index+1}`" title="下移" @click="moveClip(index,1)">↓</button><ConfirmPopover :title="`移除片段 ${index+1}？`" :message="clipRemoveMessage(index)" confirm-label="确定移除" :confirm-action="() => removeClip(index)" :disabled="busy || selectedPlan.clips.length===1" v-slot="{ open, expanded, popoverId }"><button class="secondary clip-remove" :disabled="busy || selectedPlan.clips.length===1" :aria-label="`移除片段 ${index+1}`" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">移除</button></ConfirmPopover></div></div>
+                      <details class="clip-dialogue"><summary><span class="clip-dialogue-excerpt">{{ clipDialogueText(clip) || '暂无口播文本' }}</span><span class="clip-dialogue-toggle">展开</span></summary><p class="transcript-evidence">{{ clipDialogueText(clip) || '暂无口播文本' }}</p></details>
+                      <div class="clip-edit-row"><div class="clip-time-fields"><label :for="`clip-start-${clipIdentityKey(clip)}`" title="开始时间，单位：秒">开始<input :id="`clip-start-${clipIdentityKey(clip)}`" :value="clip.source_start_us/1e6" type="number" step="0.1" @change="clip.source_start_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label><label :for="`clip-end-${clipIdentityKey(clip)}`" title="结束时间，单位：秒">结束<input :id="`clip-end-${clipIdentityKey(clip)}`" :value="clip.source_end_us/1e6" type="number" step="0.1" @change="clip.source_end_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label></div><div class="roughcut-clip-actions"><button class="secondary" :disabled="index===0" :aria-label="`上移片段 ${index+1}`" title="上移" @click="moveClip(index,-1)">↑</button><button class="secondary" :disabled="index===selectedPlan.clips.length-1" :aria-label="`下移片段 ${index+1}`" title="下移" @click="moveClip(index,1)">↓</button><ConfirmPopover :title="`移除片段 ${index+1}？`" :message="clipRemoveMessage(index)" confirm-label="确定移除" :confirm-action="() => removeClip(index)" :disabled="busy || selectedPlan.clips.length===1" v-slot="{ open, expanded, popoverId }"><button class="secondary clip-remove" :disabled="busy || selectedPlan.clips.length===1" :aria-label="`移除片段 ${index+1}`" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">移除</button></ConfirmPopover></div></div>
+                      <div v-if="latestAnalysis" class="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            :disabled="busy || transcriptLoading || !canExpandClip(clip, 'prev')"
+                            :title="canExpandClip(clip, 'prev') ? '向前扩展一句 ASR 口播' : '已到首句边界，前面没有可扩句子'"
+                            @click="expandClip(index, 'prev')"
+                          >← 前扩一句</button>
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            :disabled="busy || transcriptLoading || !canExpandClip(clip, 'next')"
+                            :title="canExpandClip(clip, 'next') ? '向后扩展一句 ASR 口播' : '已到末句边界，后面没有可扩句子'"
+                            @click="expandClip(index, 'next')"
+                          >后扩一句 →</button>
+                        </div>
+                        <span v-if="!clip.candidate_id" class="badge badge-soft badge-primary badge-xs">ASR 新增</span>
+                      </div>
                     </article>
                   </div>
-                  <div class="roughcut-editor-footer"><p class="hint" :class="{'unsaved-hint':planDirty}">{{ planDirty?'有未保存的调整，保存后会重新生成预览。':'可调整切点、顺序，或移除不需要的片段。' }}</p><div class="roughcut-save-actions"><button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button><button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button><button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog">生成带封面剪映草稿</button></div></div>
+                  <div class="roughcut-editor-footer"><p class="hint" :class="{'unsaved-hint':planDirty}">{{ planDirty?'有未保存的调整，保存后会重新生成预览；也可恢复到已保存版本。':'可调整切点、顺序，或移除不需要的片段。' }}</p><div class="roughcut-save-actions"><button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button><button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button><button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button><button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog">生成带封面剪映草稿</button></div></div>
                 </template>
                 <div v-else class="empty editor-empty">填写商品资料和剪辑要求<br/>分析完成后，入选片段会显示在这里</div>
               </div>

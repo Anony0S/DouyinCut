@@ -39,6 +39,7 @@ from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt
                                        set_default_editing_prompt)
 from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
                                delete_plan, delete_project, job_summary, job_status_revision, project_detail, project_list, save_draft)
+from .projects.plan_editing import prepare_plan_for_save
 from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
 from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
@@ -1070,6 +1071,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         previous = store.get("plan", plan_id)
         if previous["revision"] != body.revision:
             raise HTTPException(409, "方案已被其他操作更新，请刷新后重试")
+        body = prepare_plan_for_save(store, Plan.model_validate(previous), body)
         plan_dependencies(body)
         asset_ids = list({clip.source_asset_id for clip in body.clips})
         with store.connection() as conn:

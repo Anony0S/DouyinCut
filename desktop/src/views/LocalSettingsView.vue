@@ -3,9 +3,45 @@ import { nextTick, onUnmounted, ref } from "vue";
 import { api } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
 import JianyingDraftsSetting from "../components/JianyingDraftsSetting.vue";
+import LiveIcon from "../components/live/LiveIcon.vue";
 import SoftwareUpdate from "../components/SoftwareUpdate.vue";
 import StorageCleanupSection from "../components/StorageCleanupSection.vue";
 import WindowSettings from "../components/WindowSettings.vue";
+
+declare const __APP_VERSION__: string;
+const appVersion = __APP_VERSION__;
+
+const localSections = [
+  { id: "appearance", label: "外观与显示", icon: "sun" },
+  { id: "window", label: "窗口与启动", icon: "window" },
+  { id: "jianying", label: "剪映设置", icon: "sliders" },
+  { id: "storage", label: "存储与目录", icon: "folder" },
+  { id: "update", label: "软件更新", icon: "download" },
+] as const;
+type LocalSectionId = (typeof localSections)[number]["id"];
+const activeSection = ref<LocalSectionId>("appearance");
+const subtitleDirty = ref(false);
+const hasUpdateAvailable = ref(false);
+const workDirPath = ref("");
+
+function onLocalTabKeydown(event: KeyboardEvent, index: number) {
+  const nextIndex =
+    event.key === "ArrowRight"
+      ? (index + 1) % localSections.length
+      : event.key === "ArrowLeft"
+        ? (index - 1 + localSections.length) % localSections.length
+        : event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? localSections.length - 1
+            : -1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  activeSection.value = localSections[nextIndex].id;
+  (event.currentTarget as HTMLElement).parentElement
+    ?.querySelectorAll<HTMLButtonElement>("[role='tab']")
+    [nextIndex]?.focus();
+}
 
 type TauriInternals = {
   invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -72,44 +108,155 @@ async function openWorkDirectory() {
 
 <template>
   <section class="local-settings-page mx-auto w-full min-w-0 max-w-[768px] pb-8">
-    <div class="page-heading">
-      <h1>本地设置</h1>
-      <p class="page-subtitle">管理界面外观、窗口启动行为、本地目录与软件更新。</p>
+    <div class="local-page-heading">
+      <div class="min-w-0">
+        <h1>本地设置</h1>
+        <p class="page-subtitle">管理界面外观、窗口启动行为、剪映草稿、工作目录与软件更新。</p>
+      </div>
+      <div class="local-version-pill">
+        <LiveIcon name="server" />
+        <span>DouyinCut v{{ appVersion }}</span>
+      </div>
     </div>
 
-    <div class="space-y-6">
-      <AppearanceSettings />
+    <div class="settings-tabs local-settings-tabs" role="tablist" aria-label="本地设置">
+      <button
+        v-for="(section, index) in localSections"
+        :id="`local-tab-${section.id}`"
+        :key="section.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeSection === section.id"
+        :aria-controls="`local-panel-${section.id}`"
+        :tabindex="activeSection === section.id ? 0 : -1"
+        :class="{ active: activeSection === section.id }"
+        @click="activeSection = section.id"
+        @keydown="onLocalTabKeydown($event, index)">
+        <LiveIcon :name="section.icon" />
+        <span>{{ section.label }}</span>
+        <span
+          v-if="section.id === 'jianying' && subtitleDirty"
+          class="local-tab-dot bg-warning"
+          title="字幕样式有未保存的更改"
+          aria-hidden="true"></span>
+        <span
+          v-else-if="section.id === 'update' && hasUpdateAvailable"
+          class="local-tab-dot bg-primary"
+          title="发现新版本"
+          aria-hidden="true"></span>
+      </button>
+    </div>
 
-      <WindowSettings />
+    <div class="local-settings-panels">
+      <section
+        id="local-panel-appearance"
+        v-show="activeSection === 'appearance'"
+        role="tabpanel"
+        aria-labelledby="local-tab-appearance"
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon" aria-hidden="true">
+              <LiveIcon name="sun" />
+            </div>
+            <div class="min-w-0">
+              <h2>外观与显示</h2>
+              <p>主题与缩放同步应用于主窗口、星动力商品窗口及独立弹窗，更改后即时生效。</p>
+            </div>
+          </div>
+        </div>
+        <AppearanceSettings />
+      </section>
 
-      <section class="local-settings-group" aria-labelledby="storage-group-title">
-        <div class="local-group-header">
-          <h2 id="storage-group-title" class="local-group-title">路径与存储</h2>
+      <section
+        id="local-panel-window"
+        v-show="activeSection === 'window'"
+        role="tabpanel"
+        aria-labelledby="local-tab-window"
+        class="settings-card">
+        <WindowSettings />
+      </section>
+
+      <section
+        id="local-panel-jianying"
+        v-show="activeSection === 'jianying'"
+        role="tabpanel"
+        aria-labelledby="local-tab-jianying"
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-cover" aria-hidden="true">
+              <LiveIcon name="sliders" />
+            </div>
+            <div class="min-w-0">
+              <h2>剪映设置</h2>
+              <p>配置剪映专业版草稿写入目录，并可视化调整新建草稿的默认文字轨样式。</p>
+            </div>
+          </div>
         </div>
         <ul class="list local-settings-list">
-          <JianyingDraftsSetting />
+          <JianyingDraftsSetting @unsaved-change="subtitleDirty = $event" />
+        </ul>
+      </section>
 
+      <section
+        id="local-panel-storage"
+        v-show="activeSection === 'storage'"
+        role="tabpanel"
+        aria-labelledby="local-tab-storage"
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-oss" aria-hidden="true">
+              <LiveIcon name="folder" />
+            </div>
+            <div class="min-w-0">
+              <h2>存储与目录</h2>
+              <p>管理工作数据目录位置，查看各类业务文件占用并按时间安全清理。</p>
+            </div>
+          </div>
+        </div>
+        <ul class="list local-settings-list">
           <li class="list-row">
             <div class="local-setting-copy">
               <h3>工作目录管理</h3>
               <p>打开当前工作数据目录，或重新选择存储位置（需要重启应用）。</p>
             </div>
             <div class="local-setting-actions">
-              <button class="btn btn-sm btn-outline" type="button" @click="openWorkDirectory">打开目录</button>
-              <button class="btn btn-sm btn-outline" type="button" @click="changeWorkDirectory">更换目录</button>
+              <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="openWorkDirectory">打开目录</button>
+              <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="changeWorkDirectory">更换目录</button>
+            </div>
+            <div
+              v-if="workDirPath"
+              class="local-setting-extra flex items-center gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5">
+              <span class="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+              <span class="min-w-0 break-all font-mono text-xs text-base-content">{{ workDirPath }}</span>
             </div>
           </li>
 
-          <StorageCleanupSection />
+          <StorageCleanupSection @work-dir-change="workDirPath = $event" />
         </ul>
       </section>
 
-      <section class="local-settings-group" aria-labelledby="update-group-title">
-        <div class="local-group-header">
-          <h2 id="update-group-title" class="local-group-title">软件更新</h2>
+      <section
+        id="local-panel-update"
+        v-show="activeSection === 'update'"
+        role="tabpanel"
+        aria-labelledby="local-tab-update"
+        class="settings-card">
+        <div class="settings-card-header">
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-platform" aria-hidden="true">
+              <LiveIcon name="download" />
+            </div>
+            <div class="min-w-0">
+              <h2>软件更新</h2>
+              <p>从 GitHub Releases 手动检查正式版更新，下载校验后安全覆盖安装。</p>
+            </div>
+          </div>
         </div>
         <ul class="list local-settings-list">
-          <SoftwareUpdate />
+          <SoftwareUpdate @update-available="hasUpdateAvailable = $event" />
         </ul>
       </section>
     </div>
@@ -141,11 +288,16 @@ async function openWorkDirectory() {
 </template>
 
 <style scoped>
-.page-heading {
-  margin-bottom: 20px;
+.local-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 18px;
 }
 
-.page-heading h1 {
+.local-page-heading h1 {
   margin: 0;
   font-size: 22px;
   font-weight: 650;
@@ -159,28 +311,45 @@ async function openWorkDirectory() {
   line-height: 1.5;
 }
 
-:deep(.local-group-header) {
-  display: flex;
+.local-version-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-  padding: 0 2px;
+  gap: 6px;
+  flex: none;
+  margin-top: 2px;
+  padding: 5px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 9999px;
+  background: var(--color-base-100);
+  color: var(--text-secondary);
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-:deep(.local-group-title) {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
+.local-version-pill .live-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--color-primary);
+}
+
+.local-settings-tabs {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.local-tab-dot {
+  flex: none;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 9999px;
 }
 
 :deep(.local-settings-list) {
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--color-base-100);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 :deep(.local-settings-list .list-row) {
@@ -189,7 +358,7 @@ async function openWorkDirectory() {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px 20px;
-  padding: 16px 20px;
+  padding: 16px 22px;
 }
 
 :deep(.local-settings-list .list-row > *) {
@@ -219,7 +388,7 @@ async function openWorkDirectory() {
 :deep(.local-setting-copy p) {
   margin: 4px 0 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.55;
 }
 
@@ -249,6 +418,12 @@ async function openWorkDirectory() {
   font-size: 13px;
   line-height: 1.65;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .local-settings-tabs {
+    display: flex;
+  }
 }
 
 @media (max-width: 620px) {

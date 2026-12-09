@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { desktopUpdatesAvailable, updateCommand, type UpdateStatus } from '../services/updates'
+
+const emit = defineEmits<{ updateAvailable: [available: boolean] }>()
 
 declare const __APP_VERSION__: string
 const appVersion = __APP_VERSION__
@@ -11,6 +13,7 @@ const status = ref<UpdateStatus | null>(null), error = ref(''), commandBusy = re
 const busy = computed(() => commandBusy.value || ['checking', 'downloading', 'installing'].includes(status.value?.phase || ''))
 const percent = computed(() => status.value?.totalBytes ? Math.min(100, Math.floor(status.value.downloadedBytes / status.value.totalBytes * 100)) : 0)
 const canDownload = computed(() => status.value?.hasUpdate && !busy.value && status.value.phase !== 'ready')
+watch(() => Boolean(status.value?.hasUpdate), (available) => { emit('updateAvailable', available) }, { immediate: true })
 const notesMarkdown = new MarkdownIt({ html: false, breaks: true })
 // Keep release notes readable without navigating the workbench or loading remote media.
 notesMarkdown.renderer.rules.link_open = () => ''
@@ -64,11 +67,11 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
       <p v-else-if="development">开发模式可以检查和下载更新，安装请使用正式安装版。</p>
     </div>
     <div class="local-setting-actions">
-      <button class="btn btn-sm btn-outline" type="button" :disabled="!desktop || busy" @click="perform('check_for_update')">
+      <button class="btn btn-sm btn-outline settings-btn-outline" type="button" :disabled="!desktop || busy" @click="perform('check_for_update')">
         {{ status?.phase === 'checking' ? '检查中…' : '检查更新' }}
       </button>
       <button v-if="canDownload" class="btn btn-sm btn-primary" type="button" @click="perform('download_update')">下载 v{{ status?.latestVersion }}</button>
-      <button v-if="status?.phase === 'downloading'" class="btn btn-sm btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
+      <button v-if="status?.phase === 'downloading'" class="btn btn-sm btn-outline settings-btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
       <button v-if="status?.phase === 'ready'" class="btn btn-sm btn-primary" type="button" :disabled="development || busy" @click="install">退出并安装</button>
     </div>
     <div

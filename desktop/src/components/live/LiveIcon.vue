@@ -40,6 +40,10 @@ const paths: Record<string, string> = {
   database: 'M5 6a7 3 0 1 0 14 0a7 3 0 1 0 -14 0 M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6 M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6',
   qrcode: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h3v3h-3z M20 14v6 M14 20h6',
   info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 10v6 M12 7h.01',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4',
+  window: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M3 9h18 M7.5 6.5h.01 M10.5 6.5h.01',
+  sliders: 'M4 6h16 M4 12h10 M4 18h14 M18 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
+  download: 'M12 4v12 M7 11l5 5 5-5 M5 20h14',
 }
 </script>
 <template><svg class="live-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.rooms" /></svg></template>

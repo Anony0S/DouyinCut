@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api } from "../api";
+
+const emit = defineEmits<{
+  unsavedChange: [dirty: boolean];
+}>();
+
+const TEXT_COLOR_SWATCHES = [
+  { hex: "#ffffff", label: "纯白" },
+  { hex: "#ffe066", label: "暖黄" },
+  { hex: "#7dd3fc", label: "浅蓝" },
+  { hex: "#111827", label: "深黑" },
+] as const;
 
 type JianyingDraftsStatus = {
   configured_dir: string | null;
@@ -162,6 +173,10 @@ const styleHasUnsavedChanges = computed(() => {
   return !stylesEqual(styleDraft.value, savedStyle.value);
 });
 
+watch(styleHasUnsavedChanges, (dirty) => {
+  emit("unsavedChange", dirty);
+}, { immediate: true });
+
 const canResetSubtitleStyle = computed(() => {
   if (styleLoading.value || styleBusy.value || !savedStyle.value) return false;
   return styleHasUnsavedChanges.value || !savedStyle.value.is_default;
@@ -276,6 +291,15 @@ function updateColorField(field: ColorStyleField, event: Event) {
   styleDraft.value = {
     ...styleDraft.value,
     [field]: value,
+  };
+}
+
+function pickColorSwatch(field: ColorStyleField, hex: string) {
+  if (styleBusy.value) return;
+  styleError.value = "";
+  styleDraft.value = {
+    ...styleDraft.value,
+    [field]: hex.toLowerCase(),
   };
 }
 
@@ -425,14 +449,14 @@ async function resetToAuto() {
 
     <div class="local-setting-actions">
       <button
-        class="btn btn-sm btn-outline"
+        class="btn btn-sm btn-outline settings-btn-outline"
         type="button"
         :disabled="loading || busy || !status?.exists"
         @click="openDirectory">
         打开目录
       </button>
       <button
-        class="btn btn-sm btn-outline"
+        class="btn btn-sm btn-outline settings-btn-outline"
         type="button"
         :disabled="loading || busy"
         @click="pickDirectory">
@@ -457,7 +481,7 @@ async function resetToAuto() {
     </div>
 
     <div
-      class="local-setting-extra rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5"
+      class="local-setting-extra rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5"
       aria-live="polite">
       <p v-if="loading" class="m-0 text-xs text-base-content/60">正在读取剪映草稿目录…</p>
       <template v-else-if="status">
@@ -510,9 +534,9 @@ async function resetToAuto() {
         <h3>剪映草稿字幕样式</h3>
         <span
           v-if="styleHasUnsavedChanges"
-          class="inline-flex items-center gap-1.5 text-xs font-medium text-warning"
+          class="badge badge-soft badge-warning badge-sm gap-1.5"
           data-testid="subtitle-unsaved-indicator">
-          <span class="size-2 rounded-full bg-warning" aria-hidden="true"></span>
+          <span class="size-1.5 rounded-full bg-warning" aria-hidden="true"></span>
           未保存更改
         </span>
         <span
@@ -547,17 +571,23 @@ async function resetToAuto() {
     </div>
 
     <div
-      class="local-setting-extra rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-3"
+      class="local-setting-extra rounded-[10px] border border-[var(--app-border)] bg-[var(--surface-soft)] p-3.5"
       aria-live="polite">
       <p v-if="styleLoading" class="m-0 text-xs text-base-content/60">正在读取剪映字幕样式…</p>
       <div v-else class="space-y-3.5">
         <div
-          class="relative h-36 overflow-hidden rounded-lg border border-white/10 bg-gradient-to-b from-[#11151d] via-[#191f2b] to-[#0e1118] select-none sm:h-40"
+          class="subtitle-preview-stage relative h-38 overflow-hidden rounded-[9px] border border-white/10 select-none sm:h-40"
           data-testid="subtitle-preview-stage">
           <div class="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-white/10" aria-hidden="true"></div>
-          <span class="pointer-events-none absolute top-2 left-2.5 text-[11px] text-white/45">
-            画面预览 · {{ positionHint }}（Y {{ formatTransformY(styleDraft.transform_y) }}）
-          </span>
+          <div class="pointer-events-none absolute inset-x-6 inset-y-3.5 rounded-md border border-dashed border-white/10" aria-hidden="true"></div>
+          <div class="pointer-events-none absolute inset-x-2.5 top-2 flex items-center justify-between gap-2">
+            <span class="rounded-full border border-white/10 bg-black/45 px-2.5 py-0.5 font-mono text-[11px] text-white/75">
+              画面预览 · {{ positionHint }}（Y {{ formatTransformY(styleDraft.transform_y) }}）
+            </span>
+            <span class="hidden rounded-full border border-white/10 bg-black/45 px-2 py-0.5 font-mono text-[10.5px] text-white/55 sm:inline">
+              安全区参考
+            </span>
+          </div>
           <div
             class="absolute inset-x-4 flex -translate-y-1/2 justify-center"
             :style="{ top: previewCaptionStyle.top }"
@@ -578,11 +608,11 @@ async function resetToAuto() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2">
-          <div class="space-y-1.5">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div class="subtitle-control-tile">
             <div class="flex items-center justify-between gap-2 text-xs">
-              <label for="jy-subtitle-font-size" class="font-medium text-base-content">字号</label>
-              <span class="font-mono text-base-content/75" data-testid="subtitle-font-size-value">
+              <label for="jy-subtitle-font-size" class="m-0 font-medium text-base-content">字号</label>
+              <span class="subtitle-val-pill" data-testid="subtitle-font-size-value">
                 {{ styleDraft.font_size.toFixed(1) }}
               </span>
             </div>
@@ -598,10 +628,10 @@ async function resetToAuto() {
               @input="updateNumericField('font_size', $event)" />
           </div>
 
-          <div class="space-y-1.5">
+          <div class="subtitle-control-tile">
             <div class="flex items-center justify-between gap-2 text-xs">
-              <label for="jy-subtitle-transform-y" class="font-medium text-base-content">垂直位置（Y 偏移）</label>
-              <span class="font-mono text-base-content/75" data-testid="subtitle-transform-y-value">
+              <label for="jy-subtitle-transform-y" class="m-0 font-medium text-base-content">垂直位置（Y 偏移）</label>
+              <span class="subtitle-val-pill" data-testid="subtitle-transform-y-value">
                 {{ formatTransformY(styleDraft.transform_y) }} · {{ positionHint }}
               </span>
             </div>
@@ -617,26 +647,41 @@ async function resetToAuto() {
               @input="updateNumericField('transform_y', $event)" />
           </div>
 
-          <div class="flex items-center justify-between gap-3">
-            <label for="jy-subtitle-text-color" class="text-xs font-medium text-base-content">文字颜色</label>
-            <div class="flex items-center gap-2">
-              <input
-                id="jy-subtitle-text-color"
-                type="color"
-                class="h-7 w-9 cursor-pointer rounded border border-[var(--app-border)] bg-transparent p-0.5"
-                :value="styleDraft.text_color"
-                :disabled="styleBusy"
-                @input="updateColorField('text_color', $event)" />
-              <span class="w-16 text-right font-mono text-xs uppercase text-base-content/80" data-testid="subtitle-text-color-hex">
+          <div class="subtitle-control-tile">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <label for="jy-subtitle-text-color" class="m-0 font-medium text-base-content">文字颜色</label>
+              <span class="subtitle-val-pill uppercase" data-testid="subtitle-text-color-hex">
                 {{ styleDraft.text_color }}
               </span>
             </div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <button
+                  v-for="swatch in TEXT_COLOR_SWATCHES"
+                  :key="swatch.hex"
+                  type="button"
+                  class="subtitle-swatch"
+                  :class="{ active: styleDraft.text_color.toLowerCase() === swatch.hex }"
+                  :style="{ backgroundColor: swatch.hex }"
+                  :title="swatch.label"
+                  :aria-label="`使用${swatch.label}文字颜色`"
+                  :disabled="styleBusy"
+                  @click="pickColorSwatch('text_color', swatch.hex)"></button>
+              </div>
+              <input
+                id="jy-subtitle-text-color"
+                type="color"
+                class="h-6 w-8 cursor-pointer rounded border border-[var(--app-border)] bg-transparent p-0.5"
+                :value="styleDraft.text_color"
+                :disabled="styleBusy"
+                @input="updateColorField('text_color', $event)" />
+            </div>
           </div>
 
-          <div class="space-y-1.5">
+          <div class="subtitle-control-tile">
             <div class="flex items-center justify-between gap-2 text-xs">
-              <label for="jy-subtitle-max-chars" class="font-medium text-base-content">单行字数上限</label>
-              <span class="font-mono text-base-content/75" data-testid="subtitle-max-chars-value">
+              <label for="jy-subtitle-max-chars" class="m-0 font-medium text-base-content">单行字数上限</label>
+              <span class="subtitle-val-pill" data-testid="subtitle-max-chars-value">
                 {{ maxCharsLabel }}
               </span>
             </div>
@@ -653,10 +698,10 @@ async function resetToAuto() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-3 border-t border-[var(--app-border)] pt-3 sm:grid-cols-2">
-          <div class="space-y-2.5 rounded-md border border-[var(--app-border)] bg-base-100/60 px-3 py-2.5">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-base-100 px-3.5 py-3">
             <div class="flex items-center justify-between gap-2">
-              <label for="jy-subtitle-border-enabled" class="text-xs font-medium text-base-content">文字描边</label>
+              <label for="jy-subtitle-border-enabled" class="m-0 text-xs font-semibold text-base-content">文字描边</label>
               <input
                 id="jy-subtitle-border-enabled"
                 type="checkbox"
@@ -667,7 +712,7 @@ async function resetToAuto() {
             </div>
             <div v-if="styleDraft.border_enabled" class="space-y-2.5 pt-0.5" data-testid="subtitle-border-controls">
               <div class="flex items-center justify-between gap-2">
-                <label for="jy-subtitle-border-color" class="text-xs text-base-content/75">描边颜色</label>
+                <label for="jy-subtitle-border-color" class="m-0 text-xs text-base-content/75">描边颜色</label>
                 <div class="flex items-center gap-2">
                   <input
                     id="jy-subtitle-border-color"
@@ -676,15 +721,15 @@ async function resetToAuto() {
                     :value="styleDraft.border_color"
                     :disabled="styleBusy"
                     @input="updateColorField('border_color', $event)" />
-                  <span class="w-16 text-right font-mono text-xs uppercase text-base-content/75">
+                  <span class="subtitle-val-pill uppercase">
                     {{ styleDraft.border_color }}
                   </span>
                 </div>
               </div>
               <div class="space-y-1">
                 <div class="flex items-center justify-between gap-2 text-xs">
-                  <label for="jy-subtitle-border-width" class="text-base-content/75">描边宽度</label>
-                  <span class="font-mono text-base-content/75">{{ Math.round(styleDraft.border_width) }}</span>
+                  <label for="jy-subtitle-border-width" class="m-0 text-base-content/75">描边宽度</label>
+                  <span class="subtitle-val-pill">{{ Math.round(styleDraft.border_width) }}</span>
                 </div>
                 <input
                   id="jy-subtitle-border-width"
@@ -698,11 +743,14 @@ async function resetToAuto() {
                   @input="updateNumericField('border_width', $event)" />
               </div>
             </div>
+            <p v-else class="my-auto py-2 text-xs leading-relaxed text-[var(--text-muted)]">
+              已关闭；开启后可为字幕文字添加外描边以增强对比度。
+            </p>
           </div>
 
-          <div class="space-y-2.5 rounded-md border border-[var(--app-border)] bg-base-100/60 px-3 py-2.5">
+          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-base-100 px-3.5 py-3">
             <div class="flex items-center justify-between gap-2">
-              <label for="jy-subtitle-bg-enabled" class="text-xs font-medium text-base-content">背景底色</label>
+              <label for="jy-subtitle-bg-enabled" class="m-0 text-xs font-semibold text-base-content">背景底色</label>
               <input
                 id="jy-subtitle-bg-enabled"
                 type="checkbox"
@@ -713,7 +761,7 @@ async function resetToAuto() {
             </div>
             <div v-if="styleDraft.background_enabled" class="space-y-2.5 pt-0.5" data-testid="subtitle-background-controls">
               <div class="flex items-center justify-between gap-2">
-                <label for="jy-subtitle-bg-color" class="text-xs text-base-content/75">底色颜色</label>
+                <label for="jy-subtitle-bg-color" class="m-0 text-xs text-base-content/75">底色颜色</label>
                 <div class="flex items-center gap-2">
                   <input
                     id="jy-subtitle-bg-color"
@@ -722,15 +770,15 @@ async function resetToAuto() {
                     :value="styleDraft.background_color"
                     :disabled="styleBusy"
                     @input="updateColorField('background_color', $event)" />
-                  <span class="w-16 text-right font-mono text-xs uppercase text-base-content/75">
+                  <span class="subtitle-val-pill uppercase">
                     {{ styleDraft.background_color }}
                   </span>
                 </div>
               </div>
               <div class="space-y-1">
                 <div class="flex items-center justify-between gap-2 text-xs">
-                  <label for="jy-subtitle-bg-alpha" class="text-base-content/75">底色不透明度</label>
-                  <span class="font-mono text-base-content/75">{{ Math.round(styleDraft.background_alpha * 100) }}%</span>
+                  <label for="jy-subtitle-bg-alpha" class="m-0 text-base-content/75">底色不透明度</label>
+                  <span class="subtitle-val-pill">{{ Math.round(styleDraft.background_alpha * 100) }}%</span>
                 </div>
                 <input
                   id="jy-subtitle-bg-alpha"
@@ -744,6 +792,9 @@ async function resetToAuto() {
                   @input="updateNumericField('background_alpha', $event)" />
               </div>
             </div>
+            <p v-else class="my-auto py-2 text-xs leading-relaxed text-[var(--text-muted)]">
+              已关闭；开启后可为字幕添加半透明底色框，提升复杂背景下的可读性。
+            </p>
           </div>
         </div>
       </div>
@@ -753,3 +804,47 @@ async function resetToAuto() {
     </div>
   </li>
 </template>
+
+<style scoped>
+.subtitle-preview-stage {
+  background: radial-gradient(circle at 50% 30%, #232b3c 0%, #131722 65%, #0d1017 100%);
+}
+
+.subtitle-control-tile {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  background: var(--color-base-100);
+}
+
+.subtitle-val-pill {
+  padding: 1px 6px;
+  border: 1px solid var(--app-border);
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.subtitle-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1.5px solid var(--app-border);
+  border-radius: 9999px;
+  transition: box-shadow 120ms ease, transform 120ms ease;
+}
+
+.subtitle-swatch:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+
+.subtitle-swatch.active {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+</style>

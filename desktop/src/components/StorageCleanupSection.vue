@@ -79,6 +79,10 @@ const DAY_PRESETS = [
   { label: "超过 30 天", value: 30 },
 ] as const;
 
+const emit = defineEmits<{
+  workDirChange: [path: string];
+}>();
+
 const projectStore = useProjectStore();
 const sessionStore = useSessionStore();
 
@@ -139,6 +143,7 @@ async function fetchOverview(days = retentionDays.value, notice = "") {
     const data = await api<StorageOverview>(`/settings/storage-overview?retention_days=${days}`);
     if (seq !== reqSeq) return;
     overview.value = data;
+    if (data.work_dir) emit("workDirChange", data.work_dir);
   } catch (cause) {
     if (seq !== reqSeq) return;
     errorMessage.value = cause instanceof Error ? cause.message : "统计存储空间失败，请重试";
@@ -405,7 +410,7 @@ onUnmounted(() => {
         @click="fetchOverview(7)">
         {{ loading ? "扫描中…" : "刷新" }}
       </button>
-      <button class="btn btn-sm btn-outline" type="button" @click="openCleanupModal">
+      <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="openCleanupModal">
         存储分析与清理
       </button>
     </div>
@@ -416,23 +421,25 @@ onUnmounted(() => {
         <div class="skeleton h-3 w-48"></div>
         <div class="skeleton h-2.5 w-full rounded-full"></div>
       </div>
-      <div v-else-if="overview" class="rounded-lg border border-base-300/80 bg-base-200/40 p-3">
-        <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-          <div class="flex flex-wrap items-baseline gap-2">
+      <div v-else-if="overview" class="rounded-[10px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-baseline gap-1.5">
             <span class="font-semibold text-base-content tabular-nums">
               工作目录已用 {{ formatBytes(overview.managed_total_bytes) }}
             </span>
-            <span v-if="defaultEligibleBytes > 0" class="text-base-content/65 tabular-nums">
+            <span v-if="defaultEligibleBytes > 0" class="text-[var(--text-muted)] tabular-nums">
               · {{ overview.retention_days === 0 ? "全部" : `${overview.retention_days} 天前` }}可清理 {{ formatBytes(defaultEligibleBytes) }}
             </span>
           </div>
-          <span v-if="overview.disk_total_bytes > 0" class="text-base-content/60 tabular-nums">
+          <span
+            v-if="overview.disk_total_bytes > 0"
+            class="badge badge-ghost badge-sm font-mono tabular-nums">
             磁盘剩余 {{ formatBytes(overview.disk_free_bytes) }}
           </span>
         </div>
 
         <div
-          class="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-base-300/80"
+          class="mt-2.5 flex h-2.5 w-full gap-[1.5px] overflow-hidden rounded-full bg-base-300/80"
           role="img"
           :aria-label="`工作目录总占用 ${formatBytes(overview.managed_total_bytes)}`">
           <div
@@ -446,12 +453,12 @@ onUnmounted(() => {
             :title="`${seg.label}：${formatBytes(seg.total_bytes)}（${seg.percent.toFixed(1)}%）`" />
         </div>
 
-        <div v-if="barSegments.length" class="mt-2 flex flex-wrap gap-x-3.5 gap-y-1 text-[11px] text-base-content/75">
-          <span v-for="seg in barSegments" :key="seg.id" class="inline-flex items-center gap-1.5 tabular-nums">
+        <div v-if="barSegments.length" class="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1.5 text-[11.5px] text-[var(--text-secondary)] sm:grid-cols-2 md:grid-cols-3">
+          <div v-for="seg in barSegments" :key="seg.id" class="flex min-w-0 items-center gap-1.5 tabular-nums">
             <span class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: seg.color }" />
-            <span>{{ seg.label }}</span>
-            <span class="text-base-content/55">{{ formatBytes(seg.total_bytes) }}</span>
-          </span>
+            <span class="min-w-0 truncate">{{ seg.label }}</span>
+            <strong class="ml-auto shrink-0 font-medium text-base-content">{{ formatBytes(seg.total_bytes) }}</strong>
+          </div>
         </div>
         <p v-else class="mt-2 text-xs text-base-content/55">当前工作目录暂无占用文件</p>
       </div>

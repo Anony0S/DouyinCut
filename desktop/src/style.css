@@ -1245,7 +1245,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   font-weight: 500;
 }
 
-.settings-card input:not([type="checkbox"]):not([type="radio"]) {
+.settings-card input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) {
   height: 36px;
   padding: 0 11px;
   border-radius: 8px;
@@ -1256,7 +1256,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
 }
 
-.settings-card input:not([type="checkbox"]):not([type="radio"]):focus {
+.settings-card input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus {
   border-color: var(--color-primary);
   background: var(--color-base-100);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary) 15%, transparent);

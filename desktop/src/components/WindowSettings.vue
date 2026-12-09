@@ -42,12 +42,20 @@ function startMinimizedChanged(event: Event) {
 </script>
 
 <template>
-  <section class="local-settings-group" aria-labelledby="window-settings-title">
-    <div class="local-group-header">
-      <h2 id="window-settings-title" class="local-group-title">窗口与启动</h2>
+  <div class="w-full min-w-0">
+    <div class="settings-card-header">
+      <div class="settings-card-title-group">
+        <div class="settings-service-icon is-asr" aria-hidden="true">
+          <svg class="live-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M3 9h18 M7.5 6.5h.01 M10.5 6.5h.01" /></svg>
+        </div>
+        <div class="min-w-0">
+          <h2 id="window-settings-title">窗口与启动</h2>
+          <p>控制主窗口记忆策略、托盘收起与 Windows 开机自动启动。</p>
+        </div>
+      </div>
       <button
         type="button"
-        class="btn btn-xs btn-ghost text-base-content/70 hover:text-base-content"
+        class="btn btn-sm btn-outline settings-btn-outline shrink-0"
         :disabled="!desktop || loading || saving || resetting"
         :title="desktop ? '将主窗口恢复默认大小并居中，同时清空已记忆的窗口位置' : '仅在桌面应用中可用'"
         @click="resetWindow">
@@ -115,14 +123,14 @@ function startMinimizedChanged(event: Event) {
           <input
             id="window-launch-at-login"
             type="checkbox"
-            class="toggle toggle-sm"
+            class="toggle toggle-sm toggle-primary"
             :checked="state.launchAtLogin"
             :disabled="!state.autostartSupported || loading || saving"
             @change="launchAtLoginChanged" />
         </div>
 
         <div
-          class="local-setting-extra flex items-center justify-between gap-4 rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5"
+          class="local-setting-extra flex items-center justify-between gap-4 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-2.5"
           :class="{ 'opacity-60': !state.autostartSupported || !state.launchAtLogin }">
           <div class="min-w-0">
             <label for="window-start-minimized" class="m-0 block text-[13px] font-medium text-base-content">
@@ -135,7 +143,7 @@ function startMinimizedChanged(event: Event) {
           <input
             id="window-start-minimized"
             type="checkbox"
-            class="toggle toggle-sm shrink-0"
+            class="toggle toggle-sm toggle-primary shrink-0"
             :checked="state.startMinimizedToTray"
             :disabled="!state.autostartSupported || !state.launchAtLogin || loading || saving"
             @change="startMinimizedChanged" />
@@ -143,11 +151,13 @@ function startMinimizedChanged(event: Event) {
       </li>
     </ul>
 
-    <p v-if="notice" class="mt-2 px-1 text-xs text-success" role="status" aria-live="polite">
-      {{ notice }}
-    </p>
-    <p v-if="error" class="mt-2 px-1 text-xs text-error" role="alert">
-      {{ error }}
-    </p>
-  </section>
+    <div v-if="notice || error" class="border-t border-[var(--app-border)] bg-[var(--surface-soft)] px-5 py-2.5">
+      <p v-if="notice" class="m-0 text-xs text-success" role="status" aria-live="polite">
+        {{ notice }}
+      </p>
+      <p v-if="error" class="m-0 text-xs text-error" role="alert">
+        {{ error }}
+      </p>
+    </div>
+  </div>
 </template>

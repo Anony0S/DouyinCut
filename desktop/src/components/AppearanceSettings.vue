@@ -23,80 +23,74 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 </script>
 
 <template>
-  <section class="local-settings-group" aria-labelledby="appearance-group-title">
-    <div class="local-group-header">
-      <h2 id="appearance-group-title" class="local-group-title">外观与显示</h2>
-    </div>
-
-    <ul class="list local-settings-list">
-      <li class="list-row">
-        <div class="local-setting-copy">
-          <h3>主题</h3>
-          <p>切换浅色、深色或跟随系统配色。</p>
-        </div>
-        <div class="local-setting-actions">
-          <fieldset class="theme-options">
-            <legend class="sr-only">选择主题</legend>
-            <label
-              v-for="theme in themes"
-              :key="theme.value"
-              class="appearance-option"
-              :class="{ selected: appearance === theme.value }">
-              <div class="theme-preview" :class="`theme-preview-${theme.value}`" aria-hidden="true">
-                <div class="preview-window">
-                  <div class="preview-sidebar">
-                    <i></i><i></i><i></i>
-                  </div>
-                  <div class="preview-content">
-                    <b></b><span></span><span></span>
-                  </div>
+  <ul class="list local-settings-list">
+    <li class="list-row">
+      <div class="local-setting-copy">
+        <h3>主题</h3>
+        <p>切换浅色、深色或跟随系统配色。</p>
+      </div>
+      <div class="local-setting-actions">
+        <fieldset class="theme-options">
+          <legend class="sr-only">选择主题</legend>
+          <label
+            v-for="theme in themes"
+            :key="theme.value"
+            class="appearance-option"
+            :class="{ selected: appearance === theme.value }">
+            <div class="theme-preview" :class="`theme-preview-${theme.value}`" aria-hidden="true">
+              <div class="preview-window">
+                <div class="preview-sidebar">
+                  <i></i><i></i><i></i>
+                </div>
+                <div class="preview-content">
+                  <b></b><span></span><span></span>
                 </div>
               </div>
-              <span class="theme-choice">
-                <input
-                  type="radio"
-                  class="radio radio-primary radio-xs"
-                  name="app-theme"
-                  :value="theme.value"
-                  :checked="appearance === theme.value"
-                  @change="setAppearance(theme.value)" />
-                <span>{{ theme.label }}</span>
-              </span>
-            </label>
-          </fieldset>
-        </div>
-      </li>
+            </div>
+            <span class="theme-choice">
+              <input
+                type="radio"
+                class="radio radio-primary radio-xs"
+                name="app-theme"
+                :value="theme.value"
+                :checked="appearance === theme.value"
+                @change="setAppearance(theme.value)" />
+              <span>{{ theme.label }}</span>
+            </span>
+          </label>
+        </fieldset>
+      </div>
+    </li>
 
-      <li class="list-row">
-        <div class="local-setting-copy">
-          <h3 id="window-ui-zoom-label">界面缩放</h3>
-          <p>调整主窗口与星动力商品窗口的显示比例，更改后立即生效。</p>
+    <li class="list-row">
+      <div class="local-setting-copy">
+        <h3 id="window-ui-zoom-label">界面缩放</h3>
+        <p>调整主窗口与星动力商品窗口的显示比例，更改后立即生效。</p>
+      </div>
+      <div class="local-setting-actions">
+        <div class="zoom-segmented" role="group" aria-labelledby="window-ui-zoom-label">
+          <button
+            v-for="zoom in UI_ZOOM_LEVELS"
+            :key="zoom"
+            type="button"
+            class="zoom-segmented-btn tabular-nums"
+            :class="{ active: state.uiZoom === zoom }"
+            :aria-pressed="state.uiZoom === zoom"
+            :disabled="loading || saving"
+            @click="uiZoomChanged(zoom)">
+            {{ zoom }}%
+          </button>
         </div>
-        <div class="local-setting-actions">
-          <div class="join" role="group" aria-labelledby="window-ui-zoom-label">
-            <button
-              v-for="zoom in UI_ZOOM_LEVELS"
-              :key="zoom"
-              type="button"
-              class="btn btn-sm join-item tabular-nums"
-              :class="state.uiZoom === zoom ? 'btn-primary' : 'btn-outline border-[var(--app-border)]'"
-              :aria-pressed="state.uiZoom === zoom"
-              :disabled="loading || saving"
-              @click="uiZoomChanged(zoom)">
-              {{ zoom }}%
-            </button>
-          </div>
-        </div>
-      </li>
-    </ul>
-  </section>
+      </div>
+    </li>
+  </ul>
 </template>
 
 <style scoped>
 .theme-options {
   display: grid;
-  grid-template-columns: repeat(3, 102px);
-  gap: 8px;
+  grid-template-columns: repeat(3, 108px);
+  gap: 9px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -106,23 +100,59 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
   display: block;
   min-width: 0;
   margin: 0;
-  padding: 5px;
+  padding: 6px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--color-base-100);
+  border-radius: 10px;
+  background: var(--surface-soft);
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
-.appearance-option:hover {
-  background: var(--surface-soft);
+.appearance-option:hover:not(.selected) {
+  border-color: var(--accent-border);
 }
 
 .appearance-option.selected {
   border-color: var(--color-primary);
-  background: color-mix(in oklab, var(--color-primary) 5%, var(--color-base-100));
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.zoom-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  background: var(--surface-soft);
+}
+
+.zoom-segmented-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  transition: color 130ms ease, background 130ms ease, box-shadow 130ms ease;
+}
+
+.zoom-segmented-btn:hover:not(.active):not(:disabled) {
+  color: var(--text);
+  background: color-mix(in oklab, var(--color-base-100) 65%, transparent);
+}
+
+.zoom-segmented-btn.active {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--color-base-content) 14%, transparent);
 }
 
 .theme-preview {

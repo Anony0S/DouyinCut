@@ -13,7 +13,7 @@ from .core.domain import Asset, Candidate, Plan, Product, Transcript, new_id
 from .media.editing import build_plan, validate_plan
 from .media.exporting import export_plan
 from .media.processing import convert_to_mp4, import_asset
-from .core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
+from .core.storage import DATABASE_BUSY_MESSAGE, SessionStopping, Store, is_database_busy, retry_database_busy
 
 logger = logging.getLogger("douyincut.worker")
 CLOUD_JOB_KINDS = ("analyze", "cover")
@@ -55,20 +55,89 @@ class Worker:
         self.store = Store(settings.database)
         self.owner = new_id("worker")
 
+    def _finalize_live_import(self, job: dict, result: dict) -> dict:
+        store = self.store
+        payload = job["payload"]
+        asset_id = result["asset_id"]
+        snapshot = payload.get("auto_roughcut_snapshot") if payload.get("auto_roughcut") else None
+        if payload.get("live_product_clip_id") and payload.get("product_name"):
+            from .ai.roughcut import DEFAULT_INSTRUCTIONS
+            from .projects.service import ProjectDraft, new_project_draft, save_draft
+            if isinstance(snapshot, dict):
+                draft = ProjectDraft(
+                    product_name=str(payload["product_name"]).strip(),
+                    prompt_id=snapshot.get("prompt_id"),
+                    prompt_name=str(snapshot.get("prompt_name") or "").strip(),
+                    instructions=str(snapshot.get("instructions") or "").strip() or DEFAULT_INSTRUCTIONS,
+                    supplement="",
+                    target_duration_us=int(snapshot.get("target_duration_us", 60_000_000)),
+                    duration_tolerance_us=int(snapshot.get("duration_tolerance_us", 15_000_000)),
+                )
+            else:
+                draft = new_project_draft(store, product_name=payload["product_name"])
+            save_draft(store, asset_id, draft)
+        if payload.get("live_segment_id"):
+            from .live_monitoring import LiveStore
+            LiveStore(store).finish_import(payload["live_segment_id"], asset_id)
+        if payload.get("live_product_clip_id"):
+            from .live_monitoring import LiveStore
+            LiveStore(store).finish_product_clip_import(payload["live_product_clip_id"], asset_id)
+        if payload.get("auto_roughcut") and isinstance(snapshot, dict):
+            result = self._enqueue_auto_roughcut(job, asset_id, payload, snapshot, result)
+        return result
+
+    def _enqueue_auto_roughcut(self, job: dict, asset_id: str, payload: dict, snapshot: dict, result: dict) -> dict:
+        store = self.store
+        if result.get("analyze_job_id"):
+            return result
+        asset = Asset.model_validate(store.get("asset", asset_id))
+        if not asset.has_audio:
+            logger.warning("Skipping auto roughcut for asset %s: source media has no audio track", asset_id)
+            return result
+        product_name = str(payload.get("product_name") or "").strip()
+        if not product_name:
+            logger.warning("Skipping auto roughcut for asset %s: missing product name", asset_id)
+            return result
+        from .ai.roughcut import DEFAULT_INSTRUCTIONS
+        with store.connection() as conn:
+            active = conn.execute(
+                "SELECT id FROM jobs WHERE kind='analyze' AND json_extract(payload,'$.asset_id')=? "
+                "AND state IN ('queued','running','pause_requested','paused','cancel_requested') LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+        if active is not None:
+            updated = {**result, "analyze_job_id": active["id"]}
+            retry_database_busy(store.cache, f"job-result:{job['id']}", updated)
+            return updated
+        analyze_payload = {
+            "asset_id": asset_id,
+            "config": snapshot["config"],
+            "product_name": product_name,
+            "prompt_id": snapshot.get("prompt_id"),
+            "prompt_name": str(snapshot.get("prompt_name") or "").strip(),
+            "instructions": str(snapshot.get("instructions") or "").strip() or DEFAULT_INSTRUCTIONS,
+            "supplement": "",
+            "target_duration_us": int(snapshot.get("target_duration_us", 60_000_000)),
+            "duration_tolerance_us": int(snapshot.get("duration_tolerance_us", 15_000_000)),
+            "refresh_asr": False,
+            "short_filler_filter": None,
+        }
+        try:
+            analyze_job = retry_database_busy(store.enqueue, "analyze", analyze_payload)
+        except SessionStopping:
+            logger.warning("Skipping auto roughcut for asset %s because desktop session is stopping", asset_id)
+            return result
+        updated = {**result, "analyze_job_id": analyze_job["id"]}
+        retry_database_busy(store.cache, f"job-result:{job['id']}", updated)
+        return updated
+
     def execute(self, job, ctx):
         store, settings = self.store, self.settings
         key = f"job-result:{job['id']}"
         cached = store.cached(key)
         if cached is not None:
-            if job["kind"] == "import" and job["payload"].get("live_product_clip_id") and job["payload"].get("product_name"):
-                from .projects.service import new_project_draft, save_draft
-                save_draft(store, cached["asset_id"], new_project_draft(store, product_name=job["payload"]["product_name"]))
-            if job["kind"] == "import" and job["payload"].get("live_segment_id"):
-                from .live_monitoring import LiveStore
-                LiveStore(store).finish_import(job["payload"]["live_segment_id"], cached["asset_id"])
-            if job["kind"] == "import" and job["payload"].get("live_product_clip_id"):
-                from .live_monitoring import LiveStore
-                LiveStore(store).finish_product_clip_import(job["payload"]["live_product_clip_id"], cached["asset_id"])
+            if job["kind"] == "import":
+                return self._finalize_live_import(job, cached)
             return cached
         payload = job["payload"]
         objects, followup = [], None
@@ -225,15 +294,7 @@ class Worker:
                     and original_source != converted_path
                     and original_source.is_relative_to(imports_root)):
                 original_source.unlink(missing_ok=True)
-            if payload.get("live_product_clip_id") and payload.get("product_name"):
-                from .projects.service import new_project_draft, save_draft
-                save_draft(store, result["asset_id"], new_project_draft(store, product_name=payload["product_name"]))
-            if payload.get("live_segment_id"):
-                from .live_monitoring import LiveStore
-                LiveStore(store).finish_import(payload["live_segment_id"], result["asset_id"])
-            if payload.get("live_product_clip_id"):
-                from .live_monitoring import LiveStore
-                LiveStore(store).finish_product_clip_import(payload["live_product_clip_id"], result["asset_id"])
+            result = self._finalize_live_import(job, result)
         return result
 
     def run_once(

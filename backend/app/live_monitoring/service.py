@@ -19,12 +19,15 @@ from typing import Literal
 
 from pydantic import Field
 
+from ..ai.providers import CloudConfig
+from ..ai.roughcut import DEFAULT_INSTRUCTIONS
+from ..core import credentials
 from ..core.config import Settings
 from ..core.domain import Model, new_id
 from ..core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 from ..product_platform.availability import LiveProductAvailabilityWatcher, resolve_session_period_availability
 from ..product_platform.schemas import RoomPlatformBinding
-from ..projects.service import project_workflow_statuses
+from ..projects.service import new_project_draft, project_workflow_statuses
 from ..work_directory import REQUIRED_COLUMNS
 from .catalog import ProductCatalogRefresher
 
@@ -41,6 +44,65 @@ PRODUCT_RETRY_STABLE_SECONDS = 60
 PRODUCT_RETRY_DELAYS = (5, 10, 20, 40, 60)
 PRODUCT_CLIP_JOB = "live_product_clips"
 ACTIVE_JOB_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
+BATCH_IMPORT_MAX_CLIPS = 100
+
+
+class AutoRoughcutConfigError(ValueError):
+    """Raised when cloud/OSS settings or credentials are incomplete for auto roughcut."""
+
+
+class LiveProductClipImportRequest(Model):
+    auto_roughcut: bool = False
+
+
+class LiveProductClipBatchImportRequest(Model):
+    clip_ids: list[str] = Field(min_length=1, max_length=BATCH_IMPORT_MAX_CLIPS)
+    auto_roughcut: bool = False
+
+
+def prepare_auto_roughcut_snapshot(store: Store) -> dict:
+    """Validate cloud/OSS prerequisites and snapshot default roughcut settings without secrets."""
+    try:
+        config = CloudConfig.model_validate(store.get("config", "cloud")["config"])
+    except KeyError:
+        config = CloudConfig()
+
+    if not config.base_url or not config.planner_model:
+        raise AutoRoughcutConfigError("自动粗剪需要先配置文本剪辑模型的 Base URL 和模型 ID，请前往「云端设置」补全配置")
+    if not credentials.read_secret("llm_api_key"):
+        raise AutoRoughcutConfigError("自动粗剪需要先配置文本剪辑模型 API Key，请前往「云端设置」补全配置")
+
+    if not config.asr_base_url or not config.asr_model:
+        raise AutoRoughcutConfigError("自动粗剪需要先配置语音识别模型的 Base URL 和模型 ID，请前往「云端设置」补全配置")
+    if not credentials.read_secret("asr_api_key"):
+        raise AutoRoughcutConfigError("自动粗剪需要先配置语音识别模型 API Key，请前往「云端设置」补全配置")
+
+    if not config.oss_endpoint or not config.oss_bucket:
+        raise AutoRoughcutConfigError("自动粗剪需要先配置 OSS Endpoint 和 Bucket，请前往「云端设置」补全配置")
+    if not credentials.read_secret("oss_access_key_id") or not credentials.read_secret("oss_access_key_secret"):
+        raise AutoRoughcutConfigError("自动粗剪需要先配置 OSS AccessKey ID 和 AccessKey Secret，请前往「云端设置」补全配置")
+
+    draft = new_project_draft(store)
+    return {
+        "prompt_id": draft.prompt_id,
+        "prompt_name": draft.prompt_name.strip(),
+        "instructions": draft.instructions.strip() or DEFAULT_INSTRUCTIONS,
+        "target_duration_us": draft.target_duration_us,
+        "duration_tolerance_us": draft.duration_tolerance_us,
+        "config": config.model_dump(),
+    }
+
+
+def _sanitize_auto_roughcut_snapshot(snapshot: dict) -> dict:
+    config = CloudConfig.model_validate(snapshot["config"])
+    return {
+        "prompt_id": snapshot.get("prompt_id"),
+        "prompt_name": str(snapshot.get("prompt_name") or "").strip(),
+        "instructions": str(snapshot.get("instructions") or "").strip() or DEFAULT_INSTRUCTIONS,
+        "target_duration_us": int(snapshot.get("target_duration_us", 60_000_000)),
+        "duration_tolerance_us": int(snapshot.get("duration_tolerance_us", 15_000_000)),
+        "config": config.model_dump(),
+    }
 
 
 class LiveMonitorRequest(Model):
@@ -189,6 +251,9 @@ class LiveStore:
                 );
                 CREATE INDEX IF NOT EXISTS live_cross_merged_clips_monitor
                     ON live_cross_session_merged_clips(monitor_id,created DESC);
+                CREATE TABLE IF NOT EXISTS live_product_clip_timestamps (
+                    clip_id TEXT PRIMARY KEY, created REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS live_monitor_liveness (
                     monitor_id TEXT PRIMARY KEY, is_live INTEGER, checked REAL NOT NULL,
                     FOREIGN KEY(monitor_id) REFERENCES live_monitors(id)
@@ -472,6 +537,12 @@ class LiveStore:
             retained.update(normalize_path(row["path"]) for row in merged_clips if row["status"] == "imported" and row["path"])
 
             conn.execute("DELETE FROM live_segments WHERE session_id=?", (session_id,))
+            conn.execute(
+                "DELETE FROM live_product_clip_timestamps WHERE clip_id IN ("
+                "SELECT id FROM live_segment_product_clips WHERE session_id=? "
+                "UNION SELECT id FROM live_merged_product_clips WHERE session_id=?)",
+                (session_id, session_id),
+            )
             conn.execute("DELETE FROM live_segment_product_clips WHERE session_id=?", (session_id,))
             conn.execute("DELETE FROM live_merged_product_clips WHERE session_id=?", (session_id,))
             conn.execute("DELETE FROM live_product_periods WHERE session_id=?", (session_id,))
@@ -646,7 +717,20 @@ class LiveStore:
             clip["segment_index"] = 0
             clip["clip_kind"] = "merged"
             item["product_clips"].append(clip)
-        item["product_clips"].sort(key=lambda clip: (clip["start"], clip["id"]), reverse=True)
+        clip_timestamps = {
+            row["clip_id"]: float(row["created"])
+            for row in conn.execute("SELECT clip_id, created FROM live_product_clip_timestamps")
+        }
+        for clip in item["product_clips"]:
+            recorded_ts = clip_timestamps.get(clip["id"])
+            if recorded_ts is None:
+                try:
+                    clip_path = Path(clip["path"])
+                    recorded_ts = clip_path.stat().st_mtime if clip_path.is_file() else 0.0
+                except OSError:
+                    recorded_ts = 0.0
+            clip["created"] = recorded_ts
+        item["product_clips"].sort(key=lambda clip: (clip["created"], clip["start"], clip["id"]), reverse=True)
         item["product_periods"] = LiveStore._period_details(
             conn, session, all_segments,
             [clip for clip in item["product_clips"] if clip["clip_kind"] == "single"], period_jobs)
@@ -983,6 +1067,14 @@ class LiveStore:
                 raise ValueError("该直播间仍有跨场次合并或导入任务进行中，请等待完成后再移除")
             conn.execute("DELETE FROM live_segments WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
                          (monitor_id,))
+            conn.execute(
+                "DELETE FROM live_product_clip_timestamps WHERE clip_id IN ("
+                "SELECT id FROM live_segment_product_clips WHERE session_id IN "
+                "(SELECT id FROM live_sessions WHERE monitor_id=?) "
+                "UNION SELECT id FROM live_merged_product_clips WHERE session_id IN "
+                "(SELECT id FROM live_sessions WHERE monitor_id=?))",
+                (monitor_id, monitor_id),
+            )
             conn.execute("DELETE FROM live_segment_product_clips WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
                          (monitor_id,))
             conn.execute("DELETE FROM live_merged_product_clips WHERE session_id IN (SELECT id FROM live_sessions WHERE monitor_id=?)",
@@ -1278,6 +1370,7 @@ class LiveStore:
     def begin_segment_product_clip(self, segment: dict, window: dict, path: Path):
         """Return the clip id to (re)generate, or None when a usable clip already exists."""
         path_text = str(path.resolve())
+        now = time.time()
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT id,status FROM live_segment_product_clips WHERE segment_id=? AND period_id=?",
@@ -1288,6 +1381,8 @@ class LiveStore:
                 conn.execute("UPDATE live_segment_product_clips SET status='processing',error='',product_name=?,"
                              "start=?,end=?,path=? WHERE id=?",
                              (window["product_name"], window["abs_start"], window["abs_end"], path_text, row["id"]))
+                conn.execute("INSERT OR REPLACE INTO live_product_clip_timestamps(clip_id,created) VALUES(?,?)",
+                             (row["id"], now))
                 return row["id"]
             clip_id = new_id("product_clip")
             conn.execute(
@@ -1296,6 +1391,8 @@ class LiveStore:
                 (clip_id, segment["session_id"], segment["id"], segment["segment_index"], window["id"],
                  window["promotion_id"], window["product_name"], window["abs_start"], window["abs_end"], path_text),
             )
+            conn.execute("INSERT OR REPLACE INTO live_product_clip_timestamps(clip_id,created) VALUES(?,?)",
+                         (clip_id, now))
             return clip_id
 
     def finish_segment_product_clip(self, clip_id: str, path: Path, duration_us: int):
@@ -1311,12 +1408,15 @@ class LiveStore:
     def begin_merged_product_clip(self, clip_id: str, session_id: str, period_ids: list[str],
                                   promotion_id: str, product_name: str, start: float, end: float,
                                   path: Path):
+        now = time.time()
         with self.store.connection() as conn:
             conn.execute("INSERT INTO live_merged_product_clips(id,session_id,period_ids,promotion_id,product_name,"
                          "start,end,path,status) VALUES(?,?,?,?,?,?,?,?,'processing') "
                          "ON CONFLICT(id) DO UPDATE SET status='processing',error='',path=excluded.path",
                          (clip_id, session_id, json.dumps(period_ids), promotion_id, product_name,
                           start, end, str(path.resolve())))
+            conn.execute("INSERT OR REPLACE INTO live_product_clip_timestamps(clip_id,created) VALUES(?,?)",
+                         (clip_id, now))
 
     def finish_merged_product_clip(self, clip_id: str, path: Path, duration_us: int):
         with self.store.connection() as conn:
@@ -1664,7 +1764,21 @@ class LiveStore:
                 (error[:1000], clip_id),
             )
 
-    def import_product_clip(self, clip_id: str):
+    def import_product_clip(
+        self,
+        clip_id: str,
+        *,
+        auto_roughcut: bool = False,
+        auto_roughcut_snapshot: dict | None = None,
+        _require_completed: bool = False,
+    ):
+        snapshot = None
+        if auto_roughcut:
+            snapshot = (
+                _sanitize_auto_roughcut_snapshot(auto_roughcut_snapshot)
+                if auto_roughcut_snapshot is not None
+                else prepare_auto_roughcut_snapshot(self.store)
+            )
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM live_segment_product_clips WHERE id=?", (clip_id,)).fetchone()
@@ -1679,13 +1793,19 @@ class LiveStore:
                 raise KeyError(clip_id)
             clip = dict(row)
             if clip["status"] == "imported":
+                if _require_completed or auto_roughcut:
+                    raise ValueError("该商品视频片段已导入")
                 return {"asset_id": clip["asset_id"], "state": "imported"}
             if clip["status"] not in {"completed", "importing"}:
                 raise ValueError("只有已生成的商品视频片段可以导入")
+            if clip["status"] == "importing" and (_require_completed or auto_roughcut):
+                raise ValueError("该商品视频片段正在导入中")
             if not Path(clip["path"]).is_file():
                 raise ValueError("商品视频片段文件已不存在")
             if clip["status"] == "importing":
                 return self.store.job(clip["import_job_id"])
+            if auto_roughcut and not (clip.get("product_name") or "").strip():
+                raise ValueError("该商品片段暂无商品名称，无法自动粗剪")
             job_id, now = new_id("job"), time.time()
             if table == "live_cross_session_merged_clips":
                 source_monitor_id = clip["monitor_id"]
@@ -1695,10 +1815,60 @@ class LiveStore:
             payload = {"path": clip["path"], "display_name": Path(clip["path"]).name,
                        "live_product_clip_id": clip_id, "product_name": clip["product_name"],
                        "source_monitor_id": source_monitor_id}
+            if auto_roughcut:
+                payload["auto_roughcut"] = True
+                payload["auto_roughcut_snapshot"] = snapshot
             conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
                          (job_id, "import", json.dumps(payload, ensure_ascii=False), now, now))
             conn.execute(f"UPDATE {table} SET status='importing',import_job_id=? WHERE id=?", (job_id, clip_id))
         return self.store.job(job_id)
+
+    def batch_import_product_clips(
+        self,
+        clip_ids: list[str],
+        *,
+        auto_roughcut: bool = False,
+        auto_roughcut_snapshot: dict | None = None,
+    ):
+        deduped = list(dict.fromkeys(cid.strip() for cid in clip_ids if isinstance(cid, str) and cid.strip()))
+        if not deduped:
+            raise ValueError("请至少选择一个商品视频片段")
+        if len(deduped) > BATCH_IMPORT_MAX_CLIPS:
+            raise ValueError(f"单次最多批量导入 {BATCH_IMPORT_MAX_CLIPS} 条商品视频片段")
+        snapshot = None
+        if auto_roughcut:
+            snapshot = (
+                _sanitize_auto_roughcut_snapshot(auto_roughcut_snapshot)
+                if auto_roughcut_snapshot is not None
+                else prepare_auto_roughcut_snapshot(self.store)
+            )
+        queued = []
+        skipped = []
+        for clip_id in deduped:
+            try:
+                job = self.import_product_clip(
+                    clip_id,
+                    auto_roughcut=auto_roughcut,
+                    auto_roughcut_snapshot=snapshot,
+                    _require_completed=True,
+                )
+            except KeyError:
+                skipped.append({"clip_id": clip_id, "reason": "找不到对应商品视频片段"})
+            except ValueError as exc:
+                skipped.append({"clip_id": clip_id, "reason": str(exc)})
+            else:
+                queued.append({
+                    "clip_id": clip_id,
+                    "job_id": job["id"],
+                    "auto_roughcut": bool(auto_roughcut),
+                })
+        return {
+            "queued": queued,
+            "skipped": skipped,
+            "queued_count": len(queued),
+            "skipped_count": len(skipped),
+            "auto_roughcut": bool(auto_roughcut),
+        }
 
     def finish_product_clip_import(self, clip_id: str, asset_id: str):
         with self.store.connection() as conn:
@@ -1820,6 +1990,7 @@ class LiveStore:
                     raise ValueError("商品片段文件正被其他程序占用，请关闭播放器或稍后重试")
                 file_deleted = True
             conn.execute(f"DELETE FROM {table} WHERE id=?", (clip_id,))
+            conn.execute("DELETE FROM live_product_clip_timestamps WHERE clip_id=?", (clip_id,))
         return {"deleted_clip_id": clip_id, "file_deleted": file_deleted,
                 "project_file_retained": clip["status"] == "imported"}
 

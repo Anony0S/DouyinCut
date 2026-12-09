@@ -43,6 +43,7 @@ const selectedId = ref(""),
 const selectedSession = ref<LiveSession>();
 const selectedPeriodId = ref("");
 const mergePeriodIds = ref<string[]>([]);
+const clipSelectionResetTick = ref(0);
 const refreshError = ref("");
 let refreshVersion = 0;
 let chooseRoomDefault = false;
@@ -320,12 +321,33 @@ async function remove(monitor: LiveMonitor) {
     await refresh();
   });
 }
-async function importProductClip(clipId: string) {
+async function importProductClip(clipId: string, autoRoughcut = false) {
   await session.act(async () => {
-    const result = await liveMonitoringApi.importProductClip(clipId);
-    session.message = "商品视频片段已提交导入；完成后会打开对应视频项目";
+    const result = await liveMonitoringApi.importProductClip(
+      clipId,
+      autoRoughcut ? { autoRoughcut: true } : undefined,
+    );
+    session.message = autoRoughcut
+      ? "商品视频片段已提交导入，完成后将按默认模板自动粗剪"
+      : "商品视频片段已提交导入；完成后会打开对应视频项目";
     await refresh();
-    if ("asset_id" in result) await workspace.openProject(result.asset_id);
+    if (!autoRoughcut && "asset_id" in result) await workspace.openProject(result.asset_id);
+  });
+}
+async function batchImportProductClips(clipIds: string[], autoRoughcut: boolean) {
+  if (!clipIds.length) return;
+  await session.act(async () => {
+    const result = await liveMonitoringApi.batchImportProductClips(clipIds, { autoRoughcut });
+    const suffix = autoRoughcut ? "（将按默认模板自动粗剪）" : "";
+    if (result.queued_count > 0 && result.skipped_count > 0) {
+      session.message = `已排队导入 ${result.queued_count} 条商品片段${suffix}，跳过 ${result.skipped_count} 条`;
+    } else if (result.queued_count > 0) {
+      session.message = `已排队导入 ${result.queued_count} 条商品片段${suffix}`;
+    } else {
+      session.message = `未排队任何商品片段，跳过 ${result.skipped_count} 条`;
+    }
+    clipSelectionResetTick.value++;
+    await refresh();
   });
 }
 async function openClipFile(clipId: string, reveal: boolean) {
@@ -576,9 +598,11 @@ onDeactivated(() => {
           :session="selectedSession"
           :selected-period-id="selectedPeriodId"
           :merge-period-ids="mergePeriodIds"
+          :reset-selection-key="`${selectedDate}:${clipSelectionResetTick}`"
           :monitor-id="selectedMonitor.id"
           :busy="busy"
           @import-product-clip="importProductClip"
+          @batch-import-product-clips="batchImportProductClips"
           @open="workspace.openProject"
           :on-delete-product-clip="deleteProductClip"
           :on-merge-periods="mergePeriods"

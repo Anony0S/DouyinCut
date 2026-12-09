@@ -763,10 +763,31 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
-    @app.post("/api/v1/live/product-clips/{clip_id}/import", status_code=202)
-    def import_live_product_clip(clip_id: str):
+    from .live_monitoring.service import (
+        AutoRoughcutConfigError,
+        LiveProductClipBatchImportRequest,
+        LiveProductClipImportRequest,
+    )
+
+    @app.post("/api/v1/live/product-clips/batch-import", status_code=202)
+    def batch_import_live_product_clips(body: LiveProductClipBatchImportRequest):
         try:
-            return live_store.import_product_clip(clip_id)
+            return live_store.batch_import_product_clips(
+                body.clip_ids,
+                auto_roughcut=body.auto_roughcut,
+            )
+        except AutoRoughcutConfigError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/v1/live/product-clips/{clip_id}/import", status_code=202)
+    def import_live_product_clip(clip_id: str, body: LiveProductClipImportRequest | None = None):
+        auto_roughcut = bool(body.auto_roughcut) if body is not None else False
+        try:
+            return live_store.import_product_clip(clip_id, auto_roughcut=auto_roughcut)
+        except AutoRoughcutConfigError as exc:
+            raise HTTPException(400, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 

@@ -21,13 +21,36 @@ const props = defineProps<{
   busy: boolean;
   selectedPeriodId: string;
   mergePeriodIds: string[];
+  resetSelectionKey?: string | number;
   onDeleteProductClip: (id: string) => Promise<void>;
   onRetryProductListener: (monitorId: string, sessionId: string) => Promise<void>;
 }>();
 const visiblePathKey = ref<string | null>(null);
 const queryProductName = ref("");
+const selectedClipIds = ref<string[]>([]);
+type ClipSortMode = "created" | "timeline";
+const CLIP_SORT_STORAGE_KEY = "douyincut.live.productClipSortMode";
+function readInitialClipSortMode(): ClipSortMode {
+  try {
+    const saved = globalThis.localStorage?.getItem(CLIP_SORT_STORAGE_KEY);
+    if (saved === "timeline" || saved === "created") return saved;
+  } catch {
+    // Ignore storage access errors in restricted webview/test contexts.
+  }
+  return "created";
+}
+const clipSortMode = ref<ClipSortMode>(readInitialClipSortMode());
+function setClipSortMode(mode: ClipSortMode) {
+  clipSortMode.value = mode;
+  try {
+    globalThis.localStorage?.setItem(CLIP_SORT_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage write errors.
+  }
+}
 const emit = defineEmits<{
-  "import-product-clip": [id: string];
+  "import-product-clip": [id: string, autoRoughcut?: boolean];
+  "batch-import-product-clips": [clipIds: string[], autoRoughcut: boolean];
   open: [assetId: string];
   "open-file": [id: string, reveal: boolean];
   "product-searched": [];
@@ -65,7 +88,59 @@ const periodsWithBadges = computed(() =>
   periods.value.map(period => ({ period, platformBadge: periodPlatformBadge(period.platform_product) })),
 );
 const selectedPeriod = computed(() => props.session.product_periods.find(period => period.id === props.selectedPeriodId));
-const clipsWithBadges = computed(() => props.session.product_clips.map(clip => ({ clip, badge: productClipBadge(clip) })));
+const sortedClips = computed(() => {
+  const clips = [...props.session.product_clips];
+  if (clipSortMode.value === "timeline") {
+    return clips.sort((a, b) => a.start - b.start || a.end - b.end || a.id.localeCompare(b.id));
+  }
+  return clips.sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || b.start - a.start || b.id.localeCompare(a.id));
+});
+const clipsWithBadges = computed(() => sortedClips.value.map(clip => ({ clip, badge: productClipBadge(clip) })));
+const importableClips = computed(() => sortedClips.value.filter(clip => clip.status === "completed"));
+const importableClipIds = computed(() => importableClips.value.map(clip => clip.id));
+const importableClipIdSet = computed(() => new Set(importableClipIds.value));
+const allImportableSelected = computed(
+  () => importableClips.value.length > 0 && selectedClipIds.value.length === importableClips.value.length,
+);
+const someImportableSelected = computed(
+  () => selectedClipIds.value.length > 0 && selectedClipIds.value.length < importableClips.value.length,
+);
+const selectedImportableClips = computed(() =>
+  importableClips.value.filter(clip => selectedClipIds.value.includes(clip.id)),
+);
+const hasSelectedNamedClip = computed(() =>
+  selectedImportableClips.value.some(clip => Boolean(clip.product_name.trim())),
+);
+function hasClipProductName(clip: LiveSession["product_clips"][number]) {
+  return Boolean(clip.product_name.trim());
+}
+watch([() => props.monitorId, () => props.session.id, () => props.resetSelectionKey], () => {
+  selectedClipIds.value = [];
+});
+watch(importableClipIds, () => {
+  const allowed = importableClipIdSet.value;
+  const next = selectedClipIds.value.filter(id => allowed.has(id));
+  if (next.length !== selectedClipIds.value.length) {
+    selectedClipIds.value = next;
+  }
+});
+function toggleSelectAllImportable(checked: boolean) {
+  selectedClipIds.value = checked ? [...importableClipIds.value] : [];
+}
+function toggleClipSelection(clipId: string, checked: boolean) {
+  if (!importableClipIdSet.value.has(clipId)) return;
+  selectedClipIds.value = checked
+    ? [...new Set([...selectedClipIds.value, clipId])]
+    : selectedClipIds.value.filter(id => id !== clipId);
+}
+function clearClipSelection() {
+  selectedClipIds.value = [];
+}
+function triggerBatchImport(autoRoughcut: boolean) {
+  const ids = selectedClipIds.value.filter(id => importableClipIdSet.value.has(id));
+  if (!ids.length) return;
+  emit("batch-import-product-clips", ids, autoRoughcut);
+}
 function periodMergeKey(period: LiveProductPeriod) {
   return period.promotion_id.trim() || period.product_name.trim();
 }
@@ -263,7 +338,71 @@ const listenerNote = computed(() => {
               {{ session.product_clips.length }}
             </span>
           </div>
-          <span>从讲解列表手动切分</span>
+          <div class="flex items-center gap-2">
+            <div class="join" role="group" aria-label="商品视频片段排序方式">
+              <button
+                type="button"
+                class="btn btn-xs join-item"
+                :class="clipSortMode === 'created' ? 'btn-primary' : 'btn-ghost'"
+                :aria-pressed="clipSortMode === 'created'"
+                title="默认按切分先后排序（最新切分在前）"
+                @click="setClipSortMode('created')">
+                切分先后
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs join-item"
+                :class="clipSortMode === 'timeline' ? 'btn-primary' : 'btn-ghost'"
+                :aria-pressed="clipSortMode === 'timeline'"
+                title="按场次录制时间线正序排序"
+                @click="setClipSortMode('timeline')">
+                时间线
+              </button>
+            </div>
+          </div>
+        </div>
+        <div
+          v-if="importableClips.length"
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300 bg-base-200/40 px-4 py-2 text-xs">
+          <label class="inline-flex cursor-pointer items-center gap-2 select-none">
+            <input
+              type="checkbox"
+              class="checkbox checkbox-xs"
+              :checked="allImportableSelected"
+              :indeterminate="someImportableSelected"
+              :disabled="busy"
+              :aria-label="`全选待导入（${importableClips.length}）`"
+              @change="toggleSelectAllImportable(($event.target as HTMLInputElement).checked)" />
+            <span class="font-medium text-base-content/80">
+              全选待导入（{{ importableClips.length }}）
+            </span>
+          </label>
+          <div v-if="selectedClipIds.length" class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              class="btn btn-primary btn-xs"
+              :disabled="busy"
+              @click="triggerBatchImport(false)">
+              <LiveIcon name="arrow" class="size-3.5" />
+              批量导入 ({{ selectedClipIds.length }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-soft btn-primary btn-xs"
+              :disabled="busy || !hasSelectedNamedClip"
+              :title="hasSelectedNamedClip ? '批量导入后按默认剪辑模板自动开始粗剪' : '所选片段均暂无商品名称，无法自动粗剪'"
+              @click="triggerBatchImport(true)">
+              <LiveIcon name="bolt" class="size-3.5" />
+              批量导入并粗剪 ({{ selectedClipIds.length }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              :disabled="busy"
+              @click="clearClipSelection">
+              清空
+            </button>
+          </div>
         </div>
         <div v-if="session.product_clips.length" class="live-segment-list">
           <article
@@ -272,6 +411,14 @@ const listenerNote = computed(() => {
             class="live-segment-row live-product-clip-row">
             <div class="live-segment-info">
               <div class="live-segment-title">
+                <input
+                  v-if="clip.status === 'completed'"
+                  type="checkbox"
+                  class="checkbox checkbox-xs shrink-0"
+                  :checked="selectedClipIds.includes(clip.id)"
+                  :disabled="busy"
+                  :aria-label="`选择商品片段 ${clip.product_name || clip.promotion_id}`"
+                  @change="toggleClipSelection(clip.id, ($event.target as HTMLInputElement).checked)" />
                 <strong :title="clip.product_name || clip.promotion_id">
                   {{ clip.product_name || `商品 ${clip.promotion_id}` }}
                 </strong>
@@ -357,15 +504,27 @@ const listenerNote = computed(() => {
                 <LiveIcon name="folder" />
                 <span class="live-segment-action-label" aria-hidden="true">打开文件夹</span>
               </button>
-              <button
-                v-if="clip.status === 'completed'"
-                class="btn btn-primary btn-sm live-segment-action live-segment-action-import"
-                :disabled="busy"
-                aria-label="导入剪辑"
-                @click="$emit('import-product-clip', clip.id)">
-                <LiveIcon name="arrow" />
-                <span class="live-segment-action-label" aria-hidden="true">导入剪辑</span>
-              </button>
+              <template v-if="clip.status === 'completed'">
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm live-segment-action live-segment-action-import"
+                  :disabled="busy"
+                  aria-label="导入剪辑"
+                  @click="$emit('import-product-clip', clip.id)">
+                  <LiveIcon name="arrow" />
+                  <span class="live-segment-action-label" aria-hidden="true">导入剪辑</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-soft btn-primary btn-sm h-8 min-h-8 shrink-0 gap-1 px-2.5 text-xs whitespace-nowrap"
+                  :disabled="busy || !hasClipProductName(clip)"
+                  :title="hasClipProductName(clip) ? '导入后按默认剪辑模板自动开始粗剪' : '暂无商品名称，无法自动粗剪'"
+                  aria-label="导入并粗剪"
+                  @click="$emit('import-product-clip', clip.id, true)">
+                  <LiveIcon name="bolt" class="size-3.5" />
+                  <span>导入并粗剪</span>
+                </button>
+              </template>
               <button
                 v-else-if="clip.status === 'importing'"
                 class="btn btn-ghost btn-sm live-segment-action live-segment-action-importing"

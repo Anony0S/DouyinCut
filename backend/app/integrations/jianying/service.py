@@ -7,14 +7,17 @@ import time
 import uuid
 from pathlib import Path
 
+from pydantic import Field, field_validator
+
 from ...core.config import Settings
-from ...core.domain import Asset, Plan
+from ...core.domain import Asset, Model, Plan
 from ...media.exporting import render_clip
 from ...media.processing import MediaError, prepare_cover_jpeg, probe, run_process
 from ..._vendor.pyJianYingDraft import (
     ClipSettings,
     DraftFolder,
     ScriptFile,
+    TextBackground,
     TextBorder,
     TextSegment,
     TextStyle,
@@ -29,6 +32,103 @@ _COVER_DURATION_US = 5_000_000
 _COVER_SEGMENT_DURATION_US = 3_000_000
 _LOCAL_MEDIA_TYPE = 0
 _CONFIG_ID = "jianying_drafts"
+_SUBTITLE_STYLE_CONFIG_ID = "jianying_subtitle_style"
+_HEX_COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
+_LEADING_PUNCTUATION = frozenset("，。！？、；：,.!?;:）】》」』”’)]}>…—~·")
+
+
+class JianyingSubtitleStyle(Model):
+    font_size: float = Field(default=5.0, ge=3.0, le=20.0, allow_inf_nan=False)
+    transform_y: float = Field(default=-0.8, ge=-0.95, le=0.95, allow_inf_nan=False)
+    text_color: str = Field(default="#ffffff")
+    border_enabled: bool = True
+    border_color: str = Field(default="#000000")
+    border_width: float = Field(default=35.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    background_enabled: bool = False
+    background_color: str = Field(default="#000000")
+    background_alpha: float = Field(default=0.6, ge=0.0, le=1.0, allow_inf_nan=False)
+    max_chars_per_line: int = Field(default=0, ge=0, le=30)
+
+    @field_validator("text_color", "border_color", "background_color")
+    @classmethod
+    def _validate_hex_color(cls, value: str) -> str:
+        if not isinstance(value, str) or not _HEX_COLOR_PATTERN.match(value):
+            raise ValueError("颜色格式必须为 #RRGGBB")
+        return value.lower()
+
+
+DEFAULT_JIANYING_SUBTITLE_STYLE = JianyingSubtitleStyle()
+
+
+def _hex_to_rgb_tuple(color: str) -> tuple[float, float, float]:
+    if not isinstance(color, str) or not _HEX_COLOR_PATTERN.match(color):
+        raise ValueError("颜色格式必须为 #RRGGBB")
+    return (
+        int(color[1:3], 16) / 255.0,
+        int(color[3:5], 16) / 255.0,
+        int(color[5:7], 16) / 255.0,
+    )
+
+
+def wrap_subtitle_text(text: str, max_chars_per_line: int) -> str:
+    if max_chars_per_line <= 0 or not text:
+        return text
+    wrapped_paragraphs: list[str] = []
+    for paragraph in text.split("\n"):
+        if len(paragraph) <= max_chars_per_line:
+            wrapped_paragraphs.append(paragraph)
+            continue
+        lines: list[str] = []
+        index = 0
+        length = len(paragraph)
+        while index < length:
+            end = min(index + max_chars_per_line, length)
+            while end < length and paragraph[end] in _LEADING_PUNCTUATION:
+                end += 1
+            lines.append(paragraph[index:end])
+            index = end
+            while index < length and paragraph[index] == " ":
+                index += 1
+        wrapped_paragraphs.append("\n".join(lines))
+    return "\n".join(wrapped_paragraphs)
+
+
+def _resolve_jianying_subtitle_style(store) -> JianyingSubtitleStyle:
+    if store is None:
+        return DEFAULT_JIANYING_SUBTITLE_STYLE
+    try:
+        raw = store.get("config", _SUBTITLE_STYLE_CONFIG_ID).get("config")
+    except KeyError:
+        return DEFAULT_JIANYING_SUBTITLE_STYLE
+    if raw is None:
+        return DEFAULT_JIANYING_SUBTITLE_STYLE
+    return JianyingSubtitleStyle.model_validate(raw)
+
+
+def jianying_subtitle_style(store) -> dict:
+    style = _resolve_jianying_subtitle_style(store)
+    return {
+        **style.model_dump(),
+        "is_default": style.model_dump() == DEFAULT_JIANYING_SUBTITLE_STYLE.model_dump(),
+    }
+
+
+def save_jianying_subtitle_style(store, payload: dict | JianyingSubtitleStyle | None) -> dict:
+    if payload is None:
+        config_value = None
+    elif isinstance(payload, JianyingSubtitleStyle):
+        config_value = payload.model_dump()
+    elif isinstance(payload, dict):
+        config_value = JianyingSubtitleStyle.model_validate(payload).model_dump()
+    else:
+        raise ValueError("字幕样式参数格式无效")
+    data = {"id": _SUBTITLE_STYLE_CONFIG_ID, "config": config_value}
+    with store.connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO objects VALUES ('config', ?, 1, ?, ?)",
+            (_SUBTITLE_STYLE_CONFIG_ID, json.dumps(data, ensure_ascii=False), time.time()),
+        )
+    return jianying_subtitle_style(store)
 
 
 def configured_drafts_dir(store) -> str | None:
@@ -351,21 +451,44 @@ def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settin
                     return actual_start + actual_duration
                 raise MediaError("字幕时间超出剪映草稿视频时间线")
 
-            subtitle_style = TextStyle(size=5, bold=True, align=1,
-                                       auto_wrapping=True, max_line_width=0.86)
-            subtitle_position = ClipSettings(transform_y=-0.8)
-            subtitle_border = TextBorder(width=35)
+            style_config = _resolve_jianying_subtitle_style(store)
+            subtitle_style = TextStyle(
+                size=style_config.font_size,
+                bold=True,
+                color=_hex_to_rgb_tuple(style_config.text_color),
+                align=1,
+                auto_wrapping=True,
+                max_line_width=0.86,
+            )
+            subtitle_position = ClipSettings(transform_y=style_config.transform_y)
+            subtitle_border = (
+                TextBorder(
+                    color=_hex_to_rgb_tuple(style_config.border_color),
+                    width=style_config.border_width,
+                )
+                if style_config.border_enabled
+                else None
+            )
+            subtitle_background = (
+                TextBackground(
+                    color=style_config.background_color,
+                    alpha=style_config.background_alpha,
+                )
+                if style_config.background_enabled
+                else None
+            )
             for subtitle in plan.subtitles:
                 start_us = map_timeline_time(subtitle.start_us)
                 end_us = map_timeline_time(subtitle.end_us)
                 if end_us <= start_us:
                     raise MediaError("字幕时间映射后长度无效")
                 script.add_segment(TextSegment(
-                    subtitle.text,
+                    wrap_subtitle_text(subtitle.text, style_config.max_chars_per_line),
                     Timerange(start_us, end_us - start_us),
                     style=subtitle_style,
                     clip_settings=subtitle_position,
                     border=subtitle_border,
+                    background=subtitle_background,
                 ), text_track_name)
 
         for material in script.materials.videos:

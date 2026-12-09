@@ -40,7 +40,9 @@ from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt
 from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
                                delete_plan, delete_project, job_summary, job_status_revision, project_detail, project_list, save_draft)
 from .projects.plan_editing import prepare_plan_for_save
-from .integrations.jianying import draft_root, jianying_drafts_status, save_configured_drafts_dir
+from .integrations.jianying import (JianyingSubtitleStyle, draft_root, jianying_drafts_status,
+                                   jianying_subtitle_style, save_configured_drafts_dir,
+                                   save_jianying_subtitle_style)
 from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
 from .product_platform import ProductPlatformService
@@ -122,6 +124,10 @@ class LocalVideoRequest(Model):
 
 class JianyingDraftsSettingsRequest(Model):
     drafts_dir: str | None = Field(default=None, max_length=32767)
+
+
+class JianyingSubtitleStyleResetRequest(Model):
+    reset: Literal[True]
 
 
 def create_app(settings: Settings | None = None, token: str | None = None, *, frontend_dir: Path | None = None):
@@ -295,6 +301,18 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except OSError as exc:
             raise HTTPException(409, f"打开剪映草稿目录失败：{exc}") from None
         return {"opened": True, "path": str(root)}
+
+    @app.get("/api/v1/settings/jianying-subtitle-style")
+    def get_jianying_subtitle_style_settings():
+        return jianying_subtitle_style(store)
+
+    @app.put("/api/v1/settings/jianying-subtitle-style")
+    def update_jianying_subtitle_style_settings(
+        body: JianyingSubtitleStyle | JianyingSubtitleStyleResetRequest,
+    ):
+        if isinstance(body, JianyingSubtitleStyleResetRequest):
+            return save_jianying_subtitle_style(store, None)
+        return save_jianying_subtitle_style(store, body)
 
     @app.get("/api/v1/settings/cleanup-unused-files")
     def preview_cleanup(clear_expired_data: bool = False,

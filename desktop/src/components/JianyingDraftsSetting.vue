@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { api } from "../api";
 
 type JianyingDraftsStatus = {
@@ -10,12 +10,132 @@ type JianyingDraftsStatus = {
   exists: boolean;
 };
 
+type JianyingSubtitleStyle = {
+  font_size: number;
+  transform_y: number;
+  text_color: string;
+  border_enabled: boolean;
+  border_color: string;
+  border_width: number;
+  background_enabled: boolean;
+  background_color: string;
+  background_alpha: number;
+  max_chars_per_line: number;
+};
+
+type JianyingSubtitleStyleResponse = JianyingSubtitleStyle & {
+  is_default: boolean;
+};
+
 type TauriInternals = {
   invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 };
 
+const DEFAULT_SUBTITLE_STYLE: JianyingSubtitleStyle = {
+  font_size: 5,
+  transform_y: -0.8,
+  text_color: "#ffffff",
+  border_enabled: true,
+  border_color: "#000000",
+  border_width: 35,
+  background_enabled: false,
+  background_color: "#000000",
+  background_alpha: 0.6,
+  max_chars_per_line: 0,
+};
+
+const SAMPLE_SUBTITLE_TEXT = "上身显瘦又透气，面料柔软亲肤，日常通勤穿都很舒服。";
+const LEADING_PUNCTUATION = new Set("，。！？、；：,.!?;:）】》」』”’)]}>…—~·");
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 function tauriInvoke() {
   return (window as Window & { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__?.invoke;
+}
+
+function wrapSubtitleText(text: string, maxCharsPerLine: number): string {
+  if (maxCharsPerLine <= 0 || !text) return text;
+  const wrappedParagraphs: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    if (paragraph.length <= maxCharsPerLine) {
+      wrappedParagraphs.push(paragraph);
+      continue;
+    }
+    const lines: string[] = [];
+    let index = 0;
+    const length = paragraph.length;
+    while (index < length) {
+      let end = Math.min(index + maxCharsPerLine, length);
+      while (end < length && LEADING_PUNCTUATION.has(paragraph[end])) {
+        end += 1;
+      }
+      lines.push(paragraph.slice(index, end));
+      index = end;
+      while (index < length && paragraph[index] === " ") {
+        index += 1;
+      }
+    }
+    wrappedParagraphs.push(lines.join("\n"));
+  }
+  return wrappedParagraphs.join("\n");
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const safe = HEX_COLOR_RE.test(hex) ? hex : "#000000";
+  const r = Number.parseInt(safe.slice(1, 3), 16);
+  const g = Number.parseInt(safe.slice(3, 5), 16);
+  const b = Number.parseInt(safe.slice(5, 7), 16);
+  const clampedAlpha = Math.min(1, Math.max(0, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${clampedAlpha.toFixed(2)})`;
+}
+
+function buildStrokeShadow(color: string, strokePx: number): string {
+  const d = strokePx.toFixed(2);
+  const diag = (strokePx * 0.72).toFixed(2);
+  return [
+    `${d}px 0 0 ${color}`,
+    `-${d}px 0 0 ${color}`,
+    `0 ${d}px 0 ${color}`,
+    `0 -${d}px 0 ${color}`,
+    `${diag}px ${diag}px 0 ${color}`,
+    `-${diag}px ${diag}px 0 ${color}`,
+    `${diag}px -${diag}px 0 ${color}`,
+    `-${diag}px -${diag}px 0 ${color}`,
+  ].join(", ");
+}
+
+function copyStyleFields(source: JianyingSubtitleStyle): JianyingSubtitleStyle {
+  return {
+    font_size: Number(source.font_size),
+    transform_y: Number(source.transform_y),
+    text_color: source.text_color.toLowerCase(),
+    border_enabled: Boolean(source.border_enabled),
+    border_color: source.border_color.toLowerCase(),
+    border_width: Number(source.border_width),
+    background_enabled: Boolean(source.background_enabled),
+    background_color: source.background_color.toLowerCase(),
+    background_alpha: Number(source.background_alpha),
+    max_chars_per_line: Math.round(Number(source.max_chars_per_line)),
+  };
+}
+
+function stylesEqual(a: JianyingSubtitleStyle, b: JianyingSubtitleStyle): boolean {
+  return (
+    Math.abs(a.font_size - b.font_size) < 1e-6 &&
+    Math.abs(a.transform_y - b.transform_y) < 1e-6 &&
+    a.text_color.toLowerCase() === b.text_color.toLowerCase() &&
+    a.border_enabled === b.border_enabled &&
+    a.border_color.toLowerCase() === b.border_color.toLowerCase() &&
+    Math.abs(a.border_width - b.border_width) < 1e-6 &&
+    a.background_enabled === b.background_enabled &&
+    a.background_color.toLowerCase() === b.background_color.toLowerCase() &&
+    Math.abs(a.background_alpha - b.background_alpha) < 1e-6 &&
+    a.max_chars_per_line === b.max_chars_per_line
+  );
+}
+
+function formatTransformY(value: number): string {
+  if (Math.abs(value) < 0.005) return "0.00";
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
 }
 
 const desktop = Boolean(tauriInvoke());
@@ -29,12 +149,73 @@ const error = ref("");
 const notice = ref("");
 let noticeTimer: number | undefined;
 
+const savedStyle = ref<JianyingSubtitleStyleResponse | null>(null);
+const styleDraft = ref<JianyingSubtitleStyle>(copyStyleFields(DEFAULT_SUBTITLE_STYLE));
+const styleLoading = ref(true);
+const styleBusy = ref(false);
+const styleError = ref("");
+const styleNotice = ref("");
+let styleNoticeTimer: number | undefined;
+
+const styleHasUnsavedChanges = computed(() => {
+  if (!savedStyle.value) return false;
+  return !stylesEqual(styleDraft.value, savedStyle.value);
+});
+
+const canResetSubtitleStyle = computed(() => {
+  if (styleLoading.value || styleBusy.value || !savedStyle.value) return false;
+  return styleHasUnsavedChanges.value || !savedStyle.value.is_default;
+});
+
+const positionHint = computed(() => {
+  const y = styleDraft.value.transform_y;
+  if (y <= -0.35) return "靠底";
+  if (y >= 0.35) return "靠顶";
+  return "居中";
+});
+
+const maxCharsLabel = computed(() =>
+  styleDraft.value.max_chars_per_line === 0 ? "自动换行" : `${styleDraft.value.max_chars_per_line} 字/行`,
+);
+
+const previewText = computed(() =>
+  wrapSubtitleText(SAMPLE_SUBTITLE_TEXT, styleDraft.value.max_chars_per_line),
+);
+
+const previewCaptionStyle = computed(() => {
+  const s = styleDraft.value;
+  const topPercent = Math.min(90, Math.max(10, ((1 - s.transform_y) / 2) * 100));
+  const fontPx = Math.round((9.5 + s.font_size * 1.15) * 10) / 10;
+  const hasBorder = s.border_enabled && s.border_width > 0;
+  const strokePx = Math.max(0.6, (s.border_width / 100) * 2.6);
+  return {
+    top: `${topPercent.toFixed(1)}%`,
+    fontSize: `${fontPx}px`,
+    color: s.text_color,
+    textShadow: hasBorder ? buildStrokeShadow(s.border_color, strokePx) : "none",
+    WebkitTextStroke: hasBorder ? `${(strokePx * 0.55).toFixed(2)}px ${s.border_color}` : "0px transparent",
+    paintOrder: "stroke fill",
+    backgroundColor: s.background_enabled ? hexToRgba(s.background_color, s.background_alpha) : "transparent",
+    padding: s.background_enabled ? "3px 10px" : "0px",
+    borderRadius: s.background_enabled ? "4px" : "0px",
+  };
+});
+
 function showNotice(text: string) {
   notice.value = text;
   if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
   noticeTimer = window.setTimeout(() => {
     notice.value = "";
     noticeTimer = undefined;
+  }, 3500);
+}
+
+function showStyleNotice(text: string) {
+  styleNotice.value = text;
+  if (styleNoticeTimer !== undefined) window.clearTimeout(styleNoticeTimer);
+  styleNoticeTimer = window.setTimeout(() => {
+    styleNotice.value = "";
+    styleNoticeTimer = undefined;
   }, 3500);
 }
 
@@ -50,13 +231,95 @@ async function loadStatus() {
   }
 }
 
+async function loadSubtitleStyle() {
+  styleLoading.value = true;
+  styleError.value = "";
+  try {
+    const data = await api<JianyingSubtitleStyleResponse>("/settings/jianying-subtitle-style");
+    savedStyle.value = data;
+    styleDraft.value = copyStyleFields(data);
+  } catch (cause) {
+    styleError.value = cause instanceof Error ? cause.message : "读取剪映字幕样式失败。";
+  } finally {
+    styleLoading.value = false;
+  }
+}
+
 onMounted(() => {
   void loadStatus();
+  void loadSubtitleStyle();
 });
 
 onUnmounted(() => {
   if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+  if (styleNoticeTimer !== undefined) window.clearTimeout(styleNoticeTimer);
 });
+
+type NumericStyleField = "font_size" | "transform_y" | "border_width" | "background_alpha" | "max_chars_per_line";
+type ColorStyleField = "text_color" | "border_color" | "background_color";
+type BooleanStyleField = "border_enabled" | "background_enabled";
+
+function updateNumericField(field: NumericStyleField, event: Event) {
+  const raw = Number((event.currentTarget as HTMLInputElement).value);
+  if (!Number.isFinite(raw)) return;
+  styleError.value = "";
+  styleDraft.value = {
+    ...styleDraft.value,
+    [field]: field === "max_chars_per_line" ? Math.round(raw) : raw,
+  };
+}
+
+function updateColorField(field: ColorStyleField, event: Event) {
+  const value = (event.currentTarget as HTMLInputElement).value.trim().toLowerCase();
+  if (!HEX_COLOR_RE.test(value)) return;
+  styleError.value = "";
+  styleDraft.value = {
+    ...styleDraft.value,
+    [field]: value,
+  };
+}
+
+function updateToggleField(field: BooleanStyleField, event: Event) {
+  const checked = (event.currentTarget as HTMLInputElement).checked;
+  styleError.value = "";
+  styleDraft.value = {
+    ...styleDraft.value,
+    [field]: checked,
+  };
+}
+
+async function saveSubtitleStyle() {
+  if (styleBusy.value || styleLoading.value) return;
+  styleBusy.value = true;
+  styleError.value = "";
+  try {
+    const payload = copyStyleFields(styleDraft.value);
+    const saved = await api<JianyingSubtitleStyleResponse>("/settings/jianying-subtitle-style", "PUT", payload);
+    savedStyle.value = saved;
+    styleDraft.value = copyStyleFields(saved);
+    showStyleNotice("已保存剪映草稿字幕样式，新建草稿时生效。");
+  } catch (cause) {
+    styleError.value = cause instanceof Error ? cause.message : "保存剪映字幕样式失败。";
+  } finally {
+    styleBusy.value = false;
+  }
+}
+
+async function resetSubtitleStyle() {
+  if (styleBusy.value || styleLoading.value) return;
+  styleBusy.value = true;
+  styleError.value = "";
+  try {
+    const saved = await api<JianyingSubtitleStyleResponse>("/settings/jianying-subtitle-style", "PUT", { reset: true });
+    savedStyle.value = saved;
+    styleDraft.value = copyStyleFields(saved);
+    showStyleNotice("已恢复默认剪映字幕样式。");
+  } catch (cause) {
+    styleError.value = cause instanceof Error ? cause.message : "恢复默认字幕样式失败。";
+  } finally {
+    styleBusy.value = false;
+  }
+}
 
 async function saveDraftsDir(draftsDir: string | null, successText: string) {
   busy.value = true;
@@ -238,6 +501,255 @@ async function resetToAuto() {
 
       <p v-if="notice" class="mt-2 mb-0 text-xs text-success" role="status">{{ notice }}</p>
       <p v-if="error" class="mt-2 mb-0 text-xs text-error" role="alert">{{ error }}</p>
+    </div>
+  </li>
+
+  <li class="list-row">
+    <div class="local-setting-copy">
+      <div class="flex flex-wrap items-center gap-2">
+        <h3>剪映草稿字幕样式</h3>
+        <span
+          v-if="styleHasUnsavedChanges"
+          class="inline-flex items-center gap-1.5 text-xs font-medium text-warning"
+          data-testid="subtitle-unsaved-indicator">
+          <span class="size-2 rounded-full bg-warning" aria-hidden="true"></span>
+          未保存更改
+        </span>
+        <span
+          v-else-if="savedStyle && !savedStyle.is_default"
+          class="badge badge-soft badge-primary badge-sm">
+          自定义
+        </span>
+        <span
+          v-else-if="savedStyle"
+          class="badge badge-ghost badge-sm">
+          默认样式
+        </span>
+      </div>
+      <p>自定义生成剪映草稿时写入文字轨的字号、垂直位置、颜色、描边、背景底色与单行字数。</p>
+    </div>
+
+    <div class="local-setting-actions">
+      <button
+        class="btn btn-sm btn-ghost"
+        type="button"
+        :disabled="!canResetSubtitleStyle"
+        @click="resetSubtitleStyle">
+        恢复默认
+      </button>
+      <button
+        class="btn btn-sm btn-primary"
+        type="button"
+        :disabled="styleLoading || styleBusy || !styleHasUnsavedChanges"
+        @click="saveSubtitleStyle">
+        {{ styleBusy ? "保存中…" : "保存字幕样式" }}
+      </button>
+    </div>
+
+    <div
+      class="local-setting-extra rounded-lg border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-3"
+      aria-live="polite">
+      <p v-if="styleLoading" class="m-0 text-xs text-base-content/60">正在读取剪映字幕样式…</p>
+      <div v-else class="space-y-3.5">
+        <div
+          class="relative h-36 overflow-hidden rounded-lg border border-white/10 bg-gradient-to-b from-[#11151d] via-[#191f2b] to-[#0e1118] select-none sm:h-40"
+          data-testid="subtitle-preview-stage">
+          <div class="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-white/10" aria-hidden="true"></div>
+          <span class="pointer-events-none absolute top-2 left-2.5 text-[11px] text-white/45">
+            画面预览 · {{ positionHint }}（Y {{ formatTransformY(styleDraft.transform_y) }}）
+          </span>
+          <div
+            class="absolute inset-x-4 flex -translate-y-1/2 justify-center"
+            :style="{ top: previewCaptionStyle.top }"
+            data-testid="subtitle-preview-anchor">
+            <span
+              class="inline-block max-w-[92%] text-center font-bold leading-snug whitespace-pre-line break-words"
+              :style="{
+                fontSize: previewCaptionStyle.fontSize,
+                color: previewCaptionStyle.color,
+                textShadow: previewCaptionStyle.textShadow,
+                WebkitTextStroke: previewCaptionStyle.WebkitTextStroke,
+                paintOrder: previewCaptionStyle.paintOrder,
+                backgroundColor: previewCaptionStyle.backgroundColor,
+                padding: previewCaptionStyle.padding,
+                borderRadius: previewCaptionStyle.borderRadius,
+              }"
+              data-testid="subtitle-preview-text">{{ previewText }}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2">
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <label for="jy-subtitle-font-size" class="font-medium text-base-content">字号</label>
+              <span class="font-mono text-base-content/75" data-testid="subtitle-font-size-value">
+                {{ styleDraft.font_size.toFixed(1) }}
+              </span>
+            </div>
+            <input
+              id="jy-subtitle-font-size"
+              type="range"
+              min="3"
+              max="20"
+              step="0.5"
+              class="range range-xs range-primary w-full"
+              :value="styleDraft.font_size"
+              :disabled="styleBusy"
+              @input="updateNumericField('font_size', $event)" />
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <label for="jy-subtitle-transform-y" class="font-medium text-base-content">垂直位置（Y 偏移）</label>
+              <span class="font-mono text-base-content/75" data-testid="subtitle-transform-y-value">
+                {{ formatTransformY(styleDraft.transform_y) }} · {{ positionHint }}
+              </span>
+            </div>
+            <input
+              id="jy-subtitle-transform-y"
+              type="range"
+              min="-0.95"
+              max="0.95"
+              step="0.05"
+              class="range range-xs range-primary w-full"
+              :value="styleDraft.transform_y"
+              :disabled="styleBusy"
+              @input="updateNumericField('transform_y', $event)" />
+          </div>
+
+          <div class="flex items-center justify-between gap-3">
+            <label for="jy-subtitle-text-color" class="text-xs font-medium text-base-content">文字颜色</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="jy-subtitle-text-color"
+                type="color"
+                class="h-7 w-9 cursor-pointer rounded border border-[var(--app-border)] bg-transparent p-0.5"
+                :value="styleDraft.text_color"
+                :disabled="styleBusy"
+                @input="updateColorField('text_color', $event)" />
+              <span class="w-16 text-right font-mono text-xs uppercase text-base-content/80" data-testid="subtitle-text-color-hex">
+                {{ styleDraft.text_color }}
+              </span>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <label for="jy-subtitle-max-chars" class="font-medium text-base-content">单行字数上限</label>
+              <span class="font-mono text-base-content/75" data-testid="subtitle-max-chars-value">
+                {{ maxCharsLabel }}
+              </span>
+            </div>
+            <input
+              id="jy-subtitle-max-chars"
+              type="range"
+              min="0"
+              max="30"
+              step="1"
+              class="range range-xs range-primary w-full"
+              :value="styleDraft.max_chars_per_line"
+              :disabled="styleBusy"
+              @input="updateNumericField('max_chars_per_line', $event)" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 border-t border-[var(--app-border)] pt-3 sm:grid-cols-2">
+          <div class="space-y-2.5 rounded-md border border-[var(--app-border)] bg-base-100/60 px-3 py-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <label for="jy-subtitle-border-enabled" class="text-xs font-medium text-base-content">文字描边</label>
+              <input
+                id="jy-subtitle-border-enabled"
+                type="checkbox"
+                class="toggle toggle-sm toggle-primary"
+                :checked="styleDraft.border_enabled"
+                :disabled="styleBusy"
+                @change="updateToggleField('border_enabled', $event)" />
+            </div>
+            <div v-if="styleDraft.border_enabled" class="space-y-2.5 pt-0.5" data-testid="subtitle-border-controls">
+              <div class="flex items-center justify-between gap-2">
+                <label for="jy-subtitle-border-color" class="text-xs text-base-content/75">描边颜色</label>
+                <div class="flex items-center gap-2">
+                  <input
+                    id="jy-subtitle-border-color"
+                    type="color"
+                    class="h-6 w-8 cursor-pointer rounded border border-[var(--app-border)] bg-transparent p-0.5"
+                    :value="styleDraft.border_color"
+                    :disabled="styleBusy"
+                    @input="updateColorField('border_color', $event)" />
+                  <span class="w-16 text-right font-mono text-xs uppercase text-base-content/75">
+                    {{ styleDraft.border_color }}
+                  </span>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <label for="jy-subtitle-border-width" class="text-base-content/75">描边宽度</label>
+                  <span class="font-mono text-base-content/75">{{ Math.round(styleDraft.border_width) }}</span>
+                </div>
+                <input
+                  id="jy-subtitle-border-width"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  class="range range-xs range-primary w-full"
+                  :value="styleDraft.border_width"
+                  :disabled="styleBusy"
+                  @input="updateNumericField('border_width', $event)" />
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2.5 rounded-md border border-[var(--app-border)] bg-base-100/60 px-3 py-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <label for="jy-subtitle-bg-enabled" class="text-xs font-medium text-base-content">背景底色</label>
+              <input
+                id="jy-subtitle-bg-enabled"
+                type="checkbox"
+                class="toggle toggle-sm toggle-primary"
+                :checked="styleDraft.background_enabled"
+                :disabled="styleBusy"
+                @change="updateToggleField('background_enabled', $event)" />
+            </div>
+            <div v-if="styleDraft.background_enabled" class="space-y-2.5 pt-0.5" data-testid="subtitle-background-controls">
+              <div class="flex items-center justify-between gap-2">
+                <label for="jy-subtitle-bg-color" class="text-xs text-base-content/75">底色颜色</label>
+                <div class="flex items-center gap-2">
+                  <input
+                    id="jy-subtitle-bg-color"
+                    type="color"
+                    class="h-6 w-8 cursor-pointer rounded border border-[var(--app-border)] bg-transparent p-0.5"
+                    :value="styleDraft.background_color"
+                    :disabled="styleBusy"
+                    @input="updateColorField('background_color', $event)" />
+                  <span class="w-16 text-right font-mono text-xs uppercase text-base-content/75">
+                    {{ styleDraft.background_color }}
+                  </span>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <label for="jy-subtitle-bg-alpha" class="text-base-content/75">底色不透明度</label>
+                  <span class="font-mono text-base-content/75">{{ Math.round(styleDraft.background_alpha * 100) }}%</span>
+                </div>
+                <input
+                  id="jy-subtitle-bg-alpha"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  class="range range-xs range-primary w-full"
+                  :value="styleDraft.background_alpha"
+                  :disabled="styleBusy"
+                  @input="updateNumericField('background_alpha', $event)" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p v-if="styleNotice" class="mt-2.5 mb-0 text-xs text-success" role="status">{{ styleNotice }}</p>
+      <p v-if="styleError" class="mt-2.5 mb-0 text-xs text-error" role="alert">{{ styleError }}</p>
     </div>
   </li>
 </template>

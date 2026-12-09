@@ -201,8 +201,14 @@ select.select {
     color:var(--text)
   }
 
-  input,select:not(.select),textarea {
+  input:not([type="range"]),select:not(.select),textarea {
     padding:11px 12px
+  }
+
+  input[type="range"] {
+    padding:0;
+    border:0;
+    background:transparent
   }
 
   textarea {
@@ -781,26 +787,58 @@ progress {
 main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh - var(--titlebar-height)); box-sizing: border-box; padding: 12px 14px; overflow: hidden; }
 .workspace-main header { margin-bottom: 10px; }
 .workspace-main .intro-strip { margin-bottom: 10px; }
-.roughcut-grid { --workspace-default-left: 360px; display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(230px, clamp(230px, var(--workspace-left-width, var(--workspace-default-left)), calc(100% - 376px))) 16px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
+.roughcut-grid { --workspace-default-left: 310px; display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(224px, clamp(224px, var(--workspace-left-width, var(--workspace-default-left)), calc(100% - 640px))) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; }
 .workspace-pane { display: flex; min-width: 0; min-height: 0; }
-.workspace-splitter { display: grid; place-items: center; align-self: stretch; cursor: col-resize; touch-action: none; border-radius: 6px; }
-.workspace-splitter > span { width: 4px; height: 44px; border-radius: 4px; background: var(--accent-border); transition: background .15s, height .15s; }
-.workspace-splitter:hover, .workspace-splitter:focus-visible, .is-resizing .workspace-splitter { background: var(--accent-soft); }
-.workspace-splitter:hover > span, .workspace-splitter:focus-visible > span, .is-resizing .workspace-splitter > span { background: var(--accent); height: 60px; }
-.workspace-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.roughcut-grid.is-resizing { cursor: col-resize; user-select: none; }
-.roughcut-grid.is-resizing video { pointer-events: none; }
-.roughcut-grid > .workspace-pane > .panel { flex: 1; min-width: 0; min-height: 0; padding: 18px; }
+.roughcut-grid > .workspace-pane > .panel { flex: 1; min-width: 0; min-height: 0; padding: 14px; }
+.roughcut-stage-panel { display: flex; flex-direction: column; overflow: hidden; }
+.stage-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.stage-viewport { position: relative; flex: none; width: 100%; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; background: transparent; }
+.stage-frame { position: relative; display: flex; align-items: center; justify-content: center; max-width: 100%; max-height: 100%; overflow: hidden; border-radius: 10px; background: var(--surface-soft); }
+.stage-video { display: block; width: 100%; height: 100%; object-fit: cover; background: var(--video); }
+.stage-empty { width: 100%; height: 100%; display: grid; place-content: center; padding: 14px; border: 1px dashed var(--app-border); background: var(--surface-soft); border-radius: 10px; text-align: center; }
+.stage-meta-bar { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.stage-meta-bar > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.roughcut-work-columns { display: grid; flex: 1; min-width: 0; min-height: 0; container-type: inline-size; grid-template-columns: minmax(270px, 0.92fr) minmax(300px, 1.08fr); grid-template-rows: minmax(0, 1fr); gap: 12px; }
+.roughcut-work-columns > .panel { min-width: 0; min-height: 0; padding: 14px; }
 .roughcut-controls { display: flex; flex-direction: column; overflow: hidden; }
-.roughcut-config-group { flex: 1; min-height: 0; padding: 0 4px 2px 2px; margin: 0 -4px 0 -2px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.roughcut-controls .panel-title { margin-bottom: 10px; }
-.roughcut-controls label { margin-top: 12px; }
-.roughcut-controls dialog label { margin-top: 0; }
-.roughcut-controls input:not([type="range"], .checkbox), .roughcut-controls select, .roughcut-controls textarea { padding: 9px 10px; }
-.roughcut-controls .hint { margin: 9px 0; }
-.asset-task-list { flex: none; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--app-border); }
-.asset-task-rows { max-height: 168px; overflow-y: auto; overscroll-behavior: contain; }
-.asset-task-list > h2 { margin: 0 0 8px; }
+.roughcut-controls.is-task-resizing { cursor: row-resize; user-select: none; }
+.roughcut-config-top { flex: none; }
+.product-name-field { display: grid; gap: 6px; }
+.field-section-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 1.3; color: var(--text-secondary); }
+.field-section-title::before { content: ''; display: inline-block; width: 3px; height: 12px; border-radius: 9999px; background: var(--accent); flex: none; }
+.roughcut-controls .panel-title { margin-bottom: 8px; }
+.roughcut-controls label { margin-top: 0; }
+.roughcut-controls input:not([type="range"], .checkbox, .toggle), .roughcut-controls select, .roughcut-controls textarea { padding: 7px 10px; }
+.roughcut-controls .hint { margin: 7px 0; }
+.param-chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.param-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--app-border); border-radius: 9999px; background: var(--surface-soft); color: var(--text); font-size: 12px; line-height: 1.3; transition: border-color 150ms ease, background 150ms ease, color 150ms ease, box-shadow 150ms ease; }
+.param-chip:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-soft); }
+.param-chip.is-open, .param-chip.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.param-chip.is-warning { border-color: color-mix(in oklab, var(--color-warning) 60%, var(--app-border)); background: color-mix(in oklab, var(--color-warning) 14%, var(--color-base-100)); color: color-mix(in oklab, var(--color-warning) 80%, var(--color-base-content)); }
+.param-chip-label { color: var(--text-muted); font-size: 11px; }
+.param-chip.is-open .param-chip-label, .param-chip.is-active .param-chip-label { color: currentColor; opacity: .82; }
+.param-chip-caret { font-size: 10px; opacity: .65; transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.param-chip.is-open .param-chip-caret { transform: rotate(180deg); }
+.workspace-popover { position: fixed; z-index: 60; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--app-border); border-radius: 12px; background: var(--color-base-100); box-shadow: 0 14px 36px -10px color-mix(in oklab, var(--color-base-content) 22%, transparent), 0 4px 12px -4px color-mix(in oklab, var(--color-base-content) 10%, transparent); opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-6px) scale(0.98); transition: opacity 170ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 190ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 190ms; }
+.workspace-popover.is-right { transform: translateX(-8px) scale(0.98); }
+.workspace-popover.is-open { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(0, 0) scale(1); transition: opacity 170ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 190ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0s; }
+.param-popover-body { padding: 12px; }
+.workspace-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 190ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease; }
+.workspace-collapse.is-open { grid-template-rows: 1fr; opacity: 1; }
+.workspace-collapse-inner { overflow: hidden; }
+.roughcut-asr-pane { display: flex; flex: 1 1 0; flex-direction: column; min-height: 110px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--app-border); overflow: hidden; }
+.roughcut-asr-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.roughcut-asr-empty { flex: 1; display: grid; place-content: center; padding: 12px; border: 1px dashed var(--app-border); border-radius: 8px; background: var(--surface-soft); text-align: center; }
+.roughcut-asr-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; scrollbar-gutter: stable; }
+.roughcut-editor-panel { display: flex; flex-direction: column; overflow: hidden; }
+.asset-task-list { flex: none; margin-top: 6px; padding-top: 0; }
+.task-list-resizer { display: grid; place-items: center; height: 14px; margin: 0 -4px 4px; border-top: 1px solid var(--app-border); border-radius: 6px; cursor: row-resize; touch-action: none; }
+.task-list-resizer > span { width: 36px; height: 3px; border-radius: 9999px; background: var(--accent-border); transition: background .15s, width .15s; }
+.task-list-resizer:hover, .task-list-resizer:focus-visible, .roughcut-controls.is-task-resizing .task-list-resizer { background: var(--accent-soft); }
+.task-list-resizer:hover > span, .task-list-resizer:focus-visible > span, .roughcut-controls.is-task-resizing .task-list-resizer > span { background: var(--accent); width: 52px; }
+.task-list-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.asset-task-rows { max-height: 136px; overflow-y: auto; overscroll-behavior: contain; }
+.asset-task-list > h2 { margin: 0 0 6px; }
 .asset-task-rows .roughcut-job:first-child { margin-top: 0; }
 .file-input { display: none; }
 .asr-refresh { display: flex; align-items: center; gap: 8px; font-size: 11px; line-height: 1.6; }
@@ -811,17 +849,20 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .roughcut-editing-grid { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, var(--roughcut-viewer-width)) minmax(300px, 1fr); grid-template-rows: minmax(0, 1fr); gap: 18px; }
 .roughcut-viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .roughcut-players { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.preview-heading, .clip-list-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; margin-bottom: 10px; }
+.preview-heading, .clip-list-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; margin-bottom: 8px; }
 .preview-heading h3, .clip-list-heading h3 { min-width: 0; margin: 0; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .preview-heading > span, .clip-list-heading > span { min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .preview-heading-action { flex: none; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--accent); font-size: 12px; white-space: nowrap; cursor: pointer; }
 .preview-heading-action:hover { background: var(--accent-soft); }
 .roughcut-result-video { display: block; width: 100%; height: var(--roughcut-player-height); object-fit: contain; background: var(--video); border-radius: 10px; }
 .preview-pending { height: var(--roughcut-player-height); display: grid; place-content: center; padding: 12px; background: var(--surface-soft); border-radius: 10px; }
-.preview-warnings { flex: none; margin-top: 12px; padding: 2px 10px; background: var(--accent-soft); border-radius: 8px; }
-.preview-warnings .hint { margin: 6px 0; }
+.preview-warnings { flex: none; margin-top: 8px; padding: 2px 10px; background: var(--accent-soft); border-radius: 8px; }
+.preview-warnings .hint { margin: 5px 0; }
 .source-preview, .joined-preview { min-width: 0; margin: 0; }
 .source-preview .video-stage { height: var(--roughcut-player-height); }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-popover, .workspace-collapse, .param-chip-caret { transition: none; }
+}
 .cover-product-controls, .cover-generate-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .cover-product-title { margin: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .cover-reference-list { display: flex; gap: 8px; max-width: 100%; overflow-x: auto; padding: 2px 2px 6px; }
@@ -874,15 +915,15 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   .cover-prompt-picker, .cover-dialog-preview { grid-area: auto; grid-template-rows: auto auto; row-gap: 8px; }
   .cover-prompt-options { contain: none; max-height: 320px; }
 }
-.saved-plans summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.saved-plans { flex: none; margin-top: 14px; }
-.saved-plan-list { display: grid; gap: 6px; margin-top: 8px; }
+.saved-plans summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.saved-plans { flex: none; margin-top: 10px; }
+.saved-plan-list { display: grid; gap: 5px; margin-top: 6px; max-height: 150px; overflow-y: auto; overscroll-behavior: contain; }
 .saved-plan-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.saved-plan-list button { font-size: 12px; padding: 7px 10px; }
-.saved-plan-row .saved-plan { flex: 1; min-width: 0; margin-top: 0; text-align: left; }
+.saved-plan-list button { font-size: 12px; padding: 6px 9px; }
+.saved-plan-row .saved-plan { flex: 1; min-width: 0; margin-top: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .saved-plan-delete { flex: 0 0 auto; }
 .saved-plan-list button.saved-plan-selected { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
-.roughcut-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.roughcut-editor { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .clip-list-heading h3 span { color: var(--accent); margin-left: 5px; }
 .roughcut-clip-list { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; padding: 6px 4px 6px 1px; }
 .roughcut-clip-list.is-reordering { cursor: grabbing; user-select: none; }
@@ -937,17 +978,17 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .jianying-job-path { display: grid; gap: 5px; margin-top: 8px; font-size: 11px; }
 .jianying-job-path code { display: block; padding: 8px; border-radius: 5px; background: var(--surface-soft); overflow-wrap: anywhere; user-select: text; }
 @container (max-width: 620px) {
-  .roughcut-editing-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto; overflow-y: auto; overscroll-behavior: contain; }
-  .roughcut-viewer { flex: none; overflow: visible; }
-  .roughcut-editor { flex: none; }
-  .roughcut-clip-list { flex: none; max-height: 560px; }
+  .roughcut-work-columns { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto; overflow-y: auto; overscroll-behavior: contain; }
+  .roughcut-controls { overflow: visible; }
+  .roughcut-asr-pane { flex: none; max-height: 320px; }
+  .task-list-resizer { display: none; }
+  .asset-task-rows { height: auto !important; max-height: 180px !important; }
+  .roughcut-editor-panel { overflow: visible; }
+  .roughcut-clip-list { flex: none; max-height: 520px; }
 }
-@container (max-width: 420px) {
-  .roughcut-players { grid-template-columns: minmax(0,1fr); }
-}
-@media(max-width:1450px) { .roughcut-grid { --workspace-default-left: 320px; } }
-@media(max-width:1100px) { .roughcut-grid { --workspace-default-left: 260px; } }
-@media(max-width:850px) { main.workspace-main { display: block; height: auto; min-height: calc(100dvh - var(--titlebar-height)); overflow: visible; } .roughcut-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto; gap: 16px; } .workspace-pane { display: block; } .workspace-splitter { display: none; } .roughcut-controls { display: block; overflow: visible; } .roughcut-config-group { overflow: visible; } .roughcut-preview { display: block; } .roughcut-editing-grid { grid-template-rows: auto; overflow: visible; } .roughcut-viewer { overflow: visible; } .roughcut-clip-list { flex: none; max-height: 560px; } }
+@media(max-width:1450px) { .roughcut-grid { --workspace-default-left: 280px; } }
+@media(max-width:1100px) { .roughcut-grid { --workspace-default-left: 246px; } }
+@media(max-width:850px) { main.workspace-main { display: block; height: auto; min-height: calc(100dvh - var(--titlebar-height)); overflow: visible; } .roughcut-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto; gap: 12px; } .workspace-pane { display: block; } .roughcut-stage-panel { overflow: visible; } .stage-viewport { flex: none; } .roughcut-work-columns { grid-template-columns: minmax(0,1fr); grid-template-rows: auto; overflow: visible; } .roughcut-controls { display: block; overflow: visible; } .roughcut-asr-pane { max-height: 340px; } .task-list-resizer { display: none; } .asset-task-rows { height: auto !important; max-height: 180px !important; } .roughcut-editor-panel { overflow: visible; } .roughcut-clip-list { flex: none; max-height: 520px; } }
 @media(max-width:600px) { .clip-edit-row { flex-wrap: wrap; } .clip-time-fields { flex-basis: 100%; } .roughcut-clip-actions { margin-left: auto; } }
 
 .job-error-line .error-text {

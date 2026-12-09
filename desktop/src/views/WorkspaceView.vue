@@ -9,7 +9,6 @@ import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
-import WorkspaceSplit from '../components/WorkspaceSplit.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import CoverPromptPicker from '../components/CoverPromptPicker.vue'
@@ -24,7 +23,7 @@ const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   plan,
   number: assetPlans.value.length - index,
 })))
-const {analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,saveProjectInfo,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
+const {analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
 const filterShortFillers = ref(false)
 const fillerMaxChars = ref<number | ''>(5)
 const fillerMaxSeconds = ref<number | ''>(1)
@@ -224,8 +223,297 @@ async function createCoveredDraft() {
   if(queued) closeCoverDraftDialog()
   else coverError.value=session.error
 }
-const video=ref<HTMLVideoElement|null>(null),mediaUrl=ref('')
+const video=ref<HTMLVideoElement|null>(null),joinedVideo=ref<HTMLVideoElement|null>(null),mediaUrl=ref('')
+type StageTab = 'joined' | 'source'
+const activeStageTab=ref<StageTab>('joined')
+const transcriptFilter=ref<'all' | 'unselected'>('all')
+const activeParamPopover=ref<'target' | 'tolerance' | 'filler' | null>(null)
+const paramPopoverStyle=ref<Record<string, string>>({})
+const paramChipTargetRef=ref<HTMLElement|null>(null)
+const paramChipToleranceRef=ref<HTMLElement|null>(null)
+const paramChipFillerRef=ref<HTMLElement|null>(null)
+const paramPopoverRef=ref<HTMLElement|null>(null)
+const TARGET_PRESETS = [30, 45, 60, 90, 120] as const
+const TOLERANCE_PRESETS = [5, 10, 15, 20] as const
 let cleanupPlayback: (()=>void) | undefined
+
+const roughcutGridRef = ref<HTMLElement | null>(null)
+const stagePanelRef = ref<HTMLElement | null>(null)
+const stageViewportRef = ref<HTMLElement | null>(null)
+const controlsPanelRef = ref<HTMLElement | null>(null)
+const assetTaskRowsRef = ref<HTMLElement | null>(null)
+const gridWidth = ref(0)
+const gridHeight = ref(0)
+const viewportWidth = ref(0)
+const viewportHeight = ref(0)
+const controlsPanelHeight = ref(0)
+const naturalVideoAspect = ref<number | null>(null)
+const stableLeftWidth = ref<number | null>(null)
+
+const stageAspectRatio = computed(() => {
+  const raw = naturalVideoAspect.value
+    ?? (activeAsset.value && activeAsset.value.width > 0 && activeAsset.value.height > 0
+      ? activeAsset.value.width / activeAsset.value.height
+      : 9 / 16)
+  return Math.min(2.5, Math.max(0.35, raw))
+})
+function onStageVideoMetadata(event: Event) {
+  const el = event.target as HTMLVideoElement | null
+  if (el && el.videoWidth > 0 && el.videoHeight > 0) {
+    naturalVideoAspect.value = el.videoWidth / el.videoHeight
+    recomputeStageLeftWidth()
+  }
+}
+function recomputeStageLeftWidth() {
+  if (gridWidth.value <= 0) return
+  const aspect = stageAspectRatio.value
+  const availH = viewportHeight.value > 0 ? viewportHeight.value : Math.max(240, gridHeight.value - 170)
+  const idealVideoW = aspect > 1.05
+    ? Math.min(availH * aspect, Math.min(440, gridWidth.value * 0.36))
+    : availH * aspect
+  const maxLeft = Math.max(224, Math.min(480, Math.floor(gridWidth.value - 640)))
+  const nextLeft = Math.min(maxLeft, Math.max(224, Math.round(idealVideoW + 28)))
+  if (stableLeftWidth.value === null || Math.abs(nextLeft - stableLeftWidth.value) >= 3) {
+    stableLeftWidth.value = nextLeft
+  }
+}
+const roughcutGridStyle = computed<Record<string, string>>(() => {
+  const style: Record<string, string> = {}
+  if (stableLeftWidth.value) style['--workspace-left-width'] = `${stableLeftWidth.value}px`
+  return style
+})
+const stageFrameStyle = computed<Record<string, string>>(() => {
+  const aspect = stageAspectRatio.value
+  const style: Record<string, string> = {}
+  if (viewportWidth.value > 0 && viewportHeight.value > 0) {
+    let w = viewportWidth.value
+    let h = w / aspect
+    if (h > viewportHeight.value) {
+      h = viewportHeight.value
+      w = h * aspect
+    }
+    style.width = `${Math.max(1, Math.floor(w))}px`
+    style.height = `${Math.max(1, Math.floor(h))}px`
+    return style
+  }
+  style.aspectRatio = String(aspect)
+  return style
+})
+
+let layoutObserver: ResizeObserver | undefined
+function measureLayout() {
+  if (roughcutGridRef.value) {
+    gridWidth.value = roughcutGridRef.value.clientWidth
+    gridHeight.value = roughcutGridRef.value.clientHeight
+  }
+  if (stagePanelRef.value) {
+    const panel = stagePanelRef.value
+    const panelStyles = typeof getComputedStyle === 'function' ? getComputedStyle(panel) : null
+    const padX = (parseFloat(panelStyles?.paddingLeft || '14') || 0) + (parseFloat(panelStyles?.paddingRight || '14') || 0)
+    const padY = (parseFloat(panelStyles?.paddingTop || '14') || 0) + (parseFloat(panelStyles?.paddingBottom || '14') || 0)
+    viewportWidth.value = Math.max(1, panel.clientWidth - padX)
+    const stacked = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 850px)').matches
+    if (stacked) {
+      viewportHeight.value = Math.min(Math.round((window.innerHeight || 800) * 0.56), 420)
+    } else {
+      let siblingsH = 0
+      for (const child of Array.from(panel.children ?? []) as HTMLElement[]) {
+        if (child === stageViewportRef.value) continue
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(child) : null
+        siblingsH += (child.offsetHeight || 0) + (parseFloat(cs?.marginTop || '0') || 0) + (parseFloat(cs?.marginBottom || '0') || 0)
+      }
+      viewportHeight.value = Math.max(180, (panel.clientHeight || 0) - padY - siblingsH)
+    }
+  }
+  if (controlsPanelRef.value) {
+    controlsPanelHeight.value = controlsPanelRef.value.clientHeight
+  }
+  recomputeStageLeftWidth()
+}
+function attachLayoutObservers() {
+  layoutObserver?.disconnect()
+  if (typeof ResizeObserver === 'undefined') return
+  layoutObserver = new ResizeObserver(measureLayout)
+  if (roughcutGridRef.value) layoutObserver.observe(roughcutGridRef.value)
+  if (stagePanelRef.value) layoutObserver.observe(stagePanelRef.value)
+  if (controlsPanelRef.value) layoutObserver.observe(controlsPanelRef.value)
+  measureLayout()
+}
+watch([roughcutGridRef, stagePanelRef, controlsPanelRef], attachLayoutObservers, { flush: 'post' })
+watch([() => selectedPlan.value?.id, () => selectedPlan.value?.warnings.length, () => numberedPlans.value.length], measureLayout, { flush: 'post' })
+watch([assetId, activeStageTab, () => previewArtifact.value?.id], () => {
+  naturalVideoAspect.value = null
+  recomputeStageLeftWidth()
+})
+
+const TASK_LIST_MIN_HEIGHT = 64
+const taskListHeight = ref<number | null>(null)
+const taskListResizing = ref(false)
+let taskResizePointer: number | null = null
+let taskResizeHandle: HTMLElement | null = null
+let taskResizeStartY = 0
+let taskResizeStartHeight = 128
+
+const taskListMaxHeight = computed(() =>
+  controlsPanelHeight.value > 0
+    ? Math.min(360, Math.max(120, Math.floor(controlsPanelHeight.value * 0.52)))
+    : 300,
+)
+const clampedTaskListHeight = computed(() =>
+  taskListHeight.value === null
+    ? null
+    : Math.min(taskListMaxHeight.value, Math.max(TASK_LIST_MIN_HEIGHT, taskListHeight.value)),
+)
+const taskRowsStyle = computed<Record<string, string>>(() => {
+  const style: Record<string, string> = {}
+  if (clampedTaskListHeight.value !== null) {
+    style.height = `${clampedTaskListHeight.value}px`
+    style.maxHeight = `${taskListMaxHeight.value}px`
+  }
+  return style
+})
+function startTaskListResize(event: PointerEvent) {
+  if (event.button !== 0 || taskResizePointer !== null) return
+  measureLayout()
+  const handle = event.currentTarget as HTMLElement
+  taskResizePointer = event.pointerId
+  taskResizeHandle = handle
+  taskResizeStartY = event.clientY
+  taskResizeStartHeight = assetTaskRowsRef.value?.getBoundingClientRect().height
+    ?? clampedTaskListHeight.value
+    ?? 128
+  try { handle.setPointerCapture(taskResizePointer) } catch { taskResizePointer = null; taskResizeHandle = null; return }
+  taskListResizing.value = true
+  event.preventDefault()
+}
+function moveTaskListResize(event: PointerEvent) {
+  if (event.pointerId !== taskResizePointer) return
+  const next = taskResizeStartHeight + (taskResizeStartY - event.clientY)
+  taskListHeight.value = Math.round(Math.min(taskListMaxHeight.value, Math.max(TASK_LIST_MIN_HEIGHT, next)))
+}
+function finishTaskListResize() {
+  const previous = taskResizePointer
+  taskResizePointer = null
+  taskListResizing.value = false
+  if (previous !== null && taskResizeHandle?.hasPointerCapture(previous)) {
+    taskResizeHandle.releasePointerCapture(previous)
+  }
+  taskResizeHandle = null
+}
+function endTaskListResize(event: PointerEvent) {
+  if (event.pointerId === taskResizePointer) finishTaskListResize()
+}
+function resetTaskListHeight() {
+  finishTaskListResize()
+  taskListHeight.value = null
+}
+function resizeTaskListWithKey(event: KeyboardEvent) {
+  const step = event.shiftKey ? 40 : 20
+  if (event.key === 'Enter') { event.preventDefault(); resetTaskListHeight(); return }
+  const current = clampedTaskListHeight.value ?? Math.round(assetTaskRowsRef.value?.getBoundingClientRect().height ?? 128)
+  const actions: Record<string, number> = {
+    ArrowUp: current + step,
+    ArrowDown: current - step,
+    Home: TASK_LIST_MIN_HEIGHT,
+    End: taskListMaxHeight.value,
+  }
+  if (!(event.key in actions)) return
+  event.preventDefault()
+  taskListHeight.value = Math.round(Math.min(taskListMaxHeight.value, Math.max(TASK_LIST_MIN_HEIGHT, actions[event.key])))
+}
+
+let draftAutoSaveTimer: ReturnType<typeof setTimeout> | undefined
+function clearDraftAutoSaveTimer() {
+  if (draftAutoSaveTimer !== undefined) {
+    clearTimeout(draftAutoSaveTimer)
+    draftAutoSaveTimer = undefined
+  }
+}
+watch([productName, promptId, promptName, instructions, supplement, targetSeconds, toleranceSeconds], () => {
+  if (typeof window === 'undefined' || !connected.value || !assetId.value || activeAsset.value?.id !== route.params.id) return
+  clearDraftAutoSaveTimer()
+  draftAutoSaveTimer = setTimeout(() => {
+    draftAutoSaveTimer = undefined
+    if (!busy.value && connected.value && assetId.value && activeAsset.value?.id === route.params.id) {
+      void project.persistDraft().catch(() => {})
+    }
+  }, 600)
+})
+
+function currentParamAnchor(kind: 'target' | 'tolerance' | 'filler'): HTMLElement | null {
+  if (kind === 'target') return paramChipTargetRef.value
+  if (kind === 'tolerance') return paramChipToleranceRef.value
+  return paramChipFillerRef.value
+}
+function updateParamPopoverPosition() {
+  const kind = activeParamPopover.value
+  if (!kind) return
+  const anchor = currentParamAnchor(kind)
+  if (!anchor || typeof window === 'undefined' || typeof anchor.getBoundingClientRect !== 'function') return
+  const rect = anchor.getBoundingClientRect()
+  const viewportWidth = window.innerWidth || 1280
+  const viewportHeight = window.innerHeight || 800
+  const margin = 12
+  const width = Math.min(284, viewportWidth - margin * 2)
+  const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin))
+  const spaceBelow = viewportHeight - rect.bottom - margin - 8
+  const top = spaceBelow >= 140 ? rect.bottom + 8 : Math.max(margin, rect.top - 168)
+  paramPopoverStyle.value = {
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    width: `${Math.round(width)}px`,
+  }
+}
+async function toggleParamPopover(kind: 'target' | 'tolerance' | 'filler') {
+  if (activeParamPopover.value === kind) {
+    activeParamPopover.value = null
+    return
+  }
+  activeParamPopover.value = kind
+  await nextTick()
+  updateParamPopoverPosition()
+}
+function closeParamPopover() {
+  activeParamPopover.value = null
+}
+function onParamGlobalPointerDown(event: PointerEvent) {
+  if (!activeParamPopover.value) return
+  const target = event.target as Node | null
+  const anchor = currentParamAnchor(activeParamPopover.value)
+  if (target && (anchor?.contains(target) || paramPopoverRef.value?.contains(target))) return
+  closeParamPopover()
+}
+function onParamGlobalKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && activeParamPopover.value) {
+    event.preventDefault()
+    closeParamPopover()
+  }
+}
+function onParamViewportChange() {
+  if (activeParamPopover.value) updateParamPopoverPosition()
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', onParamGlobalPointerDown, true)
+  window.addEventListener('keydown', onParamGlobalKeyDown)
+  window.addEventListener('resize', onParamViewportChange)
+  window.addEventListener('scroll', onParamViewportChange, true)
+}
+
+function setStageTab(tab: StageTab) {
+  if (tab === 'joined') stopSourcePlayback()
+  else joinedVideo.value?.pause()
+  activeStageTab.value = tab
+}
+async function playFullSource() {
+  if (!assetId.value) return
+  setStageTab('source')
+  mediaUrl.value = `/api/v1/assets/${assetId.value}/media`
+  await nextTick()
+  if (video.value) {
+    video.value.currentTime = 0
+    void video.value.play().catch(() => {})
+  }
+}
 async function toggleTranscript() {
   if (transcriptVisible.value) {
     transcriptVisible.value = false
@@ -240,6 +528,8 @@ async function toggleTranscript() {
 function stopSourcePlayback() {cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause()}
 async function playSourceRange(sourceAssetId: string, startUs: number, endUs: number) {
   stopSourcePlayback()
+  joinedVideo.value?.pause()
+  activeStageTab.value = 'source'
   mediaUrl.value=`/api/v1/assets/${sourceAssetId}/media`
   await nextTick()
   const audioStartUs=activeAsset.value?.audio_start_us??0
@@ -313,6 +603,16 @@ const selectedTranscriptCount = computed(() => {
   if (!transcript.value?.ready || !selectedPlan.value) return 0
   return transcript.value.sentences.filter(line => isTranscriptSentenceSelected(line, selectedPlan.value!.clips)).length
 })
+const filteredTranscriptSentences = computed(() => {
+  if (!transcript.value?.ready) return []
+  if (transcriptFilter.value === 'unselected' && selectedPlan.value) {
+    return transcript.value.sentences.filter(line => !isTranscriptSentenceSelected(line, selectedPlan.value!.clips))
+  }
+  return transcript.value.sentences
+})
+const selectedPlanDurationUs = computed(() =>
+  selectedPlan.value ? selectedPlan.value.clips.reduce((sum, c) => sum + c.source_end_us - c.source_start_us, 0) : 0,
+)
 function addTranscriptSentence(sentence: TranscriptSentence) {
   if (busy.value) return
   if (insertTranscriptSentence(sentence)) {
@@ -323,6 +623,7 @@ function selectPlan(plan: Plan) {
   if(plan.id===selectedPlan.value?.id) return
   if(planDirty.value&&!window.confirm('当前方案有未保存的片段调整，切换后将丢失这些调整。继续切换吗？')) return
   selectedPlan.value=JSON.parse(JSON.stringify(plan))
+  setStageTab('joined')
 }
 function planDeleteTitle(plan: Plan, number: number) {
   return `删除方案 ${number}（修订 ${plan.revision}）？`
@@ -395,169 +696,347 @@ function moveClipWithKey(index: number,event: KeyboardEvent) {
   if(!delta) return
   event.preventDefault();moveClip(index,delta)
 }
-watch(assetId,id=>{stopSourcePlayback();mediaUrl.value=id ? `/api/v1/assets/${id}/media` : ''},{immediate:true})
-watch(()=>selectedPlan.value?.id,()=>finishClipDrag(false))
-onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)})
+watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();closeParamPopover();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
+watch(()=>selectedPlan.value?.id,(id,prev)=>{finishClipDrag(false);if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
+watch(()=>latestAnalysis.value?.id,async id=>{
+  if(!id) return
+  const ready = await ensureTranscriptLoaded()
+  if(ready && latestAnalysis.value?.id===id) transcriptVisible.value = true
+},{immediate:true})
+onUnmounted(()=>{
+  coverDialogVersion++;clearDraftAutoSaveTimer();stopSourcePlayback();finishClipDrag(false);finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', onParamGlobalPointerDown, true)
+    window.removeEventListener('keydown', onParamGlobalKeyDown)
+    window.removeEventListener('resize', onParamViewportChange)
+    window.removeEventListener('scroll', onParamViewportChange, true)
+  }
+})
 </script>
 <template><template v-if="activeAsset?.id===route.params.id">
-        <div class="workspace-project-bar"><button class="secondary" :disabled="busy" @click="workspace.goProjects()">← 返回视频项目</button><div class="workspace-project-name"><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div><button class="secondary" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo">{{ pendingImportId?'正在导入…':'新建视频项目' }}</button><button class="secondary" :disabled="busy" @click="saveProjectInfo">保存项目设置</button></div>
-        <WorkspaceSplit>
-          <template #left>
-          <section class="panel roughcut-controls">
-            <div class="roughcut-config-group"><div class="panel-title"><h2>01 / 商品资料与要求</h2></div>
-            <form id="roughcut-analysis-form" class="hidden" @submit.prevent="submitAnalysis"></form>
-            <div>
-              <label for="product-name">商品名称</label><input id="product-name" form="roughcut-analysis-form" v-model="productName" required maxlength="200" placeholder="独束分身型微定制【奶黄千层】假两件针织开衫"/>
-              <EditingPromptPicker
-                v-model:prompt-id="promptId"
-                v-model:prompt-name="promptName"
-                v-model:instructions="instructions"
-                v-model:supplement="supplement"
-                :asset-id="assetId"
-                :disabled="busy || analyzingAsset"
-                :connected="connected"
-              />
-              <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2.5">
-                <label for="target-duration" class="m-0! shrink-0 whitespace-nowrap">目标时长</label>
-                <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="range range-xs w-full min-w-0 text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
-                <output for="target-duration" class="min-w-14 text-right text-xs tabular-nums text-base-content/80 whitespace-nowrap">约 {{ targetSeconds }} 秒</output>
-                <label for="duration-tolerance" class="m-0! shrink-0 whitespace-nowrap">允许偏差</label>
-                <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="range range-xs w-full min-w-0 text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0]" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
-                <output for="duration-tolerance" class="min-w-14 text-right text-xs tabular-nums text-base-content/80 whitespace-nowrap">± {{ toleranceSeconds }} 秒</output>
+        <div class="workspace-project-bar">
+          <button type="button" class="btn btn-sm border border-base-300 bg-base-100 text-base-content hover:bg-base-200 font-medium" :disabled="busy" @click="workspace.goProjects()">← 返回视频项目</button>
+          <div class="workspace-project-name"><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div>
+          <button type="button" class="btn btn-sm btn-soft btn-primary border border-primary/25 font-medium" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo">{{ pendingImportId?'正在导入…':'＋ 新建视频项目' }}</button>
+        </div>
+        <div ref="roughcutGridRef" class="roughcut-grid" :style="roughcutGridStyle">
+          <div class="workspace-pane">
+          <section ref="stagePanelRef" class="panel roughcut-stage-panel">
+            <div class="stage-header">
+              <div class="join" role="tablist" aria-label="预览画面切换">
+                <button
+                  type="button"
+                  role="tab"
+                  class="btn btn-xs join-item"
+                  :class="activeStageTab === 'joined' ? 'btn-primary' : 'btn-ghost'"
+                  :aria-selected="activeStageTab === 'joined'"
+                  @click="setStageTab('joined')"
+                >
+                  拼接成片<template v-if="selectedPlan"> · {{ seconds(selectedPlanDurationUs) }}s</template>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="btn btn-xs join-item"
+                  :class="activeStageTab === 'source' ? 'btn-primary' : 'btn-ghost'"
+                  :aria-selected="activeStageTab === 'source'"
+                  @click="setStageTab('source')"
+                >原素材</button>
               </div>
-              <p id="duration-tolerance-hint" class="hint">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；素材不足可更短，最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
-              <div class="mt-3 flex items-center gap-1.5 whitespace-nowrap sm:gap-2">
-                <label class="m-0! flex shrink-0 cursor-pointer items-center gap-1">
-                  <input form="roughcut-analysis-form" v-model="filterShortFillers" class="checkbox checkbox-xs" type="checkbox" :disabled="busy||analyzingAsset" />
-                  过滤短语气词
-                </label>
-                <template v-if="filterShortFillers">
-                  <label class="m-0! flex min-w-0 items-center gap-1">
-                    <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
-                    字
-                  </label>
-                  <label class="m-0! flex min-w-0 items-center gap-1">
-                    <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="input input-xs w-10 min-w-0 px-0.5! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
-                    秒
-                  </label>
+              <button v-if="activeAsset" type="button" class="preview-heading-action" title="从头播放完整原素材" @click="playFullSource">播放全片</button>
+            </div>
+            <div ref="stageViewportRef" class="stage-viewport">
+              <div class="stage-frame" :style="stageFrameStyle">
+                <template v-if="activeStageTab === 'joined'">
+                  <template v-if="selectedPlan">
+                    <video v-if="previewArtifact" ref="joinedVideo" :key="previewArtifact.id" class="stage-video" :src="`/api/v1/exports/${previewArtifact.id}/media`" controls preload="metadata" @loadedmetadata="onStageVideoMetadata"/>
+                    <div v-else class="empty stage-empty">正在生成当前版本的拼接预览<br/>请留意任务状态</div>
+                  </template>
+                  <div v-else class="empty stage-empty">完成语音分析与粗剪后<br/>在这里查看拼接成片</div>
+                </template>
+                <template v-else>
+                  <video v-if="mediaUrl" ref="video" class="stage-video" :src="mediaUrl" controls preload="metadata" @loadedmetadata="onStageVideoMetadata"/>
+                  <div v-else class="empty stage-empty">选择视频开始</div>
                 </template>
               </div>
-              <label class="asr-refresh"><input form="roughcut-analysis-form" v-model="refreshAsr" class="checkbox checkbox-xs" type="checkbox"/>重新识别语音（会再次调用 ASR）</label>
-              <button type="submit" form="roughcut-analysis-form" class="primary full" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset">{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
             </div>
-            <p class="hint">每 2 分钟上传识别，完成整个视频的带时间戳对话后统一决策，按选中的时间区间裁剪并拼接。</p>
-            <button v-if="latestAnalysis" class="secondary" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible?'收起全量 ASR 对话与时间戳':'查看全量 ASR 对话与时间戳' }}</button>
-            <div v-if="transcriptVisible" class="transcript-list">
-              <p v-if="!transcript?.ready" class="hint">全量转写尚未完成，请稍后再次查看。</p>
-              <template v-else>
-                <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70">
-                  <span>共 {{ transcript.sentences.length }} 条口播<template v-if="selectedPlan"> · 已入选 {{ selectedTranscriptCount }} 条</template></span>
-                  <span class="text-[11px] text-base-content/60">点击时间试听</span>
-                </div>
-                <div class="flex flex-col gap-2">
-                  <div
-                    v-for="(line,index) in transcript.sentences"
-                    :key="`${line.start_us}-${line.end_us}-${index}`"
-                    class="rounded-field border border-base-300 border-l-4 px-2.5 py-2 transition-colors"
-                    :class="isSentenceSelected(line) ? 'border-l-primary bg-primary/10' : 'border-l-transparent bg-base-100/80'"
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 font-semibold tabular-nums text-base-content"
-                        :disabled="busy || !activeAsset"
-                        title="定位左侧原素材播放器试听该句"
-                        @click="playTranscriptSentence(line)"
-                      >▶ {{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</button>
-                      <span v-if="isSentenceSelected(line)" class="badge badge-soft badge-primary badge-xs">已入选</span>
-                      <button
-                        v-else-if="selectedPlan"
-                        type="button"
-                        class="btn btn-soft btn-primary btn-xs"
-                        :disabled="busy"
-                        @click="addTranscriptSentence(line)"
-                      >+ 加入片段</button>
-                    </div>
-                    <div class="mt-1 text-xs leading-relaxed text-base-content/90 break-words">{{ line.text }}</div>
-                  </div>
-                </div>
-              </template>
+            <div v-if="selectedPlan" class="stage-meta-bar">
+              <span>{{ activeStageTab === 'joined' ? `${selectedPlan.clips.length} 段 · 共 ${seconds(selectedPlanDurationUs)} 秒` : '点击片段「源片段」或 ASR 时间定位播放' }}</span>
+              <span>版本 {{ selectedPlan.revision }}</span>
             </div>
-            </div>
-            <section v-if="assetJobs.length" class="asset-task-list" aria-label="当前项目任务">
-            <h2>任务状态</h2>
-            <div class="asset-task-rows">
-              <div v-for="job in assetJobs" :key="job.id" class="roughcut-job"
-                :class="{ 'is-finished': ['succeeded', 'cancelled'].includes(job.state) }">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <small>{{ kindLabels[job.kind] || job.kind }}</small>
-                  <span class="badge badge-soft badge-xs roughcut-job-status" :class="jobStateBadgeClass(job.state)">
-                    {{ stateLabels[job.state] || job.state }}
-                  </span>
+            <div v-if="selectedPlan?.warnings.length" class="preview-warnings"><p v-for="warning in selectedPlan.warnings" :key="warning" class="hint">{{ warning }}</p></div>
+            <details v-if="numberedPlans.length" class="saved-plans" open @toggle="measureLayout">
+              <summary>粗剪方案 · {{ numberedPlans.length }}</summary>
+              <div class="saved-plan-list">
+                <div v-for="{ plan, number } in numberedPlans" :key="plan.id" class="saved-plan-row">
+                  <button class="secondary saved-plan" :class="{ 'saved-plan-selected': plan.id === selectedPlan?.id }"
+                    :title="`方案 ${number}${plan.prompt_name ? ` · ${plan.prompt_name}` : ''} · ${seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0))} 秒 · 修订 ${plan.revision}`"
+                    :aria-pressed="plan.id === selectedPlan?.id" :disabled="busy" @click="selectPlan(plan)">
+                    方案 {{ number }}<template v-if="plan.prompt_name"> · {{ plan.prompt_name }}</template> · {{ seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0)) }} 秒 · 修订 {{ plan.revision }}
+                  </button>
+                  <ConfirmPopover :title="planDeleteTitle(plan, number)" :message="planDeleteMessage(plan)"
+                    :confirm-action="() => deletePlan(plan.id)" :disabled="busy" v-slot="{ open, expanded, popoverId }">
+                    <button class="danger-button saved-plan-delete" :aria-label="`删除方案 ${number}`" title="删除方案"
+                      :disabled="busy" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">删除</button>
+                  </ConfirmPopover>
                 </div>
-                <progress v-if="!['succeeded', 'cancelled'].includes(job.state)" class="progress progress-primary roughcut-job-progress"
-                  :value="job.progress" max="1" :aria-label="`${kindLabels[job.kind] || job.kind}进度`" />
-                <div v-if="job.kind === 'jianying' && job.result?.draft_path" class="jianying-job-path">
-                  <strong>剪映草稿目录</strong>
-                  <code>{{ job.result.draft_path }}</code>
-                  <small>视频片段 {{ job.result.clip_count }} · 字幕 {{ job.result.subtitle_count }}</small>
-                </div>
-                <div v-if="job.error" class="job-error-line">
-                  <JobErrorDetails :key="`${job.id}-${job.attempts}`" :job-id="job.id" />
-                  <p class="error-text">{{ job.error }}</p>
-                </div>
-                <button v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')" class="secondary"
-                  title="确认已核查云端请求记录后，解除防重复提交保护" @click="controlJob(job, 'acknowledge_asr_uncertain')">已核查云端，重试</button>
-                <button v-else-if="job.state === 'failed'" class="secondary" @click="controlJob(job, 'retry')">重试任务</button>
               </div>
-            </div>
-            </section>
+            </details>
           </section>
-          </template>
-          <template #right>
-          <section class="panel roughcut-preview">
-            <div class="panel-title workspace-result-heading"><h2>02 / 预览与调整</h2><span v-if="selectedPlan">版本 {{ selectedPlan.revision }}</span></div>
-            <div class="roughcut-editing-grid">
-              <div class="roughcut-viewer">
-                <div class="roughcut-players">
-                <section class="source-preview">
-                  <div class="preview-heading"><h3>原素材 / 源片段</h3><button v-if="activeAsset" type="button" class="preview-heading-action" title="从头播放完整原素材" @click="mediaUrl=`/api/v1/assets/${assetId}/media`;stopSourcePlayback()">播放全片</button></div>
-                  <div class="video-stage"><video v-if="mediaUrl" ref="video" :src="mediaUrl" controls preload="metadata"/><div v-else class="empty">选择视频开始</div></div>
-                </section>
-                <section class="joined-preview">
-                  <div class="preview-heading"><h3>拼接成片</h3><span v-if="selectedPlan">{{ selectedPlan.clips.length }} 段 · {{ seconds(selectedPlan.clips.reduce((sum,c)=>sum+c.source_end_us-c.source_start_us,0)) }} 秒</span></div>
-                  <template v-if="selectedPlan">
-                    <video v-if="previewArtifact" :key="previewArtifact.id" class="roughcut-result-video" :src="`/api/v1/exports/${previewArtifact.id}/media`" controls preload="metadata"/>
-                    <div v-else class="empty preview-pending">正在生成当前版本的拼接预览<br/>请留意任务状态</div>
-                  </template>
-                  <div v-else class="empty preview-pending">完成语音分析与粗剪后<br/>在这里查看拼接成片</div>
-                </section>
+          </div>
+          <div class="workspace-pane">
+          <div class="roughcut-work-columns">
+            <section ref="controlsPanelRef" class="panel roughcut-controls" :class="{ 'is-task-resizing': taskListResizing }">
+              <div class="roughcut-config-top">
+                <div class="panel-title"><h2>01 / 商品资料与要求</h2></div>
+                <form id="roughcut-analysis-form" class="hidden" @submit.prevent="submitAnalysis"></form>
+                <div class="product-name-field">
+                  <label for="product-name" class="field-section-title m-0!">商品名称</label>
+                  <input id="product-name" form="roughcut-analysis-form" v-model="productName" required maxlength="200" placeholder="独束分身型微定制【奶黄千层】假两件针织开衫"/>
                 </div>
-                <div v-if="selectedPlan?.warnings.length" class="preview-warnings"><p v-for="warning in selectedPlan.warnings" :key="warning" class="hint">{{ warning }}</p></div>
-                <details v-if="numberedPlans.length" class="saved-plans" open>
-                  <summary>粗剪方案 · {{ numberedPlans.length }}</summary>
-                  <div class="saved-plan-list">
-                    <div v-for="{ plan, number } in numberedPlans" :key="plan.id" class="saved-plan-row">
-                      <button class="secondary saved-plan" :class="{ 'saved-plan-selected': plan.id === selectedPlan?.id }"
-                        :title="`方案 ${number}${plan.prompt_name ? ` · ${plan.prompt_name}` : ''} · ${seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0))} 秒 · 修订 ${plan.revision}`"
-                        :aria-pressed="plan.id === selectedPlan?.id" :disabled="busy" @click="selectPlan(plan)">
-                        方案 {{ number }}<template v-if="plan.prompt_name"> · {{ plan.prompt_name }}</template> · {{ seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0)) }} 秒 · 修订 {{ plan.revision }}
-                      </button>
-                      <ConfirmPopover :title="planDeleteTitle(plan, number)" :message="planDeleteMessage(plan)"
-                        :confirm-action="() => deletePlan(plan.id)" :disabled="busy" v-slot="{ open, expanded, popoverId }">
-                        <button class="danger-button saved-plan-delete" :aria-label="`删除方案 ${number}`" title="删除方案"
-                          :disabled="busy" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">删除</button>
-                      </ConfirmPopover>
+                <EditingPromptPicker
+                  v-model:prompt-id="promptId"
+                  v-model:prompt-name="promptName"
+                  v-model:instructions="instructions"
+                  v-model:supplement="supplement"
+                  :asset-id="assetId"
+                  :disabled="busy || analyzingAsset"
+                  :connected="connected"
+                />
+                <div class="param-chips-row" role="group" aria-label="粗剪参数设置">
+                  <button
+                    ref="paramChipTargetRef"
+                    type="button"
+                    class="param-chip"
+                    :class="{ 'is-open': activeParamPopover === 'target' }"
+                    :aria-expanded="activeParamPopover === 'target'"
+                    aria-controls="roughcut-param-popover"
+                    :disabled="busy || analyzingAsset"
+                    title="点击调整成片目标时长"
+                    @click="toggleParamPopover('target')"
+                  >
+                    <span class="param-chip-label">目标</span>
+                    <strong class="tabular-nums">约 {{ targetSeconds }} 秒</strong>
+                    <span class="param-chip-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button
+                    ref="paramChipToleranceRef"
+                    type="button"
+                    class="param-chip"
+                    :class="{ 'is-open': activeParamPopover === 'tolerance' }"
+                    :aria-expanded="activeParamPopover === 'tolerance'"
+                    aria-controls="roughcut-param-popover"
+                    :disabled="busy || analyzingAsset"
+                    title="点击调整允许时长偏差"
+                    @click="toggleParamPopover('tolerance')"
+                  >
+                    <span class="param-chip-label">偏差</span>
+                    <strong class="tabular-nums">± {{ toleranceSeconds }} 秒</strong>
+                    <span class="param-chip-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button
+                    ref="paramChipFillerRef"
+                    type="button"
+                    class="param-chip"
+                    :class="{ 'is-open': activeParamPopover === 'filler', 'is-active': filterShortFillers }"
+                    :aria-expanded="activeParamPopover === 'filler'"
+                    aria-controls="roughcut-param-popover"
+                    :disabled="busy || analyzingAsset"
+                    title="点击配置短语气词过滤"
+                    @click="toggleParamPopover('filler')"
+                  >
+                    <span class="param-chip-label">语气词</span>
+                    <strong>{{ filterShortFillers ? `<${fillerMaxChars}字/<${fillerMaxSeconds}s` : '关' }}</strong>
+                    <span class="param-chip-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="param-chip"
+                    :class="{ 'is-warning': refreshAsr }"
+                    :aria-pressed="refreshAsr"
+                    :disabled="busy || analyzingAsset"
+                    title="开启后将重新调用云端 ASR 识别语音（会再次计费）"
+                    @click="refreshAsr = !refreshAsr"
+                  >
+                    <span class="param-chip-label">重识 ASR</span>
+                    <strong>{{ refreshAsr ? '开' : '关' }}</strong>
+                  </button>
+                </div>
+                <div
+                  id="roughcut-param-popover"
+                  ref="paramPopoverRef"
+                  role="dialog"
+                  aria-label="调整粗剪参数"
+                  class="workspace-popover param-popover"
+                  :class="{ 'is-open': activeParamPopover !== null }"
+                  :style="paramPopoverStyle"
+                  :aria-hidden="activeParamPopover === null"
+                >
+                  <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'target' }">
+                    <div class="flex items-center justify-between gap-2">
+                      <label for="target-duration" class="m-0! text-xs font-semibold text-base-content">目标时长</label>
+                      <output for="target-duration" class="text-xs font-semibold tabular-nums text-primary">约 {{ targetSeconds }} 秒</output>
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-1">
+                      <button v-for="sec in TARGET_PRESETS" :key="sec" type="button"
+                        class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
+                        :class="targetSeconds === sec ? 'btn-primary' : 'btn-ghost'"
+                        :disabled="busy || analyzingAsset"
+                        @click="targetSeconds = sec">{{ sec }}s</button>
+                    </div>
+                    <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
+                    <p class="mt-2 mb-0 text-[11px] leading-relaxed text-base-content/65">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；素材不足可更短。</p>
+                  </div>
+                  <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'tolerance' }">
+                    <div class="flex items-center justify-between gap-2">
+                      <label for="duration-tolerance" class="m-0! text-xs font-semibold text-base-content">允许偏差</label>
+                      <output for="duration-tolerance" class="text-xs font-semibold tabular-nums text-primary">± {{ toleranceSeconds }} 秒</output>
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-1">
+                      <button v-for="sec in TOLERANCE_PRESETS" :key="sec" type="button"
+                        class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
+                        :class="toleranceSeconds === sec ? 'btn-primary' : 'btn-ghost'"
+                        :disabled="busy || analyzingAsset"
+                        @click="toleranceSeconds = sec">±{{ sec }}s</button>
+                    </div>
+                    <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
+                    <p id="duration-tolerance-hint" class="mt-2 mb-0 text-[11px] leading-relaxed text-base-content/65">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
+                  </div>
+                  <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'filler' }">
+                    <label class="m-0! flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-base-content">
+                      <span>过滤短语气词</span>
+                      <input form="roughcut-analysis-form" v-model="filterShortFillers" class="toggle toggle-xs toggle-primary" type="checkbox" :disabled="busy||analyzingAsset" />
+                    </label>
+                    <p class="mt-1.5 mb-0 text-[11px] leading-relaxed text-base-content/65">开启后从模型输入省略纯语气词短句（如“嗯”“啊”），保留完整原声与转写。</p>
+                    <div v-if="filterShortFillers" class="mt-2.5 flex items-center gap-2 text-xs">
+                      <label class="m-0! flex items-center gap-1">
+                        <span>少于</span>
+                        <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="input input-xs w-12 px-1! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
+                        <span>字</span>
+                      </label>
+                      <label class="m-0! flex items-center gap-1">
+                        <span>且短于</span>
+                        <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="input input-xs w-12 px-1! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
+                        <span>秒</span>
+                      </label>
                     </div>
                   </div>
-                </details>
+                </div>
+                <button type="submit" form="roughcut-analysis-form" class="primary full mt-2.5" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset">{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
               </div>
+
+              <div class="roughcut-asr-pane">
+                <div class="roughcut-asr-header">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <h3 class="field-section-title m-0">全量 ASR 对话</h3>
+                    <span v-if="transcript?.ready" class="text-[11px] text-base-content/60 tabular-nums">
+                      {{ transcript.sentences.length }} 句<template v-if="selectedPlan"> · 已选 {{ selectedTranscriptCount }}</template>
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1">
+                    <div v-if="transcript?.ready && transcriptVisible && selectedPlan" class="join" role="group" aria-label="口播筛选">
+                      <button type="button" class="btn btn-xs join-item h-5 min-h-0 px-1.5 text-[11px]!"
+                        :class="transcriptFilter === 'all' ? 'btn-primary' : 'btn-ghost'"
+                        @click="transcriptFilter = 'all'">全部</button>
+                      <button type="button" class="btn btn-xs join-item h-5 min-h-0 px-1.5 text-[11px]!"
+                        :class="transcriptFilter === 'unselected' ? 'btn-primary' : 'btn-ghost'"
+                        @click="transcriptFilter = 'unselected'">未入选</button>
+                    </div>
+                    <button v-if="latestAnalysis" type="button" class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]! font-normal!" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible ? '收起' : '展开' }}</button>
+                  </div>
+                </div>
+                <div v-if="!latestAnalysis" class="roughcut-asr-empty">
+                  <p class="m-0 text-xs text-base-content/60 leading-relaxed">每 2 分钟分段识别语音，完成分析后将在此展示全量口播，支持点击时间试听或一键补入片段。</p>
+                </div>
+                <div v-else-if="transcriptVisible" class="roughcut-asr-scroll">
+                  <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">正在加载全量转写…</p>
+                  <p v-else-if="!transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">全量转写尚未完成，请稍后再次查看。</p>
+                  <p v-else-if="!filteredTranscriptSentences.length" class="m-0 py-4 text-center text-xs text-base-content/60">当前筛选下没有口播句子。</p>
+                  <div v-else class="flex flex-col gap-1.5">
+                    <div
+                      v-for="(line,index) in filteredTranscriptSentences"
+                      :key="`${line.start_us}-${line.end_us}-${index}`"
+                      class="rounded-field border border-base-300 border-l-4 px-2.5 py-1.5 transition-colors"
+                      :class="isSentenceSelected(line) ? 'border-l-primary bg-primary/10' : 'border-l-transparent bg-base-100/80 hover:bg-base-200/60'"
+                    >
+                      <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 font-semibold tabular-nums text-base-content"
+                          :disabled="busy || !activeAsset"
+                          title="切至原素材播放器试听该句"
+                          @click="playTranscriptSentence(line)"
+                        >▶ {{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</button>
+                        <span v-if="isSentenceSelected(line)" class="badge badge-soft badge-primary badge-xs">已入选</span>
+                        <button
+                          v-else-if="selectedPlan"
+                          type="button"
+                          class="btn btn-soft btn-primary btn-xs h-5 min-h-0 px-1.5 text-[11px]!"
+                          :disabled="busy"
+                          @click="addTranscriptSentence(line)"
+                        >+ 加入片段</button>
+                      </div>
+                      <div class="mt-0.5 text-xs leading-relaxed text-base-content/90 break-words">{{ line.text }}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <section v-if="assetJobs.length" class="asset-task-list" aria-label="当前项目任务">
+                <div
+                  class="task-list-resizer"
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="调整任务状态区域高度"
+                  :aria-valuemin="TASK_LIST_MIN_HEIGHT"
+                  :aria-valuemax="taskListMaxHeight"
+                  :aria-valuenow="clampedTaskListHeight ?? 128"
+                  tabindex="0"
+                  title="上下拖动调整任务状态高度；双击或按 Enter 恢复默认"
+                  @pointerdown="startTaskListResize"
+                  @pointermove="moveTaskListResize"
+                  @pointerup="endTaskListResize"
+                  @pointercancel="endTaskListResize"
+                  @lostpointercapture="finishTaskListResize"
+                  @dblclick="resetTaskListHeight"
+                  @keydown="resizeTaskListWithKey"
+                ><span/></div>
+                <h2 class="field-section-title m-0">任务状态</h2>
+                <div ref="assetTaskRowsRef" class="asset-task-rows" :style="taskRowsStyle">
+                  <div v-for="job in assetJobs" :key="job.id" class="roughcut-job"
+                    :class="{ 'is-finished': ['succeeded', 'cancelled'].includes(job.state) }">
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <small>{{ kindLabels[job.kind] || job.kind }}</small>
+                      <span class="badge badge-soft badge-xs roughcut-job-status" :class="jobStateBadgeClass(job.state)">
+                        {{ stateLabels[job.state] || job.state }}
+                      </span>
+                    </div>
+                    <progress v-if="!['succeeded', 'cancelled'].includes(job.state)" class="progress progress-primary roughcut-job-progress"
+                      :value="job.progress" max="1" :aria-label="`${kindLabels[job.kind] || job.kind}进度`" />
+                    <div v-if="job.kind === 'jianying' && job.result?.draft_path" class="jianying-job-path">
+                      <strong>剪映草稿目录</strong>
+                      <code>{{ job.result.draft_path }}</code>
+                      <small>视频片段 {{ job.result.clip_count }} · 字幕 {{ job.result.subtitle_count }}</small>
+                    </div>
+                    <div v-if="job.error" class="job-error-line">
+                      <JobErrorDetails :key="`${job.id}-${job.attempts}`" :job-id="job.id" />
+                      <p class="error-text">{{ job.error }}</p>
+                    </div>
+                    <button v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')" class="secondary"
+                      title="确认已核查云端请求记录后，解除防重复提交保护" @click="controlJob(job, 'acknowledge_asr_uncertain')">已核查云端，重试</button>
+                    <button v-else-if="job.state === 'failed'" class="secondary" @click="controlJob(job, 'retry')">重试任务</button>
+                  </div>
+                </div>
+              </section>
+            </section>
+
+            <section class="panel roughcut-editor-panel">
               <div class="roughcut-editor">
-                <div class="clip-list-heading"><h3>入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3><span>从上到下依次拼接 · 可拖动排序</span></div>
+                <div class="clip-list-heading"><h3>02 / 入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3><span>从上到下依次拼接 · 可拖动排序</span></div>
                 <template v-if="selectedPlan">
                   <div ref="clipList" class="roughcut-clip-list" :class="{'is-reordering':clipDrag}">
                     <article v-for="(clip,index) in selectedPlan.clips" :key="`${selectedPlan.id}:${clipIdentityKey(clip)}`" :ref="element => setClipElement(index,element)" class="roughcut-clip" :class="{'is-dragging':clipDrag?.from===index,'drop-before':dropSlot===index,'drop-after':dropSlot===selectedPlan.clips.length&&index===selectedPlan.clips.length-1}">
-                      <div class="clip-heading"><div class="clip-identity"><button type="button" class="clip-drag-handle" :disabled="busy||selectedPlan.clips.length<2" :aria-label="`拖动片段 ${index+1} 调整顺序`" title="拖动调整顺序；聚焦后可用上下方向键移动" @pointerdown="startClipDrag(index,$event)" @pointermove="moveClipDrag" @pointerup="endClipDrag" @pointercancel="endClipDrag" @lostpointercapture="endClipDrag" @keydown="moveClipWithKey(index,$event)"><svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true"><circle cx="2.5" cy="3" r="1.3"/><circle cx="7.5" cy="3" r="1.3"/><circle cx="2.5" cy="8" r="1.3"/><circle cx="7.5" cy="8" r="1.3"/><circle cx="2.5" cy="13" r="1.3"/><circle cx="7.5" cy="13" r="1.3"/></svg></button><span class="clip-number">{{ String(index+1).padStart(2,'0') }}</span><div><h3>片段 {{ index+1 }}</h3><span class="clip-source-time">{{ seconds(clip.source_start_us) }}–{{ seconds(clip.source_end_us) }} 秒 <span>· {{ seconds(clip.source_end_us-clip.source_start_us) }} 秒</span></span></div></div><button class="secondary clip-play" @click="playClip(index)">▶ 源片段</button></div>
+                      <div class="clip-heading"><div class="clip-identity"><button type="button" class="clip-drag-handle" :disabled="busy||selectedPlan.clips.length<2" :aria-label="`拖动片段 ${index+1} 调整顺序`" title="拖动调整顺序；聚焦后可用上下方向键移动" @pointerdown="startClipDrag(index,$event)" @pointermove="moveClipDrag" @pointerup="endClipDrag" @pointercancel="endClipDrag" @lostpointercapture="endClipDrag" @keydown="moveClipWithKey(index,$event)"><svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true"><path d="M1.2 3a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 3a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M1.2 8a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 8a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M1.2 13a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 13a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0"/></svg></button><span class="clip-number">{{ String(index+1).padStart(2,'0') }}</span><div><h3>片段 {{ index+1 }}</h3><span class="clip-source-time">{{ seconds(clip.source_start_us) }}–{{ seconds(clip.source_end_us) }} 秒 <span>· {{ seconds(clip.source_end_us-clip.source_start_us) }} 秒</span></span></div></div><button class="secondary clip-play" @click="playClip(index)">▶ 源片段</button></div>
                       <details class="clip-dialogue"><summary><span class="clip-dialogue-excerpt">{{ clipDialogueText(clip) || '暂无口播文本' }}</span><span class="clip-dialogue-toggle">展开</span></summary><p class="transcript-evidence">{{ clipDialogueText(clip) || '暂无口播文本' }}</p></details>
                       <div class="clip-edit-row"><div class="clip-time-fields"><label :for="`clip-start-${clipIdentityKey(clip)}`" title="开始时间，单位：秒">开始<input :id="`clip-start-${clipIdentityKey(clip)}`" :value="clip.source_start_us/1e6" type="number" step="0.1" @change="clip.source_start_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label><label :for="`clip-end-${clipIdentityKey(clip)}`" title="结束时间，单位：秒">结束<input :id="`clip-end-${clipIdentityKey(clip)}`" :value="clip.source_end_us/1e6" type="number" step="0.1" @change="clip.source_end_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label></div><div class="roughcut-clip-actions"><button class="secondary" :disabled="index===0" :aria-label="`上移片段 ${index+1}`" title="上移" @click="moveClip(index,-1)">↑</button><button class="secondary" :disabled="index===selectedPlan.clips.length-1" :aria-label="`下移片段 ${index+1}`" title="下移" @click="moveClip(index,1)">↓</button><ConfirmPopover :title="`移除片段 ${index+1}？`" :message="clipRemoveMessage(index)" confirm-label="确定移除" :confirm-action="() => removeClip(index)" :disabled="busy || selectedPlan.clips.length===1" v-slot="{ open, expanded, popoverId }"><button class="secondary clip-remove" :disabled="busy || selectedPlan.clips.length===1" :aria-label="`移除片段 ${index+1}`" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">移除</button></ConfirmPopover></div></div>
                       <div v-if="latestAnalysis" class="mt-2 flex flex-wrap items-center justify-between gap-1.5">
@@ -585,10 +1064,10 @@ onUnmounted(()=>{coverDialogVersion++;stopSourcePlayback();finishClipDrag(false)
                 </template>
                 <div v-else class="empty editor-empty">填写商品资料和剪辑要求<br/>分析完成后，入选片段会显示在这里</div>
               </div>
-            </div>
-          </section>
-          </template>
-        </WorkspaceSplit>
+            </section>
+          </div>
+          </div>
+        </div>
       </template>
 <section v-else class="panel empty">项目暂未加载，请刷新状态或返回视频项目。<button class="secondary" @click="workspace.goProjects()">返回视频项目</button></section>
 

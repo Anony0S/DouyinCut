@@ -16,6 +16,9 @@ from .media.processing import convert_to_mp4, import_asset
 from .core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 
 logger = logging.getLogger("douyincut.worker")
+CLOUD_JOB_KINDS = ("analyze", "cover")
+LIVE_CLIP_JOB_KINDS = ("live_product_clips",)
+FAST_LOCAL_PRIORITY_KINDS = ("import",)
 
 
 class Paused(Exception):
@@ -200,13 +203,20 @@ class Worker:
             rows = [("product", product.model_dump()), ("plan", plan.model_dump())]
             rows += [("candidate", c.model_dump()) for c in candidates]
             rows += [("transcript", {"id": new_id("transcript"), "segment": t.model_dump()}) for t in transcripts]
-            store.commit_result(key, result, rows,
-                                ("preview", {"plan_id": plan.id, "revision": plan.revision, "format": "mp4"}),
-                                job_id=job["id"], owner=self.owner, replace_transcripts_for=asset.id)
+            retry_database_busy(
+                store.commit_result,
+                key,
+                result,
+                rows,
+                ("preview", {"plan_id": plan.id, "revision": plan.revision, "format": "mp4"}),
+                job_id=job["id"],
+                owner=ctx.owner,
+                replace_transcripts_for=asset.id,
+            )
             return result
         else:
             raise ValueError("未知任务类型")
-        retry_database_busy(store.commit_result, key, result, objects, followup, job_id=job["id"], owner=self.owner)
+        retry_database_busy(store.commit_result, key, result, objects, followup, job_id=job["id"], owner=ctx.owner)
         if job["kind"] == "import":
             original_source = Path(payload["path"]).resolve()
             imports_root = (settings.data_dir / "recordings" / "imports").resolve()
@@ -215,28 +225,44 @@ class Worker:
                     and original_source != converted_path
                     and original_source.is_relative_to(imports_root)):
                 original_source.unlink(missing_ok=True)
-        if job["kind"] == "import" and payload.get("live_product_clip_id") and payload.get("product_name"):
-            from .projects.service import new_project_draft, save_draft
-            save_draft(store, result["asset_id"], new_project_draft(store, product_name=payload["product_name"]))
-        if job["kind"] == "import" and payload.get("live_segment_id"):
-            from .live_monitoring import LiveStore
-            LiveStore(store).finish_import(payload["live_segment_id"], result["asset_id"])
-        if job["kind"] == "import" and payload.get("live_product_clip_id"):
-            from .live_monitoring import LiveStore
-            LiveStore(store).finish_product_clip_import(payload["live_product_clip_id"], result["asset_id"])
+            if payload.get("live_product_clip_id") and payload.get("product_name"):
+                from .projects.service import new_project_draft, save_draft
+                save_draft(store, result["asset_id"], new_project_draft(store, product_name=payload["product_name"]))
+            if payload.get("live_segment_id"):
+                from .live_monitoring import LiveStore
+                LiveStore(store).finish_import(payload["live_segment_id"], result["asset_id"])
+            if payload.get("live_product_clip_id"):
+                from .live_monitoring import LiveStore
+                LiveStore(store).finish_product_clip_import(payload["live_product_clip_id"], result["asset_id"])
         return result
 
-    def run_once(self):
-        job = self.store.claim(self.owner)
+    def run_once(
+        self,
+        *,
+        owner: str | None = None,
+        kinds: tuple[str, ...] | None = None,
+        exclude_kinds: tuple[str, ...] | None = None,
+        prioritize_kinds: tuple[str, ...] | None = None,
+    ):
+        slot_owner = owner or self.owner
+        if kinds is None and exclude_kinds is None and prioritize_kinds is None:
+            job = self.store.claim(slot_owner)
+        else:
+            job = self.store.claim(
+                slot_owner,
+                kinds=kinds,
+                exclude_kinds=exclude_kinds,
+                prioritize_kinds=prioritize_kinds,
+            )
         if job is None:
             return False
-        ctx = Context(self.store, job, self.owner)
+        ctx = Context(self.store, job, slot_owner)
         stop = threading.Event()
 
         def heartbeat():
             while not stop.wait(10):
                 try:
-                    renewed = retry_database_busy(self.store.heartbeat, job["id"], self.owner)
+                    renewed = retry_database_busy(self.store.heartbeat, job["id"], slot_owner)
                 except sqlite3.OperationalError as exc:
                     if not is_database_busy(exc):
                         raise
@@ -252,12 +278,12 @@ class Worker:
         try:
             ctx.checkpoint()
             result = self.execute(job, ctx)
-            retry_database_busy(self.store.finish, job["id"], self.owner, "succeeded", result=result)
+            retry_database_busy(self.store.finish, job["id"], slot_owner, "succeeded", result=result)
         except Paused:
-            retry_database_busy(self.store.finish, job["id"], self.owner, "paused")
+            retry_database_busy(self.store.finish, job["id"], slot_owner, "paused")
         except Cancelled:
             if not ctx.lost:
-                retry_database_busy(self.store.finish, job["id"], self.owner, "cancelled")
+                retry_database_busy(self.store.finish, job["id"], slot_owner, "cancelled")
                 if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                     from .live_monitoring import LiveStore
                     LiveStore(self.store).retry_import(job["payload"]["live_segment_id"])
@@ -279,7 +305,7 @@ class Worker:
             # A cloud reply that already failed is a real failure, even if exit was confirmed meanwhile.
             if (not isinstance(exc, ProviderError) and retry_database_busy(self.store.is_shutting_down)
                     and retry_database_busy(self.store.job, job["id"])["state"] == "pause_requested"):
-                retry_database_busy(self.store.finish, job["id"], self.owner, "paused")
+                retry_database_busy(self.store.finish, job["id"], slot_owner, "paused")
                 return True
             # Expected errors are sanitized by providers and media handlers.
             message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else f"任务失败（{type(exc).__name__}）"
@@ -288,7 +314,7 @@ class Worker:
             if isinstance(exc, OSError) and job['kind'] in {'export', 'preview'}:
                 output_root = self.settings.data_dir / ('previews' if job['kind'] == 'preview' else 'exports')
                 message = f'媒体输出写入失败：{output_root}；请检查权限、磁盘空间或文件占用（{type(exc).__name__}）'
-            retry_database_busy(self.store.finish, job["id"], self.owner, "failed", error=message[:1000],
+            retry_database_busy(self.store.finish, job["id"], slot_owner, "failed", error=message[:1000],
                                 error_detail=getattr(exc, "details", None))
             if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                 from .live_monitoring import LiveStore
@@ -336,6 +362,37 @@ class Worker:
         from .live_monitoring.notifications import show_toast
         show_toast(f"{row['name'] or '抖音直播间'} 商品切分完成", "商品视频片段已生成，可在直播监控中查看")
 
+    def _run_slot(
+        self,
+        stop: threading.Event,
+        *,
+        slot_name: str,
+        owner: str,
+        kinds: tuple[str, ...] | None = None,
+        exclude_kinds: tuple[str, ...] | None = None,
+        prioritize_kinds: tuple[str, ...] | None = None,
+    ):
+        while not stop.is_set():
+            try:
+                if self.run_once(
+                    owner=owner,
+                    kinds=kinds,
+                    exclude_kinds=exclude_kinds,
+                    prioritize_kinds=prioritize_kinds,
+                ):
+                    continue
+            except sqlite3.OperationalError as exc:
+                if not is_database_busy(exc):
+                    raise
+                logger.warning(
+                    "Worker %s slot polling interrupted by %s (%s)",
+                    slot_name,
+                    getattr(exc, "sqlite_errorname", "SQLITE_BUSY"),
+                    getattr(exc, "sqlite_errorcode", "unknown"),
+                    exc_info=True,
+                )
+            stop.wait(0.5)
+
     def run(self, stop=None):
         stop = stop if stop is not None else threading.Event()
         def sync_covers():
@@ -346,21 +403,44 @@ class Worker:
                 except Exception:
                     logger.exception("Failed to synchronize Jianying cover thumbnails")
 
-        cover_thread = threading.Thread(target=sync_covers, daemon=True)
+        cover_thread = threading.Thread(target=sync_covers, name="worker-cover-sync", daemon=True)
+        cloud_thread = threading.Thread(
+            target=self._run_slot,
+            args=(stop,),
+            kwargs={
+                "slot_name": "cloud",
+                "owner": f"{self.owner}:cloud",
+                "kinds": CLOUD_JOB_KINDS,
+            },
+            name="worker-cloud-slot",
+            daemon=True,
+        )
+        live_clip_thread = threading.Thread(
+            target=self._run_slot,
+            args=(stop,),
+            kwargs={
+                "slot_name": "live_clip",
+                "owner": f"{self.owner}:live_clip",
+                "kinds": LIVE_CLIP_JOB_KINDS,
+            },
+            name="worker-live-clip-slot",
+            daemon=True,
+        )
         cover_thread.start()
+        cloud_thread.start()
+        live_clip_thread.start()
         try:
-            while not stop.is_set():
-                try:
-                    if self.run_once():
-                        continue
-                except sqlite3.OperationalError as exc:
-                    if not is_database_busy(exc):
-                        raise
-                    logger.warning("Worker polling interrupted by %s (%s)", exc.sqlite_errorname,
-                                   exc.sqlite_errorcode, exc_info=True)
-                stop.wait(0.5)
+            self._run_slot(
+                stop,
+                slot_name="local",
+                owner=f"{self.owner}:local",
+                exclude_kinds=CLOUD_JOB_KINDS + LIVE_CLIP_JOB_KINDS,
+                prioritize_kinds=FAST_LOCAL_PRIORITY_KINDS,
+            )
         finally:
             stop.set()
+            cloud_thread.join(timeout=5)
+            live_clip_thread.join(timeout=5)
             cover_thread.join(timeout=3)
 
 

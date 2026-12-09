@@ -4,6 +4,7 @@ import json
 import hashlib
 import logging
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +13,25 @@ from .domain import new_id
 
 logger = logging.getLogger(__name__)
 DATABASE_BUSY_MESSAGE = "本地数据库繁忙，请稍后重试任务"
+DATABASE_BUSY_RETRY_DELAYS = (0.1, 0.3, 0.8)
+SLOW_TRANSACTION_SECONDS = 0.5
+
+
+def _transaction_caller() -> str:
+    try:
+        frame = sys._getframe(1)
+    except (AttributeError, ValueError):
+        return "unknown"
+    while frame is not None:
+        module_name = frame.f_globals.get("__name__", "")
+        if module_name == "contextlib" or (
+            frame.f_code.co_filename == __file__
+            and frame.f_code.co_name in {"connection", "_transaction_caller"}
+        ):
+            frame = frame.f_back
+            continue
+        return f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} ({frame.f_code.co_name})"
+    return "unknown"
 
 
 def is_database_busy(error: BaseException) -> bool:
@@ -22,15 +42,23 @@ def is_database_busy(error: BaseException) -> bool:
 
 
 def retry_database_busy(operation, /, *args, **kwargs):
-    """Retry one database-only operation after its connection has been closed."""
-    try:
-        return operation(*args, **kwargs)
-    except sqlite3.OperationalError as error:
-        if not is_database_busy(error):
-            raise
-        logger.warning("Retrying SQLite operation %s after %s (%s)", operation.__qualname__,
-                       error.sqlite_errorname, error.sqlite_errorcode)
-    time.sleep(0.2)
+    """Retry one database-only operation with short backoff after its connection has been closed."""
+    for attempt, delay in enumerate(DATABASE_BUSY_RETRY_DELAYS, start=1):
+        try:
+            return operation(*args, **kwargs)
+        except sqlite3.OperationalError as error:
+            if not is_database_busy(error):
+                raise
+            logger.warning(
+                "Retrying SQLite operation %s after %s (%s) (attempt %d/%d, delay %.2fs)",
+                getattr(operation, "__qualname__", repr(operation)),
+                getattr(error, "sqlite_errorname", "SQLITE_BUSY"),
+                getattr(error, "sqlite_errorcode", "unknown"),
+                attempt,
+                len(DATABASE_BUSY_RETRY_DELAYS),
+                delay,
+            )
+        time.sleep(delay)
     return operation(*args, **kwargs)
 
 
@@ -102,6 +130,8 @@ class Store:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        started = time.monotonic()
         try:
             yield conn
             conn.commit()
@@ -110,6 +140,13 @@ class Store:
             raise
         finally:
             conn.close()
+            elapsed = time.monotonic() - started
+            if elapsed >= SLOW_TRANSACTION_SECONDS:
+                logger.warning(
+                    "Slow SQLite transaction (%.3fs) at %s",
+                    elapsed,
+                    _transaction_caller(),
+                )
 
     def put(self, kind: str, body: dict, revision: int = 1):
         with self.connection() as conn:
@@ -319,7 +356,15 @@ class Store:
         }
         return {"summary": row["error"], **detail}
 
-    def claim(self, owner: str, lease_seconds: int = 60):
+    def claim(
+        self,
+        owner: str,
+        lease_seconds: int = 60,
+        *,
+        kinds: tuple[str, ...] | None = None,
+        exclude_kinds: tuple[str, ...] | None = None,
+        prioritize_kinds: tuple[str, ...] | None = None,
+    ):
         now = time.time()
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -332,7 +377,29 @@ class Store:
             conn.execute("UPDATE jobs SET state='queued',owner=NULL,lease=NULL WHERE state='running' AND lease<?", (now,))
             conn.execute("UPDATE jobs SET state='paused',owner=NULL,lease=NULL WHERE state='pause_requested' AND lease<?", (now,))
             conn.execute("UPDATE jobs SET state='cancelled',owner=NULL,lease=NULL WHERE state='cancel_requested' AND lease<?", (now,))
-            row = conn.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
+            clauses = ["state='queued'"]
+            params: list[str] = []
+            if kinds is not None:
+                if not kinds:
+                    clauses.append("1=0")
+                else:
+                    placeholders = ",".join("?" for _ in kinds)
+                    clauses.append(f"kind IN ({placeholders})")
+                    params.extend(kinds)
+            if exclude_kinds:
+                placeholders = ",".join("?" for _ in exclude_kinds)
+                clauses.append(f"kind NOT IN ({placeholders})")
+                params.extend(exclude_kinds)
+            where = " AND ".join(clauses)
+            order_by = "created"
+            if prioritize_kinds:
+                placeholders = ",".join("?" for _ in prioritize_kinds)
+                order_by = f"CASE WHEN kind IN ({placeholders}) THEN 0 ELSE 1 END, created"
+                params.extend(prioritize_kinds)
+            row = conn.execute(
+                f"SELECT * FROM jobs WHERE {where} ORDER BY {order_by} LIMIT 1",
+                params,
+            ).fetchone()
             if row is None:
                 return None
             conn.execute("UPDATE jobs SET state='running',owner=?,lease=?,attempts=attempts+1,error=NULL,error_detail=NULL,updated=? WHERE id=?",

@@ -1,0 +1,430 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vue = require('vue')
+const ts = require('typescript')
+const { parse, compileScript } = require('vue/compiler-sfc')
+const { createPinia, setActivePinia } = require('pinia')
+
+const src = path.resolve(__dirname, '../src')
+const cache = new Map()
+const calls = []
+const router = {
+  useRoute: () => vue.reactive({ query: {} }),
+  useRouter: () => ({ push: async () => {} }),
+  RouterLink: { setup: (_props, { slots }) => () => vue.h('a', slots.default?.()) },
+}
+const vShow = {
+  beforeMount(el, { value }) { el.hidden = !value },
+  updated(el, { value }) { el.hidden = !value },
+}
+
+function load(file) {
+  file = path.resolve(src, file)
+  if (cache.has(file)) return cache.get(file).exports
+  let source = fs.readFileSync(file, 'utf8')
+  if (file.endsWith('.vue')) {
+    source = compileScript(parse(source).descriptor, { id: file, inlineTemplate: true }).content
+  }
+  source = source.replace("import.meta.env.VITE_SESSION_TOKEN || ''", "'isolated-local-session'")
+  const module = { exports: {} }
+  cache.set(file, module)
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  new Function('require', 'module', 'exports', code)(name => {
+    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {}, vModelSelect: {}, vShow }
+    if (name === 'vue-router') return router
+    if (!name.startsWith('.')) return require(name)
+    const dep = path.resolve(path.dirname(file), name)
+    return load(path.extname(dep) ? dep : dep + '.ts')
+  }, module, module.exports)
+  return module.exports
+}
+
+const node = type => ({
+  type,
+  props: {},
+  children: [],
+  parent: null,
+  text: '',
+  open: false,
+  showModal() { this.open = true },
+  close() { this.open = false },
+  focus() {},
+  getBoundingClientRect() { return { bottom: 44, right: 300, height: 340 } },
+})
+const body = node('body')
+const renderer = vue.createRenderer({
+  createElement: node,
+  createComment: node,
+  createText: text => Object.assign(node('text'), { text }),
+  setText: (el, text) => { el.text = text },
+  setElementText: (el, text) => { el.text = text },
+  patchProp: (el, key, _old, value) => { el.props[key] = value },
+  insert(el, parent, anchor) {
+    if (el.parent) this.remove(el)
+    const index = parent.children.indexOf(anchor)
+    parent.children.splice(index < 0 ? parent.children.length : index, 0, el)
+    el.parent = parent
+  },
+  remove(el) {
+    if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1)
+    el.parent = null
+  },
+  parentNode: el => el.parent,
+  nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1],
+  querySelector: () => body,
+})
+
+const all = (root, predicate) => [
+  ...(predicate(root) ? [root] : []),
+  ...root.children.flatMap(child => all(child, predicate)),
+]
+const text = root => root.text + root.children.map(text).join('')
+const buttonsByLabel = (root, label) =>
+  all(root, el => el.type === 'button' && (text(el).trim() === label || el.props['aria-label'] === label))
+const button = (root, label) => buttonsByLabel(root, label)[0]
+const settle = async () => {
+  for (let i = 0; i < 30; i++) {
+    await Promise.resolve()
+    await vue.nextTick()
+  }
+}
+const deferred = () => {
+  let resolve
+  const promise = new Promise(r => { resolve = r })
+  return { promise, resolve }
+}
+const click = async el => {
+  assert.ok(el, 'Expected button element to exist')
+  assert.ok(!el.props.disabled, `Expected button "${text(el).trim()}" to be enabled`)
+  const result = el.props.onClick?.({
+    currentTarget: el,
+    target: el,
+    stopPropagation() {},
+    preventDefault() {},
+  })
+  await settle()
+  return result
+}
+
+let respond
+
+async function mount(file, props = {}) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const root = node('root')
+  const Target = load(file).default
+  const { provideWorkspace } = load('workspace.ts')
+  const Wrapper = {
+    setup() {
+      provideWorkspace({ openProject: async () => {} })
+      return () => vue.h(Target, props)
+    },
+  }
+  const app = renderer.createApp(Wrapper)
+  app.use(pinia)
+  app.mount(root)
+  await settle()
+  return { root, app, session: load('stores/session.ts').useSessionStore(pinia) }
+}
+
+function makeOverview() {
+  return {
+    accounts: [
+      {
+        id: 'acc_main',
+        name: '女装主号',
+        color: '#3b82f6',
+        monitor_ids: ['mon_1'],
+        monitor_names: ['小美直播间'],
+        created: 1700000000,
+        updated: 1700000000,
+      },
+    ],
+    folders: [
+      {
+        id: 'dir_1',
+        name: '剪映导出',
+        path: 'C:\\Exports',
+        exists: true,
+        default_account_id: 'acc_main',
+        default_account_name: '女装主号',
+        default_monitor_id: 'mon_1',
+        default_monitor_name: '小美直播间',
+        video_count: 2,
+        created: 1700000000,
+        updated: 1700000000,
+      },
+    ],
+    monitors: [{ id: 'mon_1', name: '小美直播间', live_state: 'offline' }],
+    videos: [
+      {
+        file_key: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
+        path: 'C:\\Exports\\DC_a1_p1_r2_1001.mp4',
+        filename: 'DC_a1_p1_r2_1001.mp4',
+        relative_path: 'DC_a1_p1_r2_1001.mp4',
+        size_bytes: 12_500_000,
+        modified_at: 1700001000,
+        folder_id: 'dir_1',
+        folder_name: '剪映导出',
+        matched_draft: true,
+        draft_name: 'DC_a1_p1_r2_1001',
+        asset_id: 'asset_1',
+        plan_id: 'plan_1',
+        revision: 2,
+        product_name: '法式显瘦碎花连衣裙',
+        product_cart: {
+          platform: 'xingdongli',
+          platform_label: '星动力',
+          product_id: '3855794617198969469',
+          promotion_url: 'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469',
+          matched_title: '法式显瘦碎花连衣裙（春季新款）',
+        },
+        title_suggestions: [],
+        title_suggestions_updated: null,
+        monitor_id: 'mon_1',
+        monitor_name: '小美直播间',
+        cover_id: null,
+        cover_url: null,
+        cover_path: null,
+        draft_duration_us: 25_000_000,
+        matched_account_id: 'acc_main',
+        matched_account_name: '女装主号',
+        matched_account_color: '#3b82f6',
+        candidate_account_ids: ['acc_main'],
+        account_match_source: 'monitor',
+        status: 'pending',
+        reexported_after_publish: false,
+        published_account_id: null,
+        published_account_name: null,
+        published_account_color: null,
+        published_at: null,
+      },
+      {
+        file_key: 'c:\\exports\\plain.mp4',
+        path: 'C:\\Exports\\plain.mp4',
+        filename: 'plain.mp4',
+        relative_path: 'plain.mp4',
+        size_bytes: 5_000_000,
+        modified_at: 1700000500,
+        folder_id: 'dir_1',
+        folder_name: '剪映导出',
+        matched_draft: false,
+        draft_name: null,
+        asset_id: null,
+        plan_id: null,
+        revision: null,
+        product_name: null,
+        product_cart: null,
+        title_suggestions: [],
+        title_suggestions_updated: null,
+        monitor_id: null,
+        monitor_name: null,
+        cover_id: null,
+        cover_url: null,
+        cover_path: null,
+        draft_duration_us: null,
+        matched_account_id: 'acc_main',
+        matched_account_name: '女装主号',
+        matched_account_color: '#3b82f6',
+        candidate_account_ids: ['acc_main'],
+        account_match_source: 'folder',
+        status: 'pending',
+        reexported_after_publish: false,
+        published_account_id: null,
+        published_account_name: null,
+        published_account_color: null,
+        published_at: null,
+      },
+    ],
+    scanned_at: 1700001200,
+  }
+}
+
+function verifyFormattingHelper() {
+  const { formatTitleSuggestionFullText } = load('services/publish.ts')
+  assert.equal(
+    formatTitleSuggestionFullText({
+      title: '  显瘦高腰碎花裙  ',
+      hashtags: ['显瘦穿搭', '#法式连衣裙', '  ', '#春装推荐 '],
+    }),
+    '显瘦高腰碎花裙 #显瘦穿搭 #法式连衣裙 #春装推荐',
+  )
+  assert.equal(
+    formatTitleSuggestionFullText({ title: '无话题标题', hashtags: [] }),
+    '无话题标题',
+  )
+}
+
+async function verifyAssistantSidebar() {
+  const copied = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async value => copied.push(value) },
+  })
+  const overview = makeOverview()
+  let titleResponseQueue = []
+  respond = (url, options) => {
+    if (url.endsWith('/publish/overview')) return overview
+    if (url.endsWith('/publish/videos/title-suggestions') && options.method === 'POST') {
+      const next = titleResponseQueue.shift()
+      assert.ok(next, 'Unexpected title-suggestions call')
+      return typeof next === 'function' ? next(options) : next
+    }
+    throw new Error(`Unexpected request ${url}`)
+  }
+
+  const mounted = await mount('views/PublishAssistantView.vue', {
+    accountId: 'acc_main',
+    initialVideoKey: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
+  })
+  try {
+    // 1. Cart info rendering & copy actions
+    const cartSection = all(mounted.root, el => el.props['aria-label'] === '挂车商品信息')[0]
+    assert.ok(cartSection, 'Cart section should render when product_cart exists')
+    assert.ok(text(cartSection).includes('星动力'))
+    assert.ok(text(cartSection).includes('3855794617198969469'))
+
+    await click(button(cartSection, '复制商品 ID'))
+    assert.equal(copied.at(-1), '3855794617198969469')
+    assert.ok(text(mounted.root).includes('已复制商品 ID'))
+
+    await click(button(cartSection, '复制推广链接'))
+    assert.equal(
+      copied.at(-1),
+      'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469',
+    )
+    assert.ok(text(mounted.root).includes('已复制推广链接'))
+
+    // 2. AI title generation (loading state + render + copy title + copy full text)
+    const titleSection = all(mounted.root, el => el.props['aria-label'] === '推荐标题与话题')[0]
+    assert.ok(titleSection, 'Title suggestions section should render')
+    assert.ok(button(titleSection, 'AI 生成'))
+
+    const pendingGen = deferred()
+    titleResponseQueue.push(() => pendingGen.promise)
+    const genBtn = button(titleSection, 'AI 生成')
+    genBtn.props.onClick()
+    await settle()
+    assert.ok(button(titleSection, '生成中…')?.props.disabled, 'Button shows loading and is disabled while generating')
+
+    pendingGen.resolve({
+      file_key: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
+      suggestions: [
+        { title: '高腰收腰碎花裙，小肚子一键隐形', hashtags: ['#显瘦连衣裙', '#春季穿搭', '#法式碎花裙'] },
+        { title: '通勤约会都能穿的显白连衣裙', hashtags: ['#通勤穿搭', '#氛围感连衣裙'] },
+      ],
+      updated: 1700002000,
+      cached: false,
+    })
+    await settle()
+
+    const firstGenCall = calls.filter(c => c.url.endsWith('/publish/videos/title-suggestions')).at(-1)
+    assert.deepEqual(firstGenCall.body, { path: 'C:\\Exports\\DC_a1_p1_r2_1001.mp4', refresh: false })
+
+    const cards = all(titleSection, el => el.type === 'article')
+    assert.equal(cards.length, 2)
+    assert.ok(text(cards[0]).includes('高腰收腰碎花裙，小肚子一键隐形'))
+    assert.ok(text(cards[0]).includes('#显瘦连衣裙'))
+    assert.ok(button(titleSection, '重新生成'), 'Button changes to 重新生成 once suggestions exist')
+
+    await click(button(cards[0], '复制标题'))
+    assert.equal(copied.at(-1), '高腰收腰碎花裙，小肚子一键隐形')
+    assert.ok(text(mounted.root).includes('已复制推荐标题'))
+
+    await click(button(cards[0], '复制全文'))
+    assert.equal(copied.at(-1), '高腰收腰碎花裙，小肚子一键隐形 #显瘦连衣裙 #春季穿搭 #法式碎花裙')
+    assert.ok(text(mounted.root).includes('已复制标题与话题'))
+
+    // 3. Regenerate sends refresh: true
+    titleResponseQueue.push({
+      file_key: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
+      suggestions: [
+        { title: '重新生成的爆款碎花裙标题', hashtags: ['#新品推荐', '#显瘦穿搭'] },
+      ],
+      updated: 1700003000,
+      cached: false,
+    })
+    await click(button(titleSection, '重新生成'))
+    const refreshCall = calls.filter(c => c.url.endsWith('/publish/videos/title-suggestions')).at(-1)
+    assert.deepEqual(refreshCall.body, { path: 'C:\\Exports\\DC_a1_p1_r2_1001.mp4', refresh: true })
+    assert.ok(text(titleSection).includes('重新生成的爆款碎花裙标题'))
+
+    // 4. Error feedback on 400
+    titleResponseQueue.push({
+      status: 400,
+      body: { detail: '尚未配置文本模型，请先前往「云端设置」配置文本模型' },
+    })
+    await click(button(titleSection, '重新生成'))
+    assert.ok(text(mounted.root).includes('前往「云端设置」'))
+
+    // 5. Switching to a video without product_cart hides cart section
+    const videoSelect = all(mounted.root, el => el.type === 'select')[0]
+    videoSelect.props['onUpdate:modelValue']('c:\\exports\\plain.mp4')
+    await settle()
+    assert.equal(all(mounted.root, el => el.props['aria-label'] === '挂车商品信息').length, 0)
+  } finally {
+    mounted.app.unmount()
+    delete navigator.clipboard
+  }
+}
+
+async function verifyMainPublishList() {
+  const copied = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async value => copied.push(value) },
+  })
+  respond = url => {
+    if (url.endsWith('/publish/overview')) return makeOverview()
+    throw new Error(`Unexpected request ${url}`)
+  }
+
+  const mounted = await mount('views/DouyinPublishView.vue')
+  try {
+    const rows = all(mounted.root, el => el.type === 'li' && el.props.class === 'publish-video-row')
+    assert.equal(rows.length, 2)
+    assert.ok(text(rows[0]).includes('3855794617198969469'))
+    assert.ok(!text(rows[1]).includes('商品 ID：'))
+
+    const copyIdBtn = button(rows[0], '复制商品 ID')
+    assert.ok(copyIdBtn, 'Main publish row should have quick copy product ID button')
+    await click(copyIdBtn)
+    assert.equal(copied.at(-1), '3855794617198969469')
+    assert.ok(mounted.session.message.includes('已复制商品 ID'))
+  } finally {
+    mounted.app.unmount()
+    delete navigator.clipboard
+  }
+}
+
+async function main() {
+  const originalFetch = global.fetch
+  const originalWindow = global.window
+  global.window = { innerHeight: 768, innerWidth: 1024, addEventListener() {}, removeEventListener() {} }
+  global.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined })
+    const result = await respond(url, options)
+    return new Response(JSON.stringify(result?.body ?? result), {
+      status: result?.status ?? 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  try {
+    verifyFormattingHelper()
+    await verifyAssistantSidebar()
+    await verifyMainPublishList()
+    assert.ok(calls.every(call => call.url.startsWith('/api/v1/')), 'All publish requests stay on authenticated local API')
+    console.log('Publish assistant UI checks passed: cart info copy, AI title generation/refresh/error, full-text formatting, and main publish list product ID copy.')
+  } finally {
+    global.fetch = originalFetch
+    global.window = originalWindow
+  }
+}
+
+main().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

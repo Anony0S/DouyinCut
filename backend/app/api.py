@@ -1352,6 +1352,15 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
+    from .publish.service import PublishTitleSuggestionsRequest
+
+    @app.post("/api/v1/publish/videos/title-suggestions")
+    def generate_publish_title_suggestions(body: PublishTitleSuggestionsRequest):
+        try:
+            return publish_store.generate_title_suggestions(body.path, refresh=body.refresh)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
     @app.get("/api/v1/events")
     async def events(request: Request):
         async def stream():

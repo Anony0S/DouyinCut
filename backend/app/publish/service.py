@@ -4,20 +4,44 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
+from ..ai.providers import CloudConfig, ProviderError, cloud_json, model_api_key
 from ..core.domain import Model
 from ..core.storage import Store
+from ..product_platform.availability import MIN_CONTAINS_MATCH_LEN, current_xingdou_scope, match_platform_product
+from ..product_platform.daduoduo import search_text
 
 _VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".m4v"})
 _DRAFT_NAME_RE = re.compile(r"(DC_[A-Za-z0-9]+_[A-Za-z0-9]+_r\d+_[A-Za-z0-9]+)", re.IGNORECASE)
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 _MAX_SCAN_DEPTH = 3
+_MAX_TITLE_CONTEXT_CHARS = 3000
+_MAX_TITLE_SUGGESTIONS = 3
+_MAX_HASHTAGS_PER_SUGGESTION = 5
+_PLATFORM_LABELS = {
+    "xingdongli": "星动力",
+    "xingdou": "星斗",
+    "daduoduo": "达多多",
+    "douyin_live": "直播讲解",
+}
+_TITLE_SUGGESTION_SYSTEM_PROMPT = (
+    "你是抖音电商带货短视频运营专家。请严格根据提供的商品名称和真实口播内容，"
+    "生成 3 条适合抖音发布的带货短视频标题与话题标签组合。\n"
+    "要求：\n"
+    "1. 只基于提供的真实商品名称与口播卖点提炼，禁止编造价格、折扣、赠品、销量、功效或任何虚假承诺。\n"
+    "2. 每条标题简短吸睛、自然口语化（建议 12-30 字），3 条切入角度各有侧重（如痛点场景、核心卖点、穿搭/使用体验），标题正文不要重复堆砌话题标签。\n"
+    "3. 每条配 3-5 个高相关抖音话题，均以 # 开头，不重复、不空泛。\n"
+    "4. 只输出严格 JSON，不要输出解释或额外文字，格式为：\n"
+    '{"suggestions":[{"title":"标题正文","hashtags":["#话题1","#话题2","#话题3"]}]}'
+)
 ACCOUNT_COLOR_PALETTE = (
     "#3b82f6",
     "#10b981",
@@ -99,6 +123,132 @@ class PublishVideoOpenRequest(Model):
     reveal: bool = True
 
 
+class PublishTitleSuggestionsRequest(Model):
+    path: str = Field(min_length=1, max_length=32767)
+    refresh: bool = False
+
+
+def _extract_top_level_json_objects(content: str) -> list[dict[str, Any]]:
+    decoder = json.JSONDecoder()
+    objects: list[dict[str, Any]] = []
+    index = 0
+    length = len(content)
+    while index < length:
+        start = content.find("{", index)
+        if start == -1:
+            break
+        try:
+            value, end = decoder.raw_decode(content, start)
+        except json.JSONDecodeError:
+            index = start + 1
+            continue
+        if isinstance(value, dict):
+            objects.append(value)
+            index = end
+        else:
+            index = start + 1
+    return objects
+
+
+def _extract_chat_content(response: Any) -> str:
+    if not isinstance(response, dict):
+        raise ProviderError("文本模型返回格式无效，请检查模型配置后重试")
+    try:
+        message = response["choices"][0]["message"]
+        content = message.get("content")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise ProviderError("文本模型返回格式无效，未找到生成内容") from None
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(item.get("text") or "")
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ]
+        return "\n".join(parts).strip()
+    raise ProviderError("文本模型返回内容为空，请重试")
+
+
+def _clean_suggestions_list(raw_items: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_items, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip()
+        if not title:
+            continue
+        title_key = title.casefold()
+        if title_key in seen_titles:
+            continue
+        seen_titles.add(title_key)
+
+        raw_tags = item.get("hashtags")
+        if isinstance(raw_tags, str):
+            tag_candidates = re.split(r"[\s,，、]+", raw_tags)
+        elif isinstance(raw_tags, list):
+            tag_candidates = raw_tags
+        else:
+            tag_candidates = []
+
+        hashtags: list[str] = []
+        seen_tags: set[str] = set()
+        for raw_tag in tag_candidates:
+            if not isinstance(raw_tag, (str, int)):
+                continue
+            token = re.sub(r"\s+", "", str(raw_tag)).lstrip("#").strip()
+            if not token:
+                continue
+            tag_key = token.casefold()
+            if tag_key in seen_tags:
+                continue
+            seen_tags.add(tag_key)
+            hashtags.append(f"#{token}")
+            if len(hashtags) >= _MAX_HASHTAGS_PER_SUGGESTION:
+                break
+
+        cleaned.append({"title": title, "hashtags": hashtags})
+        if len(cleaned) >= _MAX_TITLE_SUGGESTIONS:
+            break
+    return cleaned
+
+
+def _parse_title_suggestions(content: str) -> list[dict[str, Any]]:
+    if not content:
+        raise ProviderError("文本模型返回了空内容，未生成推荐标题")
+    parsed_candidates: list[dict[str, Any]] = []
+    try:
+        direct = json.loads(content)
+        if isinstance(direct, dict):
+            parsed_candidates.append(direct)
+    except json.JSONDecodeError:
+        pass
+
+    if not parsed_candidates:
+        for block in _JSON_FENCE_RE.findall(content):
+            try:
+                value = json.loads(block.strip())
+                if isinstance(value, dict):
+                    parsed_candidates.append(value)
+            except json.JSONDecodeError:
+                continue
+
+    if not parsed_candidates:
+        objects = _extract_top_level_json_objects(content)
+        with_key = [obj for obj in objects if "suggestions" in obj]
+        parsed_candidates.extend(with_key or objects)
+
+    for candidate in parsed_candidates:
+        suggestions = _clean_suggestions_list(candidate.get("suggestions"))
+        if suggestions:
+            return suggestions
+
+    raise ProviderError("文本模型返回的标题建议格式无效，未解析出有效标题，请重试")
+
+
 class PublishStore:
     def __init__(self, store: Store, data_dir: Path):
         self.store = store
@@ -133,6 +283,11 @@ class PublishStore:
                     published_at REAL,
                     published_file_size INTEGER,
                     published_file_mtime REAL,
+                    updated REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS publish_title_suggestions (
+                    file_key TEXT PRIMARY KEY,
+                    suggestions_json TEXT NOT NULL,
                     updated REAL NOT NULL
                 );
             """)
@@ -380,9 +535,10 @@ class PublishStore:
         plans: dict[tuple[str, int], dict] = {}
         products: dict[str, dict] = {}
         drafts: dict[str, dict] = {}
+        project_drafts: dict[str, dict] = {}
         for row in conn.execute(
             "SELECT kind, id, revision, body FROM objects "
-            "WHERE kind IN ('asset', 'plan', 'product', 'project_draft') ORDER BY revision ASC"
+            "WHERE kind IN ('asset', 'plan', 'product', 'project', 'project_draft') ORDER BY revision ASC"
         ).fetchall():
             kind = row["kind"]
             body = json.loads(row["body"])
@@ -392,8 +548,10 @@ class PublishStore:
                 plans[(row["id"], row["revision"])] = body
             elif kind == "product":
                 products[row["id"]] = body
-            elif kind == "project_draft":
+            elif kind == "project":
                 drafts[row["id"]] = body
+            elif kind == "project_draft":
+                project_drafts[row["id"]] = body
 
         cover_by_id: dict[str, dict] = {}
         latest_cover_by_plan: dict[tuple[str, int], dict] = {}
@@ -438,7 +596,7 @@ class PublishStore:
                 asset_id = str(plan["clips"][0].get("source_asset_id") or "")
             asset = assets.get(asset_id) if asset_id else None
             product = products.get(plan["product_id"]) if plan and plan.get("product_id") in products else None
-            project_draft = drafts.get(asset_id) if asset_id else None
+            project_draft = (project_drafts.get(asset_id) or drafts.get(asset_id)) if asset_id else None
             draft_product_name = str(((project_draft or {}).get("draft") or {}).get("product_name") or "").strip()
             product_name = (
                 draft_product_name
@@ -470,6 +628,501 @@ class PublishStore:
                 "draft_duration_us": result.get("duration_us"),
             }
         return index
+
+    @staticmethod
+    def _safe_fetchall(conn, sql: str, params: tuple[Any, ...] = ()) -> list[Any]:
+        try:
+            return conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            return []
+
+    @staticmethod
+    def _table_columns(conn, table_name: str) -> set[str]:
+        try:
+            return {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+        except sqlite3.OperationalError:
+            return set()
+
+    def _load_cart_context(self, conn) -> dict[str, Any]:
+        clip_by_asset: dict[str, dict[str, str]] = {}
+
+        def _record_clip(asset_id: Any, promotion_id: Any, product_name: Any, monitor_id: Any) -> None:
+            aid = str(asset_id or "").strip()
+            if not aid:
+                return
+            promo = str(promotion_id or "").strip()
+            pname = str(product_name or "").strip()
+            mid = str(monitor_id or "").strip()
+            prev = clip_by_asset.get(aid)
+            if prev is None:
+                clip_by_asset[aid] = {"promotion_id": promo, "product_name": pname, "monitor_id": mid}
+                return
+            if not prev["promotion_id"] and promo:
+                prev["promotion_id"] = promo
+            if not prev["product_name"] and pname:
+                prev["product_name"] = pname
+            if not prev["monitor_id"] and mid:
+                prev["monitor_id"] = mid
+
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT c.asset_id, c.promotion_id, c.product_name, s.monitor_id "
+            "FROM live_segment_product_clips c "
+            "LEFT JOIN live_sessions s ON s.id = c.session_id "
+            "WHERE c.asset_id IS NOT NULL AND c.asset_id <> ''",
+        ):
+            _record_clip(row["asset_id"], row["promotion_id"], row["product_name"], row["monitor_id"])
+
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT c.asset_id, c.promotion_id, c.product_name, s.monitor_id "
+            "FROM live_merged_product_clips c "
+            "LEFT JOIN live_sessions s ON s.id = c.session_id "
+            "WHERE c.asset_id IS NOT NULL AND c.asset_id <> ''",
+        ):
+            _record_clip(row["asset_id"], row["promotion_id"], row["product_name"], row["monitor_id"])
+
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT asset_id, promotion_id, product_name, monitor_id "
+            "FROM live_cross_session_merged_clips "
+            "WHERE asset_id IS NOT NULL AND asset_id <> ''",
+        ):
+            _record_clip(row["asset_id"], row["promotion_id"], row["product_name"], row["monitor_id"])
+
+        room_platforms: dict[str, dict[str, str]] = {}
+        for row in self._safe_fetchall(conn, "SELECT monitor_id, binding_id, body FROM live_room_platforms"):
+            try:
+                body = json.loads(row["body"] or "{}")
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(body, dict):
+                continue
+            platform = str(body.get("platform") or "").strip()
+            if platform:
+                room_platforms[row["monitor_id"]] = {
+                    "binding_id": str(row["binding_id"] or "").strip(),
+                    "platform": platform,
+                    "ip_id": str(body.get("ip_id") or "").strip(),
+                }
+
+        daduoduo_catalogs: dict[str, list[dict[str, Any]]] = {}
+        for row in self._safe_fetchall(conn, "SELECT binding_id, products FROM daduoduo_catalogs"):
+            try:
+                products = json.loads(row["products"] or "[]")
+            except (ValueError, TypeError):
+                continue
+            if isinstance(products, list):
+                daduoduo_catalogs[row["binding_id"]] = [item for item in products if isinstance(item, dict)]
+
+        platform_cache_by_monitor: dict[str, list[dict[str, Any]]] = {}
+        cache_cols = self._table_columns(conn, "live_platform_product_cache")
+        if {
+            "monitor_id",
+            "platform",
+            "scope_key",
+            "query_key",
+            "state",
+            "matched_title",
+            "platform_product_id",
+            "checked_at",
+        } <= cache_cols:
+            promo_expr = "promotion_url" if "promotion_url" in cache_cols else "'' AS promotion_url"
+            for row in self._safe_fetchall(
+                conn,
+                f"SELECT monitor_id, platform, scope_key, query_key, state, matched_title, "
+                f"platform_product_id, {promo_expr}, checked_at "
+                f"FROM live_platform_product_cache ORDER BY checked_at DESC",
+            ):
+                pid = str(row["platform_product_id"] or "").strip()
+                promo_url = str(row["promotion_url"] or "").strip()
+                if not pid and not promo_url:
+                    continue
+                platform_cache_by_monitor.setdefault(row["monitor_id"], []).append({
+                    "platform": str(row["platform"] or "").strip(),
+                    "scope_key": str(row["scope_key"] or "").strip(),
+                    "query_key": str(row["query_key"] or "").strip(),
+                    "state": str(row["state"] or "").strip(),
+                    "matched_title": str(row["matched_title"] or "").strip(),
+                    "platform_product_id": pid,
+                    "promotion_url": promo_url,
+                    "checked_at": float(row["checked_at"] or 0.0),
+                })
+
+        try:
+            xingdou_scope = current_xingdou_scope(conn)
+        except sqlite3.OperationalError:
+            xingdou_scope = ""
+
+        monitor_products: dict[str, list[dict[str, str]]] = {}
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT monitor_id, promotion_id, product_name FROM live_monitor_products ORDER BY updated_at DESC",
+        ):
+            promo = str(row["promotion_id"] or "").strip()
+            pname = str(row["product_name"] or "").strip()
+            if promo and pname:
+                monitor_products.setdefault(row["monitor_id"], []).append({
+                    "promotion_id": promo,
+                    "product_name": pname,
+                    "norm_name": search_text(pname),
+                })
+
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT s.monitor_id, p.promotion_id, p.product_name "
+            "FROM live_product_periods p "
+            "JOIN live_sessions s ON s.id = p.session_id "
+            "ORDER BY p.started DESC",
+        ):
+            promo = str(row["promotion_id"] or "").strip()
+            pname = str(row["product_name"] or "").strip()
+            if promo and pname:
+                monitor_products.setdefault(row["monitor_id"], []).append({
+                    "promotion_id": promo,
+                    "product_name": pname,
+                    "norm_name": search_text(pname),
+                })
+
+        return {
+            "clip_by_asset": clip_by_asset,
+            "room_platforms": room_platforms,
+            "daduoduo_catalogs": daduoduo_catalogs,
+            "platform_cache_by_monitor": platform_cache_by_monitor,
+            "xingdou_scope": xingdou_scope,
+            "monitor_products": monitor_products,
+        }
+
+    @staticmethod
+    def _match_platform_cache_row(
+        rows: list[dict[str, Any]],
+        *,
+        promotion_id: str,
+        candidate_queries: list[str],
+    ) -> dict[str, Any] | None:
+        if promotion_id:
+            for row in rows:
+                if row["platform_product_id"] == promotion_id:
+                    return row
+        for query in candidate_queries:
+            if not query:
+                continue
+            for row in rows:
+                if row["query_key"] == query:
+                    return row
+        for query in candidate_queries:
+            if not query:
+                continue
+            for row in rows:
+                matched_norm = search_text(row["matched_title"]) if row["matched_title"] else ""
+                if matched_norm and matched_norm == query:
+                    return row
+        for query in candidate_queries:
+            if len(query) < MIN_CONTAINS_MATCH_LEN:
+                continue
+            for row in rows:
+                matched_norm = search_text(row["matched_title"]) if row["matched_title"] else ""
+                if (row["query_key"] and (query in row["query_key"] or (len(row["query_key"]) >= MIN_CONTAINS_MATCH_LEN and row["query_key"] in query))) or (
+                    matched_norm and (query in matched_norm or (len(matched_norm) >= MIN_CONTAINS_MATCH_LEN and matched_norm in query))
+                ):
+                    return row
+        return None
+
+    def _resolve_product_cart(
+        self,
+        cart_ctx: dict[str, Any],
+        *,
+        asset_id: str | None,
+        monitor_id: str | None,
+        product_name: str | None,
+    ) -> dict[str, Any] | None:
+        clean_product_name = (product_name or "").strip()
+        if not asset_id and not clean_product_name:
+            return None
+
+        clip = cart_ctx["clip_by_asset"].get(asset_id) if asset_id else None
+        clip_promo_id = clip["promotion_id"] if clip else ""
+        clip_product_name = clip["product_name"] if clip else ""
+        eff_monitor_id = monitor_id or (clip["monitor_id"] if clip else "") or None
+
+        candidate_names: list[str] = []
+        for raw_name in (clip_product_name, clean_product_name):
+            if raw_name and raw_name not in candidate_names:
+                candidate_names.append(raw_name)
+        candidate_queries = [search_text(name) for name in candidate_names if search_text(name)]
+
+        if not clip_promo_id and eff_monitor_id and candidate_queries:
+            catalog_items = cart_ctx["monitor_products"].get(eff_monitor_id, [])
+            for query in candidate_queries:
+                hit = next((item for item in catalog_items if item["norm_name"] == query), None)
+                if hit is not None:
+                    clip_promo_id = hit["promotion_id"]
+                    if not clip_product_name:
+                        clip_product_name = hit["product_name"]
+                    break
+
+        binding = cart_ctx["room_platforms"].get(eff_monitor_id) if eff_monitor_id else None
+        if binding and binding["platform"] == "daduoduo":
+            products = cart_ctx["daduoduo_catalogs"].get(binding["binding_id"], [])
+            if products:
+                matched_item = None
+                for name in candidate_names or [""]:
+                    matched_item, _ = match_platform_product(
+                        products,
+                        promotion_id=clip_promo_id,
+                        product_name=name,
+                        allow_short_query_contains=True,
+                    )
+                    if matched_item is not None:
+                        break
+                if matched_item is not None:
+                    pid = str(matched_item.get("platform_product_id") or matched_item.get("id") or clip_promo_id).strip()
+                    promo_url = str(matched_item.get("promotion_url") or "").strip()
+                    matched_title = str(matched_item.get("title") or clip_product_name or clean_product_name).strip()
+                    if pid or promo_url:
+                        return {
+                            "platform": "daduoduo",
+                            "platform_label": _PLATFORM_LABELS["daduoduo"],
+                            "product_id": pid,
+                            "promotion_url": promo_url,
+                            "matched_title": matched_title,
+                        }
+
+        if eff_monitor_id and eff_monitor_id in cart_ctx["platform_cache_by_monitor"]:
+            cache_rows = cart_ctx["platform_cache_by_monitor"][eff_monitor_id]
+            preferred_platform = (
+                binding["platform"]
+                if binding and binding["platform"] in ("xingdongli", "xingdou")
+                else None
+            )
+            if preferred_platform:
+                cache_rows = [row for row in cache_rows if row["platform"] == preferred_platform]
+                preferred_scope = binding["ip_id"] if preferred_platform == "xingdongli" else cart_ctx["xingdou_scope"]
+                if preferred_scope:
+                    cache_rows = sorted(
+                        cache_rows,
+                        key=lambda row: (row["scope_key"] != preferred_scope, -row["checked_at"]),
+                    )
+            matched_row = self._match_platform_cache_row(
+                cache_rows,
+                promotion_id=clip_promo_id,
+                candidate_queries=candidate_queries,
+            )
+            if matched_row is not None:
+                pid = matched_row["platform_product_id"] or clip_promo_id
+                promo_url = matched_row["promotion_url"]
+                plat = matched_row["platform"] if matched_row["platform"] in _PLATFORM_LABELS else None
+                matched_title = matched_row["matched_title"] or clip_product_name or clean_product_name
+                if pid or promo_url:
+                    return {
+                        "platform": plat,
+                        "platform_label": _PLATFORM_LABELS.get(plat or "", ""),
+                        "product_id": pid,
+                        "promotion_url": promo_url,
+                        "matched_title": matched_title,
+                    }
+
+        if clip_promo_id:
+            return {
+                "platform": "douyin_live",
+                "platform_label": _PLATFORM_LABELS["douyin_live"],
+                "product_id": clip_promo_id,
+                "promotion_url": "",
+                "matched_title": clip_product_name or clean_product_name,
+            }
+        return None
+
+    def _load_title_suggestions_map(self, conn) -> dict[str, tuple[list[dict[str, Any]], float | None]]:
+        result: dict[str, tuple[list[dict[str, Any]], float | None]] = {}
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT file_key, suggestions_json, updated FROM publish_title_suggestions",
+        ):
+            try:
+                parsed = json.loads(row["suggestions_json"] or "[]")
+            except (ValueError, TypeError):
+                continue
+            cleaned = _clean_suggestions_list(parsed)
+            if cleaned:
+                result[row["file_key"]] = (cleaned, float(row["updated"]))
+        return result
+
+    def _collect_speech_context(
+        self,
+        conn,
+        *,
+        asset_id: str | None,
+        plan_id: str | None,
+        revision: int | None,
+    ) -> str:
+        plan_body: dict[str, Any] | None = None
+        if plan_id:
+            if revision is not None:
+                row = conn.execute(
+                    "SELECT body FROM objects WHERE kind='plan' AND id=? AND revision=?",
+                    (plan_id, revision),
+                ).fetchone()
+            else:
+                row = None
+            if row is None:
+                row = conn.execute(
+                    "SELECT body FROM objects WHERE kind='plan' AND id=? ORDER BY revision DESC LIMIT 1",
+                    (plan_id,),
+                ).fetchone()
+            if row is not None:
+                try:
+                    plan_body = json.loads(row["body"])
+                except (ValueError, TypeError):
+                    plan_body = None
+
+        if plan_body is None and asset_id:
+            row = conn.execute(
+                "SELECT body FROM objects WHERE kind='plan' AND json_extract(body,'$.clips[0].source_asset_id')=? "
+                "ORDER BY created DESC, revision DESC LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+            if row is not None:
+                try:
+                    plan_body = json.loads(row["body"])
+                except (ValueError, TypeError):
+                    plan_body = None
+
+        lines: list[str] = []
+        if isinstance(plan_body, dict) and isinstance(plan_body.get("subtitles"), list):
+            for sub in plan_body["subtitles"]:
+                if isinstance(sub, dict):
+                    text = str(sub.get("text") or "").strip()
+                    if text:
+                        lines.append(text)
+
+        if not lines and asset_id:
+            transcript_rows = conn.execute(
+                "SELECT body FROM objects WHERE kind='transcript' "
+                "AND (json_extract(body,'$.segment.source_asset_id')=? OR json_extract(body,'$.source_asset_id')=?)",
+                (asset_id, asset_id),
+            ).fetchall()
+            segments: list[tuple[int, str]] = []
+            for row in transcript_rows:
+                try:
+                    body = json.loads(row["body"])
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(body, dict):
+                    continue
+                seg = body.get("segment") if isinstance(body.get("segment"), dict) else body
+                text = str(seg.get("text") or "").strip()
+                if text:
+                    start_us = int(seg.get("start_us") or 0)
+                    segments.append((start_us, text))
+            segments.sort(key=lambda item: item[0])
+            lines = [text for _, text in segments]
+
+        combined = "\n".join(lines).strip()
+        if len(combined) > _MAX_TITLE_CONTEXT_CHARS:
+            combined = combined[:_MAX_TITLE_CONTEXT_CHARS]
+        return combined
+
+    def _load_text_model_config(self) -> tuple[CloudConfig, str]:
+        try:
+            stored = self.store.get("config", "cloud")
+            config = CloudConfig.model_validate(stored.get("config") or {})
+        except (KeyError, ValueError):
+            config = CloudConfig()
+        if not config.base_url or not config.planner_model:
+            raise ValueError("尚未配置文本模型，请先前往「云端设置」配置文本模型的 Base URL 和模型 ID")
+        try:
+            api_key = model_api_key(config)
+        except ProviderError:
+            raise ValueError("尚未配置文本模型 API Key，请先前往「云端设置」配置文本模型") from None
+        return config, api_key
+
+    def generate_title_suggestions(self, path: str, *, refresh: bool = False) -> dict[str, Any]:
+        resolved = self._validate_managed_video_path(path)
+        file_key = _norm_key(resolved)
+
+        with self.store.connection() as conn:
+            if not refresh:
+                cached_row = conn.execute(
+                    "SELECT suggestions_json, updated FROM publish_title_suggestions WHERE file_key=?",
+                    (file_key,),
+                ).fetchone()
+                if cached_row is not None:
+                    try:
+                        parsed = json.loads(cached_row["suggestions_json"] or "[]")
+                    except (ValueError, TypeError):
+                        parsed = []
+                    cleaned = _clean_suggestions_list(parsed)
+                    if cleaned:
+                        return {
+                            "file_key": file_key,
+                            "suggestions": cleaned,
+                            "updated": float(cached_row["updated"]),
+                            "cached": True,
+                        }
+
+            monitors_map = self._monitors_map(conn)
+            draft_index = self._load_draft_index(conn, monitors_map)
+            draft_match = _DRAFT_NAME_RE.search(resolved.stem)
+            draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else None
+            asset_id = (draft_info or {}).get("asset_id")
+            plan_id = (draft_info or {}).get("plan_id")
+            revision = (draft_info or {}).get("revision")
+            product_name = (draft_info or {}).get("product_name") or ""
+            speech_text = self._collect_speech_context(
+                conn,
+                asset_id=asset_id,
+                plan_id=plan_id,
+                revision=revision,
+            )
+
+        config, api_key = self._load_text_model_config()
+
+        context_lines = [
+            f"商品名称：{product_name or '（未标注，请参考文件名）'}",
+            f"视频文件名：{resolved.stem}",
+        ]
+        if speech_text:
+            context_lines.append(f"视频口播内容：\n{speech_text}")
+        else:
+            context_lines.append("视频口播内容：（无转写文本，请仅依据商品名称与文件名合理提炼，切勿编造细节）")
+        user_prompt = "\n".join(context_lines)
+
+        response = cloud_json(
+            "POST",
+            config.chat_url,
+            {
+                "model": config.planner_model,
+                "messages": [
+                    {"role": "system", "content": _TITLE_SUGGESTION_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.7,
+                "stream": False,
+                "max_tokens": 1024,
+            },
+            api_key,
+            timeout_seconds=min(config.chat_timeout_seconds, 120),
+            operation="publish_title_suggestions",
+        )
+        content = _extract_chat_content(response)
+        suggestions = _parse_title_suggestions(content)
+        now = time.time()
+
+        with self.store.connection() as conn:
+            conn.execute(
+                "INSERT INTO publish_title_suggestions (file_key, suggestions_json, updated) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(file_key) DO UPDATE SET "
+                "suggestions_json=excluded.suggestions_json, updated=excluded.updated",
+                (file_key, json.dumps(suggestions, ensure_ascii=False), now),
+            )
+
+        return {
+            "file_key": file_key,
+            "suggestions": suggestions,
+            "updated": now,
+            "cached": False,
+        }
 
     def _scan_dir_videos(self, root: Path) -> list[Path]:
         found: list[Path] = []
@@ -536,6 +1189,8 @@ class PublishStore:
         with self.store.connection() as conn:
             monitors_map = self._monitors_map(conn)
             draft_index = self._load_draft_index(conn, monitors_map)
+            cart_ctx = self._load_cart_context(conn)
+            title_suggestions_map = self._load_title_suggestions_map(conn)
             record_rows = conn.execute(
                 "SELECT file_key, status, published_account_id, published_account_name, published_account_color, "
                 "published_at, published_file_size, published_file_mtime FROM publish_records"
@@ -618,6 +1273,14 @@ class PublishStore:
                 except ValueError:
                     relative_path = resolved.name
 
+                product_cart = self._resolve_product_cart(
+                    cart_ctx,
+                    asset_id=draft_info["asset_id"] if draft_info else None,
+                    monitor_id=monitor_id,
+                    product_name=draft_info["product_name"] if draft_info else None,
+                )
+                cached_titles, cached_titles_updated = title_suggestions_map.get(file_key, ([], None))
+
                 videos.append({
                     "file_key": file_key,
                     "path": str(resolved),
@@ -633,6 +1296,9 @@ class PublishStore:
                     "plan_id": draft_info["plan_id"] if draft_info else None,
                     "revision": draft_info["revision"] if draft_info else None,
                     "product_name": draft_info["product_name"] if draft_info else None,
+                    "product_cart": product_cart,
+                    "title_suggestions": cached_titles,
+                    "title_suggestions_updated": cached_titles_updated,
                     "monitor_id": monitor_id,
                     "monitor_name": monitor_name,
                     "cover_id": draft_info["cover_id"] if draft_info else None,

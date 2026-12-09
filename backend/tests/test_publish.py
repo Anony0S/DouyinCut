@@ -4,12 +4,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.core.config import Settings
-from app.core.domain import Asset, Canvas, Clip, Plan, Product
+from app.core.domain import Asset, Canvas, Clip, Plan, Product, Subtitle
 
 
 class DouyinPublishTests(unittest.TestCase):
@@ -33,7 +34,8 @@ class DouyinPublishTests(unittest.TestCase):
             )
 
     def _seed_jianying_project(self, *, asset_id: str, monitor_id: str | None, product_name: str,
-                               draft_name: str, with_cover: bool = True):
+                               draft_name: str, with_cover: bool = True,
+                               subtitles: list[Subtitle] | None = None):
         asset = Asset(
             id=asset_id,
             path=f"{asset_id}.mp4",
@@ -60,6 +62,7 @@ class DouyinPublishTests(unittest.TestCase):
                     candidate_id=f"cand_{asset_id}",
                 )
             ],
+            subtitles=subtitles or [],
         )
         self.store.put("asset", asset.model_dump())
         self.store.put("product", product.model_dump())
@@ -277,3 +280,428 @@ class DouyinPublishTests(unittest.TestCase):
         rm_folder = self.client.delete(f"/api/v1/publish/folders/{folder['id']}", headers=self.headers)
         self.assertEqual(rm_folder.status_code, 200)
         self.assertTrue(video_a.is_file())
+
+    def test_product_cart_lookup_priority_and_fallbacks(self):
+        self._seed_monitor("live_xdl", "星动力主播")
+        self._seed_monitor("live_ddd", "达多多主播")
+        self._seed_monitor("live_only", "纯讲解主播")
+
+        draft_xdl = "DC_xdl111_111111_r2_1001"
+        draft_ddd = "DC_ddd222_222222_r2_1002"
+        draft_live = "DC_liv333_333333_r2_1003"
+        draft_plain = "DC_pln444_444444_r2_1004"
+
+        self._seed_jianying_project(
+            asset_id="asset_xdl", monitor_id="live_xdl", product_name="法式显瘦连衣裙", draft_name=draft_xdl, with_cover=False
+        )
+        self._seed_jianying_project(
+            asset_id="asset_ddd", monitor_id="live_ddd", product_name="重工针织开衫", draft_name=draft_ddd, with_cover=False
+        )
+        self._seed_jianying_project(
+            asset_id="asset_live", monitor_id="live_only", product_name="冰丝防晒衣", draft_name=draft_live, with_cover=False
+        )
+        self._seed_jianying_project(
+            asset_id="asset_plain", monitor_id=None, product_name="本地手动商品", draft_name=draft_plain, with_cover=False
+        )
+
+        now = time.time()
+        with self.store.connection() as conn:
+            # Add optional promotion_url column on live_platform_product_cache to verify extraction when present
+            conn.execute("ALTER TABLE live_platform_product_cache ADD COLUMN promotion_url TEXT DEFAULT ''")
+
+            # Sessions & periods
+            conn.execute(
+                "INSERT INTO live_sessions (id, monitor_id, status, started, ended) VALUES (?, ?, 'ended', ?, ?)",
+                ("sess_xdl", "live_xdl", now - 1200, now - 600),
+            )
+            conn.execute(
+                "INSERT INTO live_sessions (id, monitor_id, status, started, ended) VALUES (?, ?, 'ended', ?, ?)",
+                ("sess_ddd", "live_ddd", now - 1200, now - 600),
+            )
+            conn.execute(
+                "INSERT INTO live_product_periods (id, session_id, promotion_id, product_name, started, ended) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("per_xdl", "sess_xdl", "3855794617198969469", "法式显瘦连衣裙", now - 1000, now - 800),
+            )
+            # 1) Segment clip + xingdongli platform cache with promotion_url
+            conn.execute(
+                "INSERT INTO live_segment_product_clips "
+                "(id, session_id, segment_id, segment_index, period_id, promotion_id, product_name, "
+                "start, end, path, status, size_bytes, asset_id) "
+                "VALUES (?, ?, ?, 1, ?, ?, ?, 0, 10, ?, 'imported', 100, ?)",
+                ("clip_xdl", "sess_xdl", "seg_1", "per_xdl", "3855794617198969469", "法式显瘦连衣裙",
+                 str(self.root / "clip_xdl.mp4"), "asset_xdl"),
+            )
+            conn.execute(
+                "INSERT INTO live_room_platforms (monitor_id, binding_id, body) VALUES (?, ?, ?)",
+                ("live_xdl", "bind_xdl", json.dumps({"platform": "xingdongli", "ip_id": "42"})),
+            )
+            conn.execute(
+                "INSERT INTO live_platform_product_cache "
+                "(monitor_id, platform, scope_key, query_key, state, match_kind, stock, matched_title, "
+                "platform_product_id, promotion_url, error, checked_at) "
+                "VALUES (?, 'xingdongli', '42', ?, 'available', 'exact_title', '500', ?, ?, ?, '', ?)",
+                (
+                    "live_xdl",
+                    "法式显瘦连衣裙",
+                    "法式显瘦连衣裙（春季新款）",
+                    "3855794617198969469",
+                    "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469",
+                    now,
+                ),
+            )
+
+            # 2) Merged clip + daduoduo local catalog
+            conn.execute(
+                "INSERT INTO live_merged_product_clips "
+                "(id, session_id, period_ids, promotion_id, product_name, start, end, path, status, size_bytes, asset_id) "
+                "VALUES (?, ?, '[]', ?, ?, 0, 20, ?, 'imported', 100, ?)",
+                ("clip_ddd", "sess_ddd", "9988776655", "重工针织开衫", str(self.root / "clip_ddd.mp4"), "asset_ddd"),
+            )
+            conn.execute(
+                "INSERT INTO live_room_platforms (monitor_id, binding_id, body) VALUES (?, ?, ?)",
+                ("live_ddd", "bind_ddd", json.dumps({"platform": "daduoduo", "ip_id": "ddd_ip"})),
+            )
+            conn.execute(
+                "INSERT INTO daduoduo_catalogs (binding_id, products, synced_at) VALUES (?, ?, ?)",
+                (
+                    "bind_ddd",
+                    json.dumps([
+                        {
+                            "id": "9988776655",
+                            "platform_product_id": "9988776655",
+                            "title": "重工针织开衫女秋冬百搭",
+                            "stock": 88,
+                        }
+                    ], ensure_ascii=False),
+                    now,
+                ),
+            )
+
+            # 3) Cross-session merged clip without platform cache -> fallback to douyin_live
+            conn.execute(
+                "INSERT INTO live_cross_session_merged_clips "
+                "(id, monitor_id, product_name, promotion_id, source_periods, path, status, size_bytes, asset_id, created) "
+                "VALUES (?, ?, ?, ?, '[]', ?, 'imported', 100, ?, ?)",
+                ("clip_live", "live_only", "冰丝防晒衣", "7766554433", str(self.root / "clip_live.mp4"), "asset_live", now),
+            )
+
+        export_dir = self.root / "cart_exports"
+        export_dir.mkdir()
+        (export_dir / f"{draft_xdl}.mp4").write_bytes(b"xdl")
+        (export_dir / f"{draft_ddd}.mp4").write_bytes(b"ddd")
+        (export_dir / f"{draft_live}.mp4").write_bytes(b"live")
+        (export_dir / f"{draft_plain}.mp4").write_bytes(b"plain")
+        (export_dir / "无关联外链视频.mp4").write_bytes(b"ext")
+
+        r_folder = self.client.post(
+            "/api/v1/publish/folders",
+            headers=self.headers,
+            json={"path": str(export_dir), "name": "挂车测试目录"},
+        )
+        self.assertEqual(r_folder.status_code, 201, r_folder.text)
+
+        overview = self.client.get("/api/v1/publish/overview", headers=self.headers)
+        self.assertEqual(overview.status_code, 200, overview.text)
+        by_name = {item["filename"]: item for item in overview.json()["videos"]}
+
+        xdl_cart = by_name[f"{draft_xdl}.mp4"]["product_cart"]
+        self.assertEqual(xdl_cart, {
+            "platform": "xingdongli",
+            "platform_label": "星动力",
+            "product_id": "3855794617198969469",
+            "promotion_url": "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469",
+            "matched_title": "法式显瘦连衣裙（春季新款）",
+        })
+
+        ddd_cart = by_name[f"{draft_ddd}.mp4"]["product_cart"]
+        self.assertEqual(ddd_cart, {
+            "platform": "daduoduo",
+            "platform_label": "达多多",
+            "product_id": "9988776655",
+            "promotion_url": "",
+            "matched_title": "重工针织开衫女秋冬百搭",
+        })
+
+        live_cart = by_name[f"{draft_live}.mp4"]["product_cart"]
+        self.assertEqual(live_cart, {
+            "platform": "douyin_live",
+            "platform_label": "直播讲解",
+            "product_id": "7766554433",
+            "promotion_url": "",
+            "matched_title": "冰丝防晒衣",
+        })
+
+        self.assertIsNone(by_name[f"{draft_plain}.mp4"]["product_cart"])
+        self.assertIsNone(by_name["无关联外链视频.mp4"]["product_cart"])
+        self.assertEqual(by_name["无关联外链视频.mp4"]["title_suggestions"], [])
+        self.assertIsNone(by_name["无关联外链视频.mp4"]["title_suggestions_updated"])
+
+    def test_generate_title_suggestions_cache_refresh_and_validation(self):
+        self._seed_monitor("live_ai", "AI测试直播间")
+        draft_name = "DC_ai1111_111111_r2_2001"
+        self._seed_jianying_project(
+            asset_id="asset_ai",
+            monitor_id="live_ai",
+            product_name="法式收腰碎花连衣裙",
+            draft_name=draft_name,
+            with_cover=False,
+            subtitles=[
+                Subtitle(start_us=0, end_us=3_000_000, text="姐妹们看这个高腰收腰版型，小肚子完全藏住"),
+                Subtitle(start_us=3_000_000, end_us=6_000_000, text="面料透气不起皱，通勤约会穿都特别显白"),
+            ],
+        )
+        export_dir = self.root / "ai_exports"
+        export_dir.mkdir()
+        video_file = export_dir / f"{draft_name}.mp4"
+        video_file.write_bytes(b"video-ai-content")
+
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/publish/folders",
+                headers=self.headers,
+                json={"path": str(export_dir), "name": "AI导出"},
+            ).status_code,
+            201,
+        )
+
+        # 1) Reject unmanaged path outside configured publish folders
+        outside = self.root / "outside_ai.mp4"
+        outside.write_bytes(b"outside")
+        bad_path_resp = self.client.post(
+            "/api/v1/publish/videos/title-suggestions",
+            headers=self.headers,
+            json={"path": str(outside), "refresh": False},
+        )
+        self.assertEqual(bad_path_resp.status_code, 400)
+
+        # 2) Unconfigured text model returns 400 mentioning 云端设置
+        unconfigured = self.client.post(
+            "/api/v1/publish/videos/title-suggestions",
+            headers=self.headers,
+            json={"path": str(video_file), "refresh": False},
+        )
+        self.assertEqual(unconfigured.status_code, 400)
+        self.assertIn("云端设置", unconfigured.json()["detail"])
+
+        # Configure text model base_url + planner_model, but still missing API key
+        self.store.put(
+            "config",
+            {
+                "id": "cloud",
+                "config": {
+                    "region": "cn",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "planner_model": "qwen-plus",
+                },
+            },
+        )
+        with patch("app.ai.providers.read_secret", return_value=None):
+            missing_key = self.client.post(
+                "/api/v1/publish/videos/title-suggestions",
+                headers=self.headers,
+                json={"path": str(video_file), "refresh": False},
+            )
+            self.assertEqual(missing_key.status_code, 400)
+            self.assertIn("云端设置", missing_key.json()["detail"])
+
+        # 3) Mock cloud_json: fenced JSON + hashtag normalization + dedup + cap at 3
+        first_reply = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        "```json\n"
+                        + json.dumps({
+                            "suggestions": [
+                                {
+                                    "title": "微胖姐妹闭眼冲！这条高腰碎花裙把小肚子藏得严严实实",
+                                    "hashtags": ["显瘦连衣裙", "#显瘦连衣裙", "  #春季穿搭 ", "", "法式碎花裙", "梨形身材", "约会穿搭", "多余标签"],
+                                },
+                                {
+                                    "title": "透气不起皱的法式碎花裙，通勤约会一套搞定",
+                                    "hashtags": ["#通勤穿搭", "法式连衣裙", "#显白穿搭"],
+                                },
+                                {
+                                    "title": "   ",
+                                    "hashtags": ["#空标题应被跳过"],
+                                },
+                                {
+                                    "title": "显白又轻盈！这条收腰连衣裙上身自带氛围感",
+                                    "hashtags": ["#氛围感穿搭", "收腰连衣裙", "#春装推荐"],
+                                },
+                                {
+                                    "title": "第四条超出上限应被截断",
+                                    "hashtags": ["#截断"],
+                                },
+                            ]
+                        }, ensure_ascii=False)
+                        + "\n```"
+                    )
+                }
+            }]
+        }
+        refreshed_reply = {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "suggestions": [
+                            {
+                                "title": "刷新后的高腰碎花连衣裙标题",
+                                "hashtags": ["春季新品", "#显瘦穿搭", "#法式连衣裙"],
+                            }
+                        ]
+                    }, ensure_ascii=False)
+                }
+            }]
+        }
+
+        with (
+            patch("app.ai.providers.read_secret", return_value="sk-test-key-12345678"),
+            patch("app.publish.service.cloud_json", side_effect=[first_reply, refreshed_reply]) as mock_cloud,
+        ):
+            gen_resp = self.client.post(
+                "/api/v1/publish/videos/title-suggestions",
+                headers=self.headers,
+                json={"path": str(video_file), "refresh": False},
+            )
+            self.assertEqual(gen_resp.status_code, 200, gen_resp.text)
+            data = gen_resp.json()
+            self.assertFalse(data["cached"])
+            self.assertEqual(len(data["suggestions"]), 3)
+            self.assertEqual(
+                data["suggestions"][0]["hashtags"],
+                ["#显瘦连衣裙", "#春季穿搭", "#法式碎花裙", "#梨形身材", "#约会穿搭"],
+            )
+            self.assertEqual(mock_cloud.call_count, 1)
+            # Confirm subtitle speech text was passed into prompt
+            sent_payload = mock_cloud.call_args.args[2]
+            self.assertIn("小肚子完全藏住", sent_payload["messages"][1]["content"])
+
+            # Second call hits local cache without calling cloud_json again
+            cached_resp = self.client.post(
+                "/api/v1/publish/videos/title-suggestions",
+                headers=self.headers,
+                json={"path": str(video_file), "refresh": False},
+            )
+            self.assertEqual(cached_resp.status_code, 200, cached_resp.text)
+            cached_data = cached_resp.json()
+            self.assertTrue(cached_data["cached"])
+            self.assertEqual(cached_data["suggestions"], data["suggestions"])
+            self.assertEqual(mock_cloud.call_count, 1)
+
+            # Overview exposes cached suggestions on the video
+            overview = self.client.get("/api/v1/publish/overview", headers=self.headers).json()
+            video_item = next(v for v in overview["videos"] if v["filename"] == f"{draft_name}.mp4")
+            self.assertEqual(video_item["title_suggestions"], data["suggestions"])
+            self.assertIsNotNone(video_item["title_suggestions_updated"])
+
+            # Refresh=True forces regeneration and updates cache
+            refresh_resp = self.client.post(
+                "/api/v1/publish/videos/title-suggestions",
+                headers=self.headers,
+                json={"path": str(video_file), "refresh": True},
+            )
+            self.assertEqual(refresh_resp.status_code, 200, refresh_resp.text)
+            refresh_data = refresh_resp.json()
+            self.assertFalse(refresh_data["cached"])
+            self.assertEqual(mock_cloud.call_count, 2)
+            self.assertEqual(refresh_data["suggestions"][0]["title"], "刷新后的高腰碎花连衣裙标题")
+            self.assertEqual(
+                refresh_data["suggestions"][0]["hashtags"],
+                ["#春季新品", "#显瘦穿搭", "#法式连衣裙"],
+            )
+
+    def test_title_suggestions_transcript_fallback_and_default_cache_schema(self):
+        # Default live_platform_product_cache schema (no promotion_url column) + transcript fallback when plan has no subtitles
+        self._seed_monitor("live_xd", "星斗主播")
+        draft_xd = "DC_xd5555_555555_r2_3001"
+        self._seed_jianying_project(
+            asset_id="asset_xd",
+            monitor_id="live_xd",
+            product_name="羊绒保暖围巾",
+            draft_name=draft_xd,
+            with_cover=False,
+            subtitles=[],
+        )
+        self.store.put("transcript", {
+            "id": "tr_xd_1",
+            "segment": {
+                "source_asset_id": "asset_xd",
+                "start_us": 0,
+                "end_us": 4_000_000,
+                "text": "这条羊绒围巾摸起来特别软糯，冬天出门护颈又百搭",
+                "timing": "sentence",
+            },
+        })
+        now = time.time()
+        with self.store.connection() as conn:
+            conn.execute(
+                "INSERT INTO live_room_platforms (monitor_id, binding_id, body) VALUES (?, ?, ?)",
+                ("live_xd", "bind_xd", json.dumps({"platform": "xingdou", "ip_id": ""})),
+            )
+            conn.execute(
+                "INSERT INTO live_platform_product_cache "
+                "(monitor_id, platform, scope_key, query_key, state, match_kind, stock, matched_title, "
+                "platform_product_id, error, checked_at) "
+                "VALUES (?, 'xingdou', 'scope_1', ?, 'available', 'exact_title', '120', ?, ?, '', ?)",
+                ("live_xd", "羊绒保暖围巾", "羊绒保暖围巾礼盒装", "xd_9001", now),
+            )
+
+        export_dir = self.root / "xd_exports"
+        export_dir.mkdir()
+        video_file = export_dir / f"{draft_xd}.mp4"
+        video_file.write_bytes(b"xd-video")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/publish/folders",
+                headers=self.headers,
+                json={"path": str(export_dir), "name": "星斗导出"},
+            ).status_code,
+            201,
+        )
+
+        overview = self.client.get("/api/v1/publish/overview", headers=self.headers).json()
+        item = overview["videos"][0]
+        self.assertEqual(item["product_cart"], {
+            "platform": "xingdou",
+            "platform_label": "星斗",
+            "product_id": "xd_9001",
+            "promotion_url": "",
+            "matched_title": "羊绒保暖围巾礼盒装",
+        })
+
+        self.store.put(
+            "config",
+            {
+                "id": "cloud",
+                "config": {
+                    "region": "cn",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "planner_model": "qwen-plus",
+                },
+            },
+        )
+        reply = {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "suggestions": [
+                            {"title": "冬天怕冷必备！软糯羊绒围巾护颈又百搭", "hashtags": ["羊绒围巾", "#冬季穿搭", "保暖好物"]}
+                        ]
+                    }, ensure_ascii=False)
+                }
+            }]
+        }
+        with (
+            patch("app.ai.providers.read_secret", return_value="sk-test-key-12345678"),
+            patch("app.publish.service.cloud_json", return_value=reply) as mock_cloud,
+        ):
+            resp = self.client.post(
+                "/api/v1/publish/videos/title-suggestions",
+                headers=self.headers,
+                json={"path": str(video_file), "refresh": False},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            sent_payload = mock_cloud.call_args.args[2]
+            self.assertIn("摸起来特别软糯", sent_payload["messages"][1]["content"])
+            self.assertEqual(resp.json()["suggestions"][0]["hashtags"], ["#羊绒围巾", "#冬季穿搭", "#保暖好物"])

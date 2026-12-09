@@ -101,6 +101,7 @@ const filteredVideos = computed(() => {
     if (!q) return true
     const haystack = [
       video.product_name || '',
+      video.product_cart?.product_id || '',
       video.filename,
       video.relative_path,
       video.monitor_name || '',
@@ -681,6 +682,21 @@ onUnmounted(() => {
 
                 <div class="publish-video-meta">
                   <span v-if="video.monitor_name">主播：{{ video.monitor_name }}</span>
+                  <span
+                    v-if="video.product_cart?.product_id"
+                    class="publish-cart-id-chip"
+                    :title="`${video.product_cart.platform_label || '挂车'}商品 ID：${video.product_cart.product_id}`">
+                    <span>商品 ID：</span>
+                    <code class="font-mono publish-cart-id-code">{{ video.product_cart.product_id }}</code>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0"
+                      title="复制商品 ID"
+                      aria-label="复制商品 ID"
+                      @click="copyText(video.product_cart.product_id, '商品 ID')">
+                      <LiveIcon name="copy" class="size-3" />
+                    </button>
+                  </span>
                   <span>目录：{{ video.folder_name }}</span>
                   <span class="font-mono" :title="video.path">{{ video.relative_path }}</span>
                   <span>{{ formatSize(video.size_bytes) }}</span>
@@ -700,6 +716,9 @@ onUnmounted(() => {
                 <div class="publish-video-links">
                   <button v-if="video.product_name" type="button" class="btn btn-xs btn-ghost" @click="copyText(video.product_name, '商品名称')">
                     <LiveIcon name="copy" class="size-3.5" />复制商品名
+                  </button>
+                  <button v-if="video.product_cart?.promotion_url" type="button" class="btn btn-xs btn-ghost" @click="copyText(video.product_cart.promotion_url, '推广链接')">
+                    <LiveIcon name="copy" class="size-3.5" />复制推广链接
                   </button>
                   <button type="button" class="btn btn-xs btn-ghost" @click="copyText(video.path, '视频路径')">
                     <LiveIcon name="copy" class="size-3.5" />复制视频路径
@@ -1331,9 +1350,24 @@ onUnmounted(() => {
 .publish-video-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px 14px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.publish-cart-id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 240px;
+}
+
+.publish-cart-id-code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
 }
 
 .publish-video-links {

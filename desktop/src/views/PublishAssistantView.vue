@@ -4,11 +4,14 @@ import { writeClipboard } from '../clipboard'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import {
+  formatTitleSuggestionFullText,
   injectCreatorVideo,
   notifyPublishUpdated,
   publishApi,
   setCreatorAssistantCollapsed,
   type PublishAccount,
+  type PublishProductCartPlatform,
+  type PublishTitleSuggestion,
   type PublishVideo,
 } from '../services/publish'
 
@@ -20,6 +23,7 @@ const props = defineProps<{
 const collapsed = ref(false)
 const loading = ref(false)
 const actionBusy = ref('')
+const generatingVideoKey = ref('')
 const loadError = ref('')
 const feedback = ref<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null)
 
@@ -39,6 +43,18 @@ const otherPendingVideos = computed(() =>
 const publishedVideos = computed(() => videos.value.filter(v => v.status === 'published'))
 
 const currentVideo = computed(() => videos.value.find(v => v.file_key === selectedVideoKey.value) ?? null)
+const currentTitleSuggestions = computed<PublishTitleSuggestion[]>(() => currentVideo.value?.title_suggestions ?? [])
+const generatingCurrentTitles = computed(() =>
+  Boolean(currentVideo.value && generatingVideoKey.value === currentVideo.value.file_key),
+)
+
+function platformBadgeClass(platform: PublishProductCartPlatform | null): string {
+  if (platform === 'xingdongli') return 'badge-primary'
+  if (platform === 'xingdou') return 'badge-secondary'
+  if (platform === 'daduoduo') return 'badge-accent'
+  if (platform === 'douyin_live') return 'badge-info'
+  return 'badge-neutral'
+}
 
 function setFeedback(kind: 'success' | 'warning' | 'error', text: string) {
   feedback.value = { kind, text }
@@ -116,6 +132,32 @@ async function copyValue(value: string, label: string) {
     setFeedback('success', `已复制${label}`)
   } catch {
     setFeedback('error', `复制${label}失败`)
+  }
+}
+
+async function handleGenerateTitleSuggestions(refresh = false) {
+  const video = currentVideo.value
+  if (!video || generatingVideoKey.value) return
+  const targetKey = video.file_key
+  const targetPath = video.path
+  generatingVideoKey.value = targetKey
+  try {
+    const result = await publishApi.generateTitleSuggestions(targetPath, refresh)
+    const targetVideo = videos.value.find(item => item.file_key === targetKey)
+    if (targetVideo) {
+      targetVideo.title_suggestions = result.suggestions
+      targetVideo.title_suggestions_updated = result.updated
+    }
+    setFeedback(
+      'success',
+      result.cached ? '已加载缓存的推荐标题与话题' : (refresh ? '已重新生成推荐标题与话题' : '已生成推荐标题与话题'),
+    )
+  } catch (cause) {
+    setFeedback('error', cause instanceof Error ? cause.message : '生成推荐标题失败')
+  } finally {
+    if (generatingVideoKey.value === targetKey) {
+      generatingVideoKey.value = ''
+    }
   }
 }
 
@@ -298,6 +340,103 @@ onUnmounted(() => {
             {{ actionBusy === 'video' ? '选入中…' : '一键选入视频' }}
           </button>
         </section>
+
+        <!-- 挂车商品信息 -->
+        <section v-if="currentVideo && currentVideo.product_cart" class="assistant-section" aria-label="挂车商品信息">
+          <div class="assistant-section-head">
+            <span>挂车商品</span>
+            <span
+              v-if="currentVideo.product_cart.platform_label"
+              class="badge badge-xs badge-soft"
+              :class="platformBadgeClass(currentVideo.product_cart.platform)">
+              {{ currentVideo.product_cart.platform_label }}
+            </span>
+          </div>
+          <div class="assistant-cart-card">
+            <div
+              v-if="currentVideo.product_cart.matched_title && currentVideo.product_cart.matched_title !== currentVideo.product_name"
+              class="text-[11px] opacity-75 truncate"
+              :title="currentVideo.product_cart.matched_title">
+              {{ currentVideo.product_cart.matched_title }}
+            </div>
+            <div v-if="currentVideo.product_cart.product_id" class="assistant-cart-id-row">
+              <span class="text-[11px] opacity-65 shrink-0">商品 ID</span>
+              <code
+                class="font-mono text-xs truncate flex-1 min-w-0 select-all"
+                :title="currentVideo.product_cart.product_id">
+                {{ currentVideo.product_cart.product_id }}
+              </code>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-if="currentVideo.product_cart.product_id"
+                type="button"
+                class="btn btn-xs btn-outline border-[var(--app-border)]"
+                @click="copyValue(currentVideo.product_cart.product_id, '商品 ID')">
+                <LiveIcon name="copy" class="size-3" />
+                复制商品 ID
+              </button>
+              <button
+                v-if="currentVideo.product_cart.promotion_url"
+                type="button"
+                class="btn btn-xs btn-soft btn-primary"
+                @click="copyValue(currentVideo.product_cart.promotion_url, '推广链接')">
+                <LiveIcon name="copy" class="size-3" />
+                复制推广链接
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI 推荐标题与话题 -->
+        <section v-if="currentVideo" class="assistant-section" aria-label="推荐标题与话题">
+          <div class="assistant-section-head">
+            <span>推荐标题与话题</span>
+            <button
+              type="button"
+              class="btn btn-xs"
+              :class="currentTitleSuggestions.length ? 'btn-ghost' : 'btn-soft btn-primary'"
+              :disabled="Boolean(generatingVideoKey)"
+              @click="handleGenerateTitleSuggestions(currentTitleSuggestions.length > 0)">
+              <span v-if="generatingCurrentTitles" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+              {{ generatingCurrentTitles ? '生成中…' : (currentTitleSuggestions.length ? '重新生成' : 'AI 生成') }}
+            </button>
+          </div>
+
+          <div v-if="currentTitleSuggestions.length" class="assistant-suggestion-list">
+            <article
+              v-for="(item, idx) in currentTitleSuggestions"
+              :key="`${currentVideo.file_key}-${idx}`"
+              class="assistant-suggestion-card">
+              <p class="assistant-suggestion-title">{{ item.title }}</p>
+              <div v-if="item.hashtags.length" class="flex flex-wrap gap-1">
+                <span
+                  v-for="tag in item.hashtags"
+                  :key="tag"
+                  class="badge badge-xs badge-soft badge-neutral">
+                  {{ tag }}
+                </span>
+              </div>
+              <div class="flex items-center justify-end gap-1 pt-0.5">
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0"
+                  @click="copyValue(item.title, '推荐标题')">
+                  复制标题
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-soft btn-primary px-2 h-6 min-h-0"
+                  @click="copyValue(formatTitleSuggestionFullText(item), '标题与话题')">
+                  复制全文
+                </button>
+              </div>
+            </article>
+          </div>
+          <p v-else class="text-[11px] opacity-65 m-0 leading-relaxed">
+            点击「AI 生成」，根据商品与口播卖点生成 3 条抖音带货标题与话题。
+          </p>
+        </section>
       </div>
 
       <footer v-if="currentVideo" class="assistant-footer">
@@ -450,6 +589,47 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.assistant-cart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-100);
+}
+
+.assistant-cart-id-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assistant-suggestion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-suggestion-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-100);
+}
+
+.assistant-suggestion-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .assistant-footer {

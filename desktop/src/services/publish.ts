@@ -43,6 +43,38 @@ export type PublishFolder = {
 
 export type PublishAccountMatchSource = 'monitor' | 'folder_monitor' | 'folder' | 'none'
 
+export type PublishProductCartPlatform = 'xingdongli' | 'xingdou' | 'daduoduo' | 'douyin_live'
+
+export type PublishProductCart = {
+  platform: PublishProductCartPlatform | null
+  platform_label: string
+  product_id: string
+  promotion_url: string
+  matched_title: string
+}
+
+export type PublishTitleSuggestion = {
+  title: string
+  hashtags: string[]
+}
+
+export type PublishTitleSuggestionsResponse = {
+  file_key: string
+  suggestions: PublishTitleSuggestion[]
+  updated: number
+  cached: boolean
+}
+
+export function formatTitleSuggestionFullText(suggestion: PublishTitleSuggestion): string {
+  const title = (suggestion.title || '').trim()
+  const tags = (suggestion.hashtags || [])
+    .map(tag => String(tag || '').trim())
+    .filter(Boolean)
+    .map(tag => (tag.startsWith('#') ? tag : `#${tag}`))
+  if (!tags.length) return title
+  return title ? `${title} ${tags.join(' ')}` : tags.join(' ')
+}
+
 export type PublishVideo = {
   file_key: string
   path: string
@@ -58,6 +90,9 @@ export type PublishVideo = {
   plan_id: string | null
   revision: number | null
   product_name: string | null
+  product_cart: PublishProductCart | null
+  title_suggestions: PublishTitleSuggestion[]
+  title_suggestions_updated: number | null
   monitor_id: string | null
   monitor_name: string | null
   cover_id: string | null
@@ -186,4 +221,6 @@ export const publishApi = {
     }),
   openVideo: (path: string, reveal = true) =>
     api<{ opened: boolean; path: string }>('/publish/videos/open', 'POST', { path, reveal }),
+  generateTitleSuggestions: (path: string, refresh = false) =>
+    api<PublishTitleSuggestionsResponse>('/publish/videos/title-suggestions', 'POST', { path, refresh }),
 }

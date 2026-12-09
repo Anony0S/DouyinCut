@@ -7,7 +7,7 @@
 - 语音模型可填写 `qwen-audio-3.1-asr-flash` 等支持当前音频协议与句级时间戳的模型 ID，不自动填入。模型可用性以实际账号为准，不作最新型号声明。
 - 文本 Base URL 示例：`https://dashscope.aliyuncs.com/compatible-mode/v1`，请求追加 `/chat/completions`；语音 Base URL 示例：`https://dashscope.aliyuncs.com`，独立追加 `/api/v1/services/aigc/multimodal-generation/generation`。两项地址均由用户手动填写，语音网关前缀按配置保留，不从文本地址推导。
 - 两类自定义 Base URL 均必须 HTTPS，禁止嵌入用户名、密码、查询参数、片段或完整操作路径；各自的密钥发送到各自填写的主机，不跟随重定向。文本读取 `llm_api_key`，语音读取 `asr_api_key`，不互相回退或自动改写模型 ID。创建分析前检查两个密钥均已配置。
-- 本地提取最多 **120 秒**单声道、16kHz、PCM WAV，尾段不足 120 秒正常处理；小于 1 秒的 ffprobe 舍入尾差直接跳过，不上传空 WAV。处于用户要求的 2–3 分钟范围。30 分钟最多 15 次语音请求，串行处理并更新进度。
+- 本地提取最多 **120 秒**单声道、16kHz、PCM WAV，尾段不足 120 秒正常处理；小于 1 秒的 ffprobe 舍入尾差直接跳过，不上传空 WAV。处于用户要求的 2–3 分钟范围。30 分钟最多 15 次语音请求；多分段默认采用 **2 路受控低并发**（`ASR_CHUNK_CONCURRENCY = 2`，可通过 `max_concurrency` 调整且下限为 1，单分段或并发数为 1 时走零线程池直通路径）：调度前先预扫缓存与 `submitting` 防重提状态，当前范围尚无已验证分段时先以首段预检验证连接与句级时间戳格式，其余未缓存分段按滑动窗口并发识别（每段使用含分段索引与起止区间的独立临时 WAV 路径，按序交接本地提取/上传阶段），最终严格按原始分段顺序汇总转写并按已完成分段数单调递增更新进度；任一分段触发暂停/取消/显式退出中断或云端错误时通过共享中止信号阻止未开始分段发起新请求，等待已在途线程干净退出后再抛出主异常（控制类中断优先）。
 - 音频上传私有 OSS，经临时签名 URL 传入 `input.messages[].content[].input_audio.data`；请求 `parameters.format="wav"`、`sample_rate="16000"`、`X-DashScope-SSE: disable`，ASR 单次等待使用任务快照的 asr_timeout_seconds，默认 300 秒，可配置 30–900 秒。
 - 解析顶层 / output 的 `sentence` 或 `sentences` 对象 / 数组，重复镜像只解析一次。支持 text / 聊天式内容解析，但精确粗剪必须有效句级时间戳。
 - `begin_time` / `end_time` 为段内整数毫秒，转换为微秒并加源音频偏移。拒绝未完成句子、非法时间和重叠。words 不重复追加已有句子文本，若 sentence 包含长段口播且带 words，按真实词级时间与标点 / 停顿拆分为短句，校验 words 完整覆盖原话。标点逗号等在当前分组达到约 3.5 秒后拆分，并设置 8 秒硬上限，使剪辑决策可使用更细粒度行。逐词字幕样式仍延期。

@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
 from urllib.parse import urlparse
 from pathlib import Path
 from typing import Literal
@@ -486,6 +487,36 @@ def upload_audio(audio: Path, config: CloudConfig, object_id: str, *, operation=
 ASR_CHUNK_US = 120_000_000
 ASR_MIN_CHUNK_US = 1_000_000
 ASR_WORD_TAIL_TOLERANCE_MS = 250
+ASR_CHUNK_CONCURRENCY = 2
+
+
+class _ChunkAborted(Exception):
+    """Internal signal to stop unstarted ASR chunks after another chunk aborts."""
+
+
+def _is_control_interrupt(exc: BaseException) -> bool:
+    if isinstance(exc, (ExitInterrupted, KeyboardInterrupt, SystemExit)):
+        return True
+    return any(cls.__name__ in {"Paused", "Cancelled"} for cls in type(exc).__mro__)
+
+
+def _select_primary_error(errors: list[tuple[int, BaseException]]) -> BaseException:
+    ordered = sorted(errors, key=lambda item: item[0])
+    for _, exc in ordered:
+        if _is_control_interrupt(exc):
+            return exc
+    return ordered[0][1]
+
+
+def _wait_stage_gate(gate: threading.Event | None, abort_event: threading.Event, check_interrupt) -> None:
+    if gate is None:
+        return
+    while not gate.wait(timeout=0.05):
+        if abort_event.is_set():
+            raise _ChunkAborted()
+        check_interrupt()
+    if abort_event.is_set():
+        raise _ChunkAborted()
 
 
 def qwen_audio_payload(model: str, audio_url: str) -> dict:
@@ -661,71 +692,187 @@ def audio_segments(response, asset_id: str, start_us: int, end_us: int) -> list[
 
 
 def transcribe(asset, config, settings, store, workdir, checkpoint, progress=None, *, require_sentence_timing=False,
-               refresh_scope: str | None = None, job_id: str | None = None):
+               refresh_scope: str | None = None, job_id: str | None = None,
+               max_concurrency: int = ASR_CHUNK_CONCURRENCY):
     key = asr_api_key(config)
+    worker_limit = max(1, int(max_concurrency))
     audio_start_us = (probe_stream_timing(Path(asset.path), settings)["audio_start_us"]
                       if Path(asset.path).is_file() else getattr(asset, "audio_start_us", 0))
     endpoint_hash = hashlib.sha256(config.asr_url.encode()).hexdigest()
-    segments = []
     total = (asset.duration_us + ASR_CHUNK_US - 1) // ASR_CHUNK_US
+    if total <= 0:
+        return []
+
+    results: list[list[Transcript] | None] = [None] * total
+    pending: list[tuple[int, int, int, str, str]] = []
+    skipped_tail_count = 0
+    completed_chunks = 0
+    has_verified_chunk = False
+    store_lock = threading.Lock()
+    checkpoint_lock = threading.Lock()
+    abort_event = threading.Event()
+    control_state: dict[str, BaseException | None] = {"error": None}
+
+    def cached_read(cache_key: str):
+        with store_lock:
+            return store.cached(cache_key)
+
+    def cached_write(cache_key: str, value):
+        with store_lock:
+            store.cache(cache_key, value)
+
+    def record_abort(exc: BaseException):
+        if isinstance(exc, _ChunkAborted):
+            return
+        with checkpoint_lock:
+            if _is_control_interrupt(exc) and control_state["error"] is None:
+                control_state["error"] = exc
+        abort_event.set()
+
+    def report_progress():
+        nonlocal completed_chunks
+        completed_chunks += 1
+        if progress:
+            progress(completed_chunks / total)
+
+    def validate_chunk_segments(chunk_segments: list[Transcript], state, cache_key: str):
+        if require_sentence_timing and any(t.timing != "sentence" for t in chunk_segments):
+            # Keep a received text-only result cached so retries cannot silently charge again.
+            cached_state = cached_read(cache_key) or {}
+            raise ProviderError("ASR 仅返回整段文本，缺少句级时间戳，无法精确粗剪；请检查长音频接口的多句返回格式",
+                                cached_state.get("error_detail"))
+        if require_sentence_timing and any(aggregate_transcript(t) for t in chunk_segments):
+            details = (parsed_response_details(state["response"], config.asr_url, config.asr_model, key)
+                       if state and "response" in state else (cached_read(cache_key) or {}).get("error_detail"))
+            raise ProviderError("ASR 返回的是长段口播的整体时间戳，缺少可裁剪的短句 / 词级时间；"
+                                "请检查接口是否返回完整 words 或短句时间戳", details)
+
+    # Pre-scan cache and anti-resubmission state before launching any workers so cached
+    # chunks do not occupy concurrency slots and submitting/invalid cached states fail fast.
     for index, start in enumerate(range(0, asset.duration_us, ASR_CHUNK_US)):
-        checkpoint()
         end = min(start + ASR_CHUNK_US, asset.duration_us)
         if end - start < ASR_MIN_CHUNK_US:
             # Ignore ffprobe rounding noise at the end of a file instead of
             # producing and uploading a header-only WAV.
-            if progress:
-                progress((index + 1) / total)
+            checkpoint()
+            results[index] = []
+            skipped_tail_count += 1
             continue
-        cache_key = f"qwen-audio-v1:{asset.sha256}:{endpoint_hash}:{config.asr_model}:{start}:{end}"
-        base_key = cache_key
-        if refresh_scope:
-            # Explicit refresh is scoped to one task: retries still reuse its paid results.
-            cache_key += f":refresh:{refresh_scope}"
-        state = store.cached(cache_key)
-        previous = store.cached(base_key) if refresh_scope else None
+        base_key = f"qwen-audio-v1:{asset.sha256}:{endpoint_hash}:{config.asr_model}:{start}:{end}"
+        # Explicit refresh is scoped to one task: retries still reuse its paid results.
+        cache_key = f"{base_key}:refresh:{refresh_scope}" if refresh_scope else base_key
+        state = cached_read(cache_key)
+        previous = cached_read(base_key) if refresh_scope else None
         if previous and previous.get("status") == "submitting" and previous.get("refresh_scope") != refresh_scope:
+            checkpoint()
             raise ProviderError("之前的 ASR 请求结果不确定，请先核查云端记录，不能通过重新识别绕过防重复计费保护",
                                 previous.get("error_detail"))
         if state and state.get("status") in {"succeeded", "response_received"}:
+            checkpoint()
             chunk_segments = audio_segments(state["response"], asset.id, start, end)
             if state.get("status") == "response_received":
                 state = {"status": "succeeded", "response": state["response"],
                          "segments": [t.model_dump(exclude={"source_asset_id"}) for t in chunk_segments],
                          "text": "\n".join(t.text for t in chunk_segments)}
-                store.cache(cache_key, state)
-        else:
-            if state and state.get("status") == "submitting":
-                raise ProviderError(f"Qwen 语音片段 {index + 1} 的请求结果不确定，停止自动重提以避免重复计费；请核查该模型请求记录",
-                                    state.get("error_detail"))
-            audio = workdir / f"audio-{start}-{end}.wav"
-            if audio_start_us:
-                extract_audio(asset, audio, settings, checkpoint, start_us=start, end_us=end,
-                              audio_start_us=audio_start_us)
-            else:
-                extract_audio(asset, audio, settings, checkpoint, start_us=start, end_us=end)
-            operation = (store, job_id, checkpoint) if job_id else None
-            file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
-                                    operation=operation)
+                cached_write(cache_key, state)
+            validate_chunk_segments(chunk_segments, state, cache_key)
+            results[index] = chunk_segments
+            has_verified_chunk = True
+            report_progress()
+            continue
+        if state and state.get("status") == "submitting":
             checkpoint()
+            raise ProviderError(f"Qwen 语音片段 {index + 1} 的请求结果不确定，停止自动重提以避免重复计费；请核查该模型请求记录",
+                                state.get("error_detail"))
+        pending.append((index, start, end, base_key, cache_key))
+
+    def process_chunk(
+        chunk: tuple[int, int, int, str, str],
+        *,
+        prev_extract_done: threading.Event | None = None,
+        extract_done: threading.Event | None = None,
+        prev_upload_done: threading.Event | None = None,
+        upload_done: threading.Event | None = None,
+    ) -> list[Transcript]:
+        index, start, end, base_key, cache_key = chunk
+
+        def chunk_checkpoint(*, abort_on_any: bool = True):
+            with checkpoint_lock:
+                control_error = control_state["error"]
+                if control_error is not None:
+                    raise control_error
+                if abort_on_any and abort_event.is_set():
+                    raise _ChunkAborted()
+                try:
+                    checkpoint()
+                except BaseException as exc:
+                    if _is_control_interrupt(exc) and control_state["error"] is None:
+                        control_state["error"] = exc
+                    abort_event.set()
+                    raise
+
+        def asr_checkpoint():
+            chunk_checkpoint(abort_on_any=False)
+
+        try:
+            chunk_checkpoint()
+            try:
+                _wait_stage_gate(prev_extract_done, abort_event, chunk_checkpoint)
+                if abort_event.is_set():
+                    raise _ChunkAborted()
+                audio = workdir / f"audio-{index:04d}-{start}-{end}.wav"
+                if audio_start_us:
+                    extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end,
+                                  audio_start_us=audio_start_us)
+                else:
+                    extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end)
+            except BaseException as exc:
+                record_abort(exc)
+                raise
+            finally:
+                if extract_done is not None:
+                    extract_done.set()
+
+            try:
+                _wait_stage_gate(prev_upload_done, abort_event, chunk_checkpoint)
+                if abort_event.is_set():
+                    raise _ChunkAborted()
+                operation = (store, job_id, chunk_checkpoint) if job_id else None
+                file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
+                                        operation=operation)
+            except BaseException as exc:
+                record_abort(exc)
+                raise
+            finally:
+                if upload_done is not None:
+                    upload_done.set()
+
+            chunk_checkpoint()
+            if abort_event.is_set():
+                raise _ChunkAborted()
+
             operation_id = None
-            if job_id:
-                operation_id = store.begin_cloud_operation(job_id, "asr", config.model_dump(), cache_key)
-                if refresh_scope:
-                    store.cache(base_key, {"status": "submitting", "exit_operation_id": operation_id,
-                                           "refresh_scope": refresh_scope})
-            else:
-                submitting = {"status": "submitting", "started_at": time.time()}
-                if refresh_scope:
-                    submitting["refresh_scope"] = refresh_scope
-                    store.cache(base_key, submitting)
-                store.cache(cache_key, submitting)
+            with store_lock:
+                if abort_event.is_set():
+                    raise _ChunkAborted()
+                if job_id:
+                    operation_id = store.begin_cloud_operation(job_id, "asr", config.model_dump(), cache_key)
+                    if refresh_scope:
+                        store.cache(base_key, {"status": "submitting", "exit_operation_id": operation_id,
+                                               "refresh_scope": refresh_scope})
+                else:
+                    submitting = {"status": "submitting", "started_at": time.time()}
+                    if refresh_scope:
+                        submitting["refresh_scope"] = refresh_scope
+                        store.cache(base_key, submitting)
+                    store.cache(cache_key, submitting)
+
             try:
                 args = ("POST", config.asr_url, qwen_audio_payload(config.asr_model, file_url), key)
                 if operation_id:
                     response = interruptible_network_call(
                         "asr", args, store=store, operation_id=operation_id, cache_key=cache_key,
-                        checkpoint=checkpoint,
+                        checkpoint=asr_checkpoint,
                         kwargs={"sse": False, "operation": "asr",
                                 "timeout_seconds": config.asr_timeout_seconds})
                 else:
@@ -736,49 +883,145 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     rejection = {"status": "rejected", "http_status": exc.status_code}
                     if exc.details:
                         rejection["error_detail"] = exc.details
-                    store.cache(cache_key, rejection)
-                    if refresh_scope:
-                        store.cache(base_key, rejection)
+                    with store_lock:
+                        store.cache(cache_key, rejection)
+                        if refresh_scope:
+                            store.cache(base_key, rejection)
                     hint = "请检查语音识别模型卡片中的 API Key" if exc.status_code == 401 else "请检查语音识别连接、模型权限或配额"
                     raise ProviderError(f"Qwen 语音请求被拒绝（HTTP {exc.status_code}），{hint}，修正后可重试", exc.details) from None
-                store.cache(cache_key, {**store.cached(cache_key), "error_detail": exc.details})
-                if refresh_scope:
-                    store.cache(base_key, store.cached(cache_key))
+                with store_lock:
+                    updated = {**(store.cached(cache_key) or {"status": "submitting"}), "error_detail": exc.details}
+                    store.cache(cache_key, updated)
+                    if refresh_scope:
+                        store.cache(base_key, updated)
                 raise
             except ProviderError as exc:
-                store.cache(cache_key, {**store.cached(cache_key), "error_detail": exc.details})
-                if refresh_scope:
-                    store.cache(base_key, store.cached(cache_key))
+                with store_lock:
+                    updated = {**(store.cached(cache_key) or {"status": "submitting"}), "error_detail": exc.details}
+                    store.cache(cache_key, updated)
+                    if refresh_scope:
+                        store.cache(base_key, updated)
                 raise
+
             try:
                 chunk_segments = audio_segments(response, asset.id, start, end)
             except ProviderError as exc:
                 # The response arrived, so a user-triggered retry can request it again.
                 details = parsed_response_details(response, config.asr_url, config.asr_model, key)
-                store.cache(cache_key, {"status": "invalid_response", "error_detail": details})
-                if refresh_scope:
-                    store.cache(base_key, store.cached(cache_key))
+                invalid = {"status": "invalid_response", "error_detail": details}
+                with store_lock:
+                    store.cache(cache_key, invalid)
+                    if refresh_scope:
+                        store.cache(base_key, invalid)
                 raise ProviderError(str(exc), details) from None
+
             completed = {"status": "succeeded", "text": "\n".join(t.text for t in chunk_segments),
                          "segments": [t.model_dump(exclude={"source_asset_id"}) for t in chunk_segments]}
             completed["response"] = cached_audio_response(response, key)
             if any(t.timing != "sentence" for t in chunk_segments):
                 completed["error_detail"] = parsed_response_details(response, config.asr_url, config.asr_model, key)
-            store.cache(cache_key, completed)
-            if refresh_scope:
-                store.cache(base_key, completed)
-        if require_sentence_timing and any(t.timing != "sentence" for t in chunk_segments):
-            # Keep a received text-only result cached so retries cannot silently charge again.
-            raise ProviderError("ASR 仅返回整段文本，缺少句级时间戳，无法精确粗剪；请检查长音频接口的多句返回格式",
-                                store.cached(cache_key).get("error_detail"))
-        if require_sentence_timing and any(aggregate_transcript(t) for t in chunk_segments):
-            details = (parsed_response_details(state["response"], config.asr_url, config.asr_model, key)
-                       if state and "response" in state else store.cached(cache_key).get("error_detail"))
-            raise ProviderError("ASR 返回的是长段口播的整体时间戳，缺少可裁剪的短句 / 词级时间；"
-                                "请检查接口是否返回完整 words 或短句时间戳", details)
-        segments.extend(chunk_segments)
-        if progress:
-            progress((index + 1) / total)
+            with store_lock:
+                store.cache(cache_key, completed)
+                if refresh_scope:
+                    store.cache(base_key, completed)
+            validate_chunk_segments(chunk_segments, None, cache_key)
+            return chunk_segments
+        except BaseException as exc:
+            record_abort(exc)
+            raise
+        finally:
+            if extract_done is not None:
+                extract_done.set()
+            if upload_done is not None:
+                upload_done.set()
+
+    if pending:
+        if len(pending) <= 1 or worker_limit <= 1:
+            for chunk in pending:
+                results[chunk[0]] = process_chunk(chunk)
+                report_progress()
+        else:
+            remaining = pending
+            if not has_verified_chunk:
+                # Probe the first uncached chunk before fanning out so credential, model,
+                # timestamp-format, or outage errors fail fast without double-billing.
+                first = pending[0]
+                results[first[0]] = process_chunk(first)
+                report_progress()
+                remaining = pending[1:]
+            if len(remaining) <= 1:
+                for chunk in remaining:
+                    results[chunk[0]] = process_chunk(chunk)
+                    report_progress()
+            else:
+                max_workers = min(worker_limit, len(remaining))
+                in_flight: dict = {}
+                errors: list[tuple[int, BaseException]] = []
+                next_idx = 0
+                prev_extract_done: threading.Event | None = None
+                prev_upload_done: threading.Event | None = None
+
+                with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="asr-chunk") as executor:
+                    def submit_next():
+                        nonlocal next_idx, prev_extract_done, prev_upload_done
+                        chunk = remaining[next_idx]
+                        next_idx += 1
+                        extract_done = threading.Event()
+                        upload_done = threading.Event()
+                        future = executor.submit(
+                            process_chunk,
+                            chunk,
+                            prev_extract_done=prev_extract_done,
+                            extract_done=extract_done,
+                            prev_upload_done=prev_upload_done,
+                            upload_done=upload_done,
+                        )
+                        prev_extract_done = extract_done
+                        prev_upload_done = upload_done
+                        in_flight[future] = chunk[0]
+
+                    while next_idx < len(remaining) and len(in_flight) < max_workers and not abort_event.is_set():
+                        submit_next()
+
+                    while in_flight:
+                        done, _ = wait_futures(in_flight, return_when=FIRST_COMPLETED)
+                        for future in sorted(done, key=lambda item: in_flight[item]):
+                            chunk_index = in_flight.pop(future)
+                            try:
+                                chunk_segments = future.result()
+                            except _ChunkAborted:
+                                continue
+                            except BaseException as exc:
+                                record_abort(exc)
+                                errors.append((chunk_index, exc))
+                                continue
+                            results[chunk_index] = chunk_segments
+                            if not abort_event.is_set():
+                                try:
+                                    report_progress()
+                                except BaseException as exc:
+                                    record_abort(exc)
+                                    errors.append((chunk_index, exc))
+                        if abort_event.is_set():
+                            for future in list(in_flight):
+                                if future.cancel():
+                                    in_flight.pop(future, None)
+                        else:
+                            while next_idx < len(remaining) and len(in_flight) < max_workers and not abort_event.is_set():
+                                submit_next()
+
+                if errors:
+                    raise _select_primary_error(errors)
+                if control_state["error"] is not None:
+                    raise control_state["error"]
+
+    for _ in range(skipped_tail_count):
+        report_progress()
+
+    segments: list[Transcript] = []
+    for chunk_segments in results:
+        if chunk_segments:
+            segments.extend(chunk_segments)
     return segments
 
 

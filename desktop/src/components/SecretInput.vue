@@ -103,7 +103,7 @@ onUnmounted(hide)
 
 <template>
   <div class="secret-input">
-    <div class="secret-input-box">
+    <div class="secret-input-box" :data-copied="copied ? 'true' : undefined" :data-error="error ? 'true' : undefined">
       <input
         :id="id"
         :value="displayValue"

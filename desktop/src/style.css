@@ -1066,38 +1066,58 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .settings-panel > .intro-strip { font-size: 13px; line-height: 1.6; }
 
 .settings-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
+  padding: 4px;
   margin: 0 0 16px;
   overflow-x: auto;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.settings-tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  padding: 9px 13px;
-  border-bottom: 2px solid transparent;
-  border-radius: 6px 6px 0 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
-}
-
-.settings-tabs button:hover {
-  color: var(--text);
+  border: 1px solid var(--app-border);
+  border-radius: 11px;
   background: var(--surface-soft);
 }
 
+.settings-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.settings-tabs button .live-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.78;
+}
+
+.settings-tabs button:hover:not(.active) {
+  color: var(--text);
+  background: color-mix(in oklab, var(--color-base-100) 65%, transparent);
+}
+
 .settings-tabs button.active {
-  border-bottom-color: var(--color-primary);
+  border-color: var(--app-border);
+  background: var(--color-base-100);
   color: var(--color-base-content);
   font-weight: 600;
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--color-base-content) 8%, transparent);
+}
+
+.settings-tabs button.active .live-icon {
+  color: var(--color-primary);
+  opacity: 1;
 }
 
 .cloud-settings-panels > .settings-card {
@@ -1108,8 +1128,10 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--color-base-100);
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--color-base-content) 4%, transparent),
+    0 6px 18px color-mix(in oklab, var(--color-base-content) 3%, transparent);
 }
 
 .settings-card-header {
@@ -1122,18 +1144,73 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   border-bottom: 1px solid var(--app-border);
 }
 
+.settings-card-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.settings-service-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--color-primary);
+}
+
+.settings-service-icon .live-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.settings-service-icon.is-cover {
+  border-color: color-mix(in oklab, var(--color-secondary) 30%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-secondary) 12%, var(--color-base-100));
+  color: var(--color-secondary);
+}
+
+.settings-service-icon.is-asr {
+  border-color: color-mix(in oklab, var(--color-info) 30%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-info) 12%, var(--color-base-100));
+  color: var(--color-info);
+}
+
+.settings-service-icon.is-oss {
+  border-color: color-mix(in oklab, var(--color-warning) 32%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-warning) 13%, var(--color-base-100));
+  color: color-mix(in oklab, var(--color-warning) 82%, var(--color-base-content));
+}
+
+.settings-service-icon.is-douyin {
+  border-color: color-mix(in oklab, var(--color-error) 28%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-error) 11%, var(--color-base-100));
+  color: var(--color-error);
+}
+
+.settings-service-icon.is-platform {
+  border-color: color-mix(in oklab, var(--color-success) 30%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-success) 12%, var(--color-base-100));
+  color: var(--color-success);
+}
+
 .settings-card-header h2 {
   margin: 0;
   color: var(--color-base-content);
   font-size: 15px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.38;
 }
 
 .settings-card-header p {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.55;
 }
 
@@ -1157,24 +1234,73 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   gap: 8px;
   margin: 0 0 6px;
   color: var(--color-base-content);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 550;
   line-height: 1.4;
 }
 
+.settings-field-meta {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .settings-card input:not([type="checkbox"]):not([type="radio"]) {
-  padding: 7px 11px;
+  height: 36px;
+  padding: 0 11px;
   border-radius: 8px;
-  background: var(--color-base-100);
-  font-size: 13.5px;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 16%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-base-200) 42%, var(--color-base-100));
+  font-size: 13px;
   line-height: 1.45;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.settings-card input:not([type="checkbox"]):not([type="radio"]):focus {
+  border-color: var(--color-primary);
+  background: var(--color-base-100);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary) 15%, transparent);
+}
+
+.settings-card input.settings-input-mono {
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 12.5px;
+}
+
+.settings-timeout-wrap {
+  position: relative;
+}
+
+.settings-timeout-wrap input {
+  padding-right: 32px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-timeout-unit {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  font-size: 12px;
+  pointer-events: none;
 }
 
 .settings-panel .hint {
   margin: 5px 0 0;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
+}
+
+.settings-panel .hint code,
+.settings-callout code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 11.5px;
 }
 
 .settings-model-fields {
@@ -1183,15 +1309,43 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   gap: 14px;
 }
 
+.settings-oss-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.settings-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-callout .live-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-primary);
+}
+
 .settings-card-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  margin-top: 4px;
-  padding-top: 16px;
+  margin: 4px -22px -20px;
+  padding: 14px 22px;
   border-top: 1px solid var(--app-border);
+  background: color-mix(in oklab, var(--color-base-200) 58%, var(--color-base-100));
 }
 
 .settings-footer-note {
@@ -1199,7 +1353,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   min-width: 0;
   flex: 1 1 220px;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1210,6 +1364,83 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
+}
+
+.settings-btn-outline {
+  border-color: color-mix(in oklab, var(--color-base-content) 18%, var(--color-base-100)) !important;
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+}
+
+.settings-btn-outline:hover:not(:disabled) {
+  border-color: var(--accent-border) !important;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.settings-test-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.settings-test-result.is-ok {
+  border: 1px solid color-mix(in oklab, var(--color-success) 30%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-success) 10%, var(--color-base-100));
+  color: var(--color-base-content);
+}
+
+.settings-test-result.is-err {
+  border: 1px solid color-mix(in oklab, var(--color-error) 30%, var(--color-base-100));
+  background: color-mix(in oklab, var(--color-error) 10%, var(--color-base-100));
+  color: var(--color-base-content);
+}
+
+.settings-test-result-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.settings-test-result-main .live-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.settings-test-result.is-ok .settings-test-result-main .live-icon {
+  color: var(--color-success);
+}
+
+.settings-test-result.is-err .settings-test-result-main .live-icon {
+  color: var(--color-error);
+}
+
+.settings-test-result-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.settings-test-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-100);
+  color: var(--text-secondary);
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-card .section-divider {
@@ -1239,13 +1470,29 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 }
 
 .secret-field-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
+}
+
+.secret-field-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0.45;
 }
 
 .secret-field-status.is-configured {
   color: var(--color-success);
+}
+
+.secret-field-status.is-configured::before {
+  opacity: 1;
 }
 
 .secret-field-controls {
@@ -1265,14 +1512,19 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 }
 
 .secret-input-box input {
-  padding-right: 72px !important;
-  font-family: Consolas, "Cascadia Mono", monospace;
+  padding-right: 76px !important;
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 12.5px;
+}
+
+.secret-input-box[data-error="true"] input {
+  border-color: var(--color-error);
 }
 
 .secret-input-box .secret-eye,
 .secret-input-box .secret-copy {
   position: absolute;
-  right: 5px;
+  right: 4px;
   top: 50%;
   transform: translateY(-50%);
   display: flex;
@@ -1288,7 +1540,19 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 }
 
 .secret-input-box .secret-eye {
-  right: 36px;
+  right: 34px;
+}
+
+.secret-input-box .secret-eye::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 16px;
+  background: var(--app-border);
+  pointer-events: none;
 }
 
 .secret-input-box .secret-eye:hover:not(:disabled),
@@ -1297,10 +1561,15 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   background: var(--accent-soft);
 }
 
+.secret-input-box[data-copied="true"] .secret-copy {
+  color: var(--color-success);
+  background: color-mix(in oklab, var(--color-success) 14%, transparent);
+}
+
 .secret-eye svg,
 .secret-copy svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .secret-copy-status {
@@ -1315,7 +1584,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .secret-input-error {
   margin: 5px 0 0;
   color: var(--color-error);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .secret-field-controls button {
@@ -1379,6 +1648,17 @@ main {
 
 }
 
+@media(max-width:680px) {
+  .settings-tabs {
+    display: flex;
+  }
+
+  .settings-tabs button {
+    flex: none;
+    padding: 8px 10px;
+  }
+}
+
 @media(max-width:600px) {
   .settings-card-header,
   .settings-card-body {
@@ -1386,7 +1666,13 @@ main {
     padding-right: 16px;
   }
 
-  .settings-model-fields {
+  .settings-card-footer {
+    margin: 4px -16px -20px;
+    padding: 14px 16px;
+  }
+
+  .settings-model-fields,
+  .settings-oss-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

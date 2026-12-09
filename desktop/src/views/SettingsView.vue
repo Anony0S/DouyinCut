@@ -6,6 +6,7 @@ import { scanDouyinLogin, type CloudConfig } from "../api";
 import { cloudApi, type ModelConnectionTestResult, type OssConnectionTestResult } from "../services/cloud";
 import { useSessionStore } from "../stores/session";
 import SecretInput from "../components/SecretInput.vue";
+import LiveIcon from "../components/live/LiveIcon.vue";
 import ProductPlatformLoginCard from "../components/product/ProductPlatformLoginCard.vue";
 import DaduoduoSettingsCard from "../components/product/DaduoduoSettingsCard.vue";
 import XingdongliSettingsCard from "../components/product/XingdongliSettingsCard.vue";
@@ -13,21 +14,26 @@ import { registerExitGuard } from "../exit-guards";
 const session = useSessionStore();
 const { busy, connected, error } = storeToRefs(session);
 const cloudSections = [
-  { id: "text", label: "文本剪辑模型" },
-  { id: "cover", label: "封面生图" },
-  { id: "asr", label: "语音识别模型" },
-  { id: "oss", label: "OSS 存储" },
-  { id: "douyin", label: "抖音登录" },
-  { id: "product-platform", label: "平台" },
+  { id: "text", label: "文本剪辑模型", icon: "sparkles" },
+  { id: "cover", label: "封面生图", icon: "image" },
+  { id: "asr", label: "语音识别模型", icon: "mic" },
+  { id: "oss", label: "OSS 存储", icon: "database" },
+  { id: "douyin", label: "抖音登录", icon: "qrcode" },
+  { id: "product-platform", label: "平台", icon: "store" },
 ] as const;
 type CloudSectionId = (typeof cloudSections)[number]["id"];
 const productPlatforms = [
-  { id: "xingdou", label: "星斗" },
-  { id: "daduoduo", label: "达多多" },
-  { id: "xingdongli", label: "星动力" },
+  { id: "xingdou", label: "星斗", desc: "短信登录 · 橱窗", icon: "store" },
+  { id: "daduoduo", label: "达多多", desc: "直播间目录同步", icon: "bag" },
+  { id: "xingdongli", label: "星动力", desc: "Token · 签约达人", icon: "bolt" },
 ] as const;
+type ProductPlatformId = (typeof productPlatforms)[number]["id"];
 const activeCloudSection = ref<CloudSectionId>("text");
-const activeProductPlatform = ref<(typeof productPlatforms)[number]["id"]>("xingdou");
+const activeProductPlatform = ref<ProductPlatformId>("xingdou");
+const platformHints = ref<Partial<Record<ProductPlatformId, { label: string; ok: boolean }>>>({});
+function updatePlatformHint(id: ProductPlatformId, hint: { label: string; ok: boolean }) {
+  platformHints.value = { ...platformHints.value, [id]: hint };
+}
 const route = useRoute();
 watch(() => route.query.cloudTab, (value) => {
   const section = cloudSections.find(section => section.id === value);
@@ -433,8 +439,14 @@ onUnmounted(() => {
 <template>
   <section class="settings-panel mx-auto w-full min-w-0 max-w-[768px] pb-8">
     <div class="cloud-page-heading">
-      <h1>云端设置</h1>
-      <p class="cloud-page-subtitle">各卡片独立保存，模型与存储密钥仅保存在本机凭据管理器。</p>
+      <div class="min-w-0">
+        <h1>云端设置</h1>
+        <p class="cloud-page-subtitle">统一管理 AI 模型、对象存储与直播选品账号，各卡片独立保存。</p>
+      </div>
+      <div class="cloud-security-pill" title="模型密钥、OSS 凭据与平台令牌均保存在本机 Windows 凭据管理器">
+        <LiveIcon name="shield" />
+        <span>凭据管理器本地加密</span>
+      </div>
     </div>
 
     <div class="settings-tabs" role="tablist" aria-label="云端设置">
@@ -450,6 +462,7 @@ onUnmounted(() => {
         :class="{ active: activeCloudSection === section.id }"
         @click="activeCloudSection = section.id"
         @keydown="onCloudTabKeydown($event, index)">
+        <LiveIcon :name="section.icon" />
         <span>{{ section.label }}</span>
         <span
           v-if="sectionMeta[section.id].dirty"
@@ -460,6 +473,11 @@ onUnmounted(() => {
           v-else-if="sectionMeta[section.id].status === 'ready'"
           class="tab-status-dot bg-success"
           title="已配置"
+          aria-hidden="true"></span>
+        <span
+          v-else-if="sectionMeta[section.id].status === 'partial'"
+          class="tab-status-dot bg-warning"
+          title="未完整配置"
           aria-hidden="true"></span>
       </button>
     </div>
@@ -472,9 +490,14 @@ onUnmounted(() => {
         aria-labelledby="settings-tab-text"
         class="settings-card">
         <div class="settings-card-header">
-          <div class="min-w-0">
-            <h2>文本剪辑模型</h2>
-            <p>用于根据全量口播转写筛选高光片段与叙事顺序，新分析和失败重试即时生效。</p>
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon" aria-hidden="true">
+              <LiveIcon name="sparkles" />
+            </div>
+            <div class="min-w-0">
+              <h2>文本剪辑模型</h2>
+              <p>用于根据全量口播转写筛选高光片段与叙事顺序，新分析和失败重试即时生效。</p>
+            </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span v-if="sectionMeta.text.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
@@ -486,14 +509,18 @@ onUnmounted(() => {
         <div class="settings-card-body">
           <form class="settings-form" @submit.prevent="saveModelConnection">
             <div class="settings-field">
-              <label for="model-base-url">Base URL</label>
+              <label for="model-base-url">
+                <span>Base URL</span>
+                <span class="settings-field-meta">OpenAI 兼容接口</span>
+              </label>
               <input
                 id="model-base-url"
                 v-model="config.base_url"
+                class="settings-input-mono"
                 type="url"
                 required
                 placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
-              <p class="hint">使用兼容 Chat Completions 的接口，不含 /chat/completions。</p>
+              <p class="hint">使用兼容 Chat Completions 的接口，不含 <code>/chat/completions</code>。</p>
             </div>
 
             <div class="settings-field">
@@ -517,17 +544,47 @@ onUnmounted(() => {
             <div class="settings-model-fields">
               <div class="settings-field">
                 <label for="planner-model">模型 API ID</label>
-                <input id="planner-model" v-model="config.planner_model" required maxlength="100" />
+                <input
+                  id="planner-model"
+                  v-model="config.planner_model"
+                  class="settings-input-mono"
+                  required
+                  maxlength="100" />
               </div>
               <div class="settings-field">
-                <label for="chat-timeout">等待时间 / 秒</label>
-                <input
-                  id="chat-timeout"
-                  v-model.number="config.chat_timeout_seconds"
-                  type="number"
-                  min="30"
-                  max="900"
-                  required />
+                <label for="chat-timeout">
+                  <span>等待时间</span>
+                  <span class="settings-field-meta">30–900</span>
+                </label>
+                <div class="settings-timeout-wrap">
+                  <input
+                    id="chat-timeout"
+                    v-model.number="config.chat_timeout_seconds"
+                    type="number"
+                    min="30"
+                    max="900"
+                    required />
+                  <span class="settings-timeout-unit" aria-hidden="true">秒</span>
+                </div>
+              </div>
+            </div>
+
+            <p v-if="testingModel" role="status" class="settings-callout m-0">
+              <span class="loading loading-spinner loading-xs text-primary shrink-0 mt-0.5" aria-hidden="true"></span>
+              <span>正在测试文本模型，请稍候…</span>
+            </p>
+            <div
+              v-if="modelTestResult"
+              :role="modelTestResult.ok ? 'status' : 'alert'"
+              class="settings-test-result"
+              :class="modelTestResult.ok ? 'is-ok' : 'is-err'">
+              <div class="settings-test-result-main">
+                <LiveIcon :name="modelTestResult.ok ? 'check' : 'alert'" />
+                <span>{{ modelTestResult.message }}</span>
+              </div>
+              <div class="settings-test-result-meta">
+                <span v-if="modelTestResult.model" class="settings-test-pill">{{ modelTestResult.model }}</span>
+                <span class="settings-test-pill">{{ (modelTestResult.elapsed_ms / 1000).toFixed(2) }} 秒</span>
               </div>
             </div>
 
@@ -538,7 +595,7 @@ onUnmounted(() => {
               <div class="settings-actions">
                 <button
                   type="button"
-                  class="btn btn-sm btn-outline"
+                  class="btn btn-sm btn-outline settings-btn-outline"
                   :disabled="!canTestModel"
                   @click="testModelConnection">
                   <span
@@ -554,20 +611,6 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-
-            <p v-if="testingModel" role="status" class="hint mt-0!">
-              正在测试文本模型，请稍候…
-            </p>
-            <div
-              v-if="modelTestResult"
-              :role="modelTestResult.ok ? 'status' : 'alert'"
-              class="alert alert-soft py-2.5 text-[13px]"
-              :class="modelTestResult.ok ? 'alert-success' : 'alert-error'">
-              <span>
-                {{ modelTestResult.message }} · {{ modelTestResult.model }} ·
-                {{ (modelTestResult.elapsed_ms / 1000).toFixed(2) }} 秒
-              </span>
-            </div>
           </form>
         </div>
       </section>
@@ -579,9 +622,14 @@ onUnmounted(() => {
         aria-labelledby="settings-tab-cover"
         class="settings-card">
         <div class="settings-card-header">
-          <div class="min-w-0">
-            <h2>封面生图</h2>
-            <p>使用独立 OpenAI Images API 兼容服务生成 3:4 竖版商品封面，密钥独立保存。</p>
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-cover" aria-hidden="true">
+              <LiveIcon name="image" />
+            </div>
+            <div class="min-w-0">
+              <h2>封面生图</h2>
+              <p>使用独立 OpenAI Images API 兼容服务生成 3:4 竖版商品封面，密钥独立保存。</p>
+            </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span v-if="sectionMeta.cover.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
@@ -593,14 +641,18 @@ onUnmounted(() => {
         <div class="settings-card-body">
           <form class="settings-form" @submit.prevent="saveImageConnection">
             <div class="settings-field">
-              <label for="image-base-url">Base URL</label>
+              <label for="image-base-url">
+                <span>Base URL</span>
+                <span class="settings-field-meta">不含 /images/edits</span>
+              </label>
               <input
                 id="image-base-url"
                 v-model="config.image_base_url"
+                class="settings-input-mono"
                 type="url"
                 required
                 placeholder="https://api.example.com/v1" />
-              <p class="hint">填写 API Base URL（含版本前缀如 /v1，不含 /images/edits），请求会上传选中的商品参考图。</p>
+              <p class="hint">填写 API Base URL（含版本前缀如 <code>/v1</code>，不含 <code>/images/edits</code>），请求会上传选中的商品参考图。</p>
             </div>
 
             <div class="settings-field">
@@ -624,17 +676,28 @@ onUnmounted(() => {
             <div class="settings-model-fields">
               <div class="settings-field">
                 <label for="image-model">模型 API ID</label>
-                <input id="image-model" v-model="config.image_model" required maxlength="100" />
+                <input
+                  id="image-model"
+                  v-model="config.image_model"
+                  class="settings-input-mono"
+                  required
+                  maxlength="100" />
               </div>
               <div class="settings-field">
-                <label for="image-timeout">等待时间 / 秒</label>
-                <input
-                  id="image-timeout"
-                  v-model.number="config.image_timeout_seconds"
-                  type="number"
-                  min="30"
-                  max="900"
-                  required />
+                <label for="image-timeout">
+                  <span>等待时间</span>
+                  <span class="settings-field-meta">30–900</span>
+                </label>
+                <div class="settings-timeout-wrap">
+                  <input
+                    id="image-timeout"
+                    v-model.number="config.image_timeout_seconds"
+                    type="number"
+                    min="30"
+                    max="900"
+                    required />
+                  <span class="settings-timeout-unit" aria-hidden="true">秒</span>
+                </div>
               </div>
             </div>
 
@@ -655,9 +718,14 @@ onUnmounted(() => {
         aria-labelledby="settings-tab-asr"
         class="settings-card">
         <div class="settings-card-header">
-          <div class="min-w-0">
-            <h2>语音识别模型</h2>
-            <p>使用 Qwen 原生多模态音频接口提取带句级时间戳的全量口播（每段最多 2 分钟）。</p>
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-asr" aria-hidden="true">
+              <LiveIcon name="mic" />
+            </div>
+            <div class="min-w-0">
+              <h2>语音识别模型</h2>
+              <p>使用 Qwen 原生多模态音频接口提取带句级时间戳的全量口播（每段最多 2 分钟）。</p>
+            </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span v-if="sectionMeta.asr.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
@@ -669,10 +737,14 @@ onUnmounted(() => {
         <div class="settings-card-body">
           <form class="settings-form" @submit.prevent="saveAsrConnection">
             <div class="settings-field">
-              <label for="asr-base-url">Base URL</label>
+              <label for="asr-base-url">
+                <span>Base URL</span>
+                <span class="settings-field-meta">服务域名地址</span>
+              </label>
               <input
                 id="asr-base-url"
                 v-model="config.asr_base_url"
+                class="settings-input-mono"
                 type="url"
                 required
                 placeholder="https://dashscope.aliyuncs.com" />
@@ -703,19 +775,26 @@ onUnmounted(() => {
                 <input
                   id="asr-model"
                   v-model="config.asr_model"
+                  class="settings-input-mono"
                   required
                   maxlength="100"
                   placeholder="qwen-audio-3.1-asr-flash" />
               </div>
               <div class="settings-field">
-                <label for="asr-timeout">等待时间 / 秒</label>
-                <input
-                  id="asr-timeout"
-                  v-model.number="config.asr_timeout_seconds"
-                  type="number"
-                  min="30"
-                  max="900"
-                  required />
+                <label for="asr-timeout">
+                  <span>等待时间</span>
+                  <span class="settings-field-meta">30–900</span>
+                </label>
+                <div class="settings-timeout-wrap">
+                  <input
+                    id="asr-timeout"
+                    v-model.number="config.asr_timeout_seconds"
+                    type="number"
+                    min="30"
+                    max="900"
+                    required />
+                  <span class="settings-timeout-unit" aria-hidden="true">秒</span>
+                </div>
               </div>
             </div>
 
@@ -738,9 +817,14 @@ onUnmounted(() => {
         aria-labelledby="settings-tab-oss"
         class="settings-card">
         <div class="settings-card-header">
-          <div class="min-w-0">
-            <h2>OSS 存储</h2>
-            <p>语音识别依赖私有 Bucket 上传分段音频并生成临时签名地址，建议配置 7 天生命周期自动清理。</p>
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-oss" aria-hidden="true">
+              <LiveIcon name="database" />
+            </div>
+            <div class="min-w-0">
+              <h2>OSS 存储</h2>
+              <p>语音识别依赖私有 Bucket 上传分段音频并生成临时签名地址。</p>
+            </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span v-if="sectionMeta.oss.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
@@ -751,20 +835,30 @@ onUnmounted(() => {
         </div>
         <div class="settings-card-body">
           <form class="settings-form" @submit.prevent="saveSettings">
-            <div class="settings-field">
-              <label for="oss-endpoint">OSS Endpoint</label>
-              <input
-                id="oss-endpoint"
-                v-model="config.oss_endpoint"
-                placeholder="https://oss-cn-beijing.aliyuncs.com" />
-            </div>
+            <div class="settings-oss-grid">
+              <div class="settings-field">
+                <label for="oss-endpoint">
+                  <span>OSS Endpoint</span>
+                  <span class="settings-field-meta">HTTPS 域名</span>
+                </label>
+                <input
+                  id="oss-endpoint"
+                  v-model="config.oss_endpoint"
+                  class="settings-input-mono"
+                  placeholder="https://oss-cn-beijing.aliyuncs.com" />
+              </div>
 
-            <div class="settings-field">
-              <label for="oss-bucket">OSS Bucket</label>
-              <input
-                id="oss-bucket"
-                v-model="config.oss_bucket"
-                placeholder="私有 Bucket 名称" />
+              <div class="settings-field">
+                <label for="oss-bucket">
+                  <span>OSS Bucket</span>
+                  <span class="settings-field-meta">私有读写</span>
+                </label>
+                <input
+                  id="oss-bucket"
+                  v-model="config.oss_bucket"
+                  class="settings-input-mono"
+                  placeholder="私有 Bucket 名称" />
+              </div>
             </div>
 
             <div class="secret-fields">
@@ -791,6 +885,29 @@ onUnmounted(() => {
               </div>
             </div>
 
+            <div class="settings-callout">
+              <LiveIcon name="info" />
+              <span>建议为私有 Bucket 的 <code>douyincut/audio/</code> 前缀配置 7 天自动过期生命周期规则；密钥留空保留原凭据。</span>
+            </div>
+
+            <p v-if="testingOss" role="status" class="settings-callout m-0">
+              <span class="loading loading-spinner loading-xs text-primary shrink-0 mt-0.5" aria-hidden="true"></span>
+              <span>正在测试 OSS，请稍候…</span>
+            </p>
+            <div
+              v-if="ossTestResult"
+              :role="ossTestResult.ok ? 'status' : 'alert'"
+              class="settings-test-result"
+              :class="ossTestResult.ok ? 'is-ok' : 'is-err'">
+              <div class="settings-test-result-main">
+                <LiveIcon :name="ossTestResult.ok ? 'check' : 'alert'" />
+                <span>{{ ossTestResult.message }}</span>
+              </div>
+              <div class="settings-test-result-meta">
+                <span class="settings-test-pill">{{ (ossTestResult.elapsed_ms / 1000).toFixed(1) }} 秒</span>
+              </div>
+            </div>
+
             <div class="settings-card-footer">
               <p class="settings-footer-note">
                 测试仅上传极小测试对象并由生命周期清理，不保存表单或上传音视频（最多等待 30 秒）。
@@ -798,7 +915,7 @@ onUnmounted(() => {
               <div class="settings-actions">
                 <button
                   type="button"
-                  class="btn btn-sm btn-outline"
+                  class="btn btn-sm btn-outline settings-btn-outline"
                   :disabled="!canTestOss"
                   @click="testOssConnection">
                   <span
@@ -812,15 +929,6 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-
-            <p v-if="testingOss" role="status" class="hint mt-0!">正在测试 OSS，请稍候…</p>
-            <div
-              v-if="ossTestResult"
-              :role="ossTestResult.ok ? 'status' : 'alert'"
-              class="alert alert-soft py-2.5 text-[13px]"
-              :class="ossTestResult.ok ? 'alert-success' : 'alert-error'">
-              <span>{{ ossTestResult.message }} · {{ (ossTestResult.elapsed_ms / 1000).toFixed(1) }} 秒</span>
-            </div>
           </form>
         </div>
       </section>
@@ -832,9 +940,14 @@ onUnmounted(() => {
         aria-labelledby="settings-tab-douyin"
         class="settings-card">
         <div class="settings-card-header">
-          <div class="min-w-0">
-            <h2>抖音登录</h2>
-            <p>{{ desktopDouyinLogin ? "用手机抖音扫描官方页面二维码自动保存登录态，也可手动粘贴 Cookie。" : "请在 Windows 桌面应用中扫码，也可手动填写 Cookie。" }}</p>
+          <div class="settings-card-title-group">
+            <div class="settings-service-icon is-douyin" aria-hidden="true">
+              <LiveIcon name="qrcode" />
+            </div>
+            <div class="min-w-0">
+              <h2>抖音登录</h2>
+              <p>{{ desktopDouyinLogin ? "用手机抖音扫描官方页面二维码自动保存登录态，也可手动粘贴 Cookie。" : "请在 Windows 桌面应用中扫码，也可手动填写 Cookie。" }}</p>
+            </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span v-if="sectionMeta.douyin.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
@@ -846,7 +959,12 @@ onUnmounted(() => {
         <div class="settings-card-body">
           <form class="settings-form" @submit.prevent="saveDouyinCookie">
             <div class="settings-field secret-field">
-              <label for="douyin-cookie">抖音登录 Cookie</label>
+              <label for="douyin-cookie">
+                <span>抖音登录 Cookie</span>
+                <span class="secret-field-status" :class="{ 'is-configured': Boolean(secrets.douyin_cookie) }">
+                  {{ secrets.douyin_cookie ? "已配置" : "未配置" }}
+                </span>
+              </label>
               <div class="secret-field-controls flex-col items-stretch! sm:flex-row sm:items-center!">
                 <SecretInput
                   id="douyin-cookie"
@@ -859,7 +977,7 @@ onUnmounted(() => {
                 <div class="flex shrink-0 flex-wrap gap-2">
                   <button
                     type="submit"
-                    class="btn btn-sm btn-outline"
+                    class="btn btn-sm btn-outline settings-btn-outline"
                     :disabled="busy || scanningDouyin || !connected || !douyinCookie.trim()">
                     保存 Cookie
                   </button>
@@ -875,8 +993,9 @@ onUnmounted(() => {
                 </div>
               </div>
               <p class="hint">用于直播商品监听与商品详情查询，保存后对新启动的直播监控场次生效。</p>
-              <p v-if="desktopDouyinLogin && (scanningDouyin || douyinScanMessage)" class="hint text-primary!" role="status">
-                {{ scanningDouyin ? "请在抖音官网窗口扫码，关闭该窗口可取消。" : douyinScanMessage }}
+              <p v-if="desktopDouyinLogin && (scanningDouyin || douyinScanMessage)" class="settings-callout mt-2! text-primary!" role="status">
+                <LiveIcon name="info" />
+                <span>{{ scanningDouyin ? "请在抖音官网窗口扫码，关闭该窗口可取消。" : douyinScanMessage }}</span>
               </p>
             </div>
           </form>
@@ -889,21 +1008,42 @@ onUnmounted(() => {
         role="tabpanel"
         aria-labelledby="settings-tab-product-platform">
         <div class="settings-card min-w-0">
-          <div class="border-b border-[var(--app-border)] px-5 py-3.5 sm:px-[22px]">
-            <nav class="grid w-full max-w-sm grid-cols-3 gap-1 rounded-field bg-base-200 p-1" aria-label="商品平台">
+          <div class="platform-switcher-bar">
+            <nav class="platform-switcher-grid" aria-label="商品平台">
               <button
                 v-for="platform in productPlatforms"
                 :key="platform.id"
                 type="button"
-                class="btn btn-sm min-w-0 px-2"
-                :class="activeProductPlatform === platform.id ? 'btn-active bg-base-100 text-primary' : 'btn-ghost text-base-content/70'"
+                class="platform-switch-card"
+                :class="{ active: activeProductPlatform === platform.id }"
+                :aria-label="platform.label"
                 :aria-pressed="activeProductPlatform === platform.id"
-                @click="activeProductPlatform = platform.id">{{ platform.label }}</button>
+                @click="activeProductPlatform = platform.id">
+                <div class="platform-switch-copy">
+                  <span class="platform-switch-title">
+                    <LiveIcon :name="platform.icon" />
+                    <span>{{ platform.label }}</span>
+                  </span>
+                  <span class="platform-switch-desc">{{ platform.desc }}</span>
+                </div>
+                <span
+                  v-if="platformHints[platform.id]"
+                  class="badge badge-soft badge-xs shrink-0"
+                  :class="platformHints[platform.id]?.ok ? 'badge-success' : 'badge-ghost'">
+                  {{ platformHints[platform.id]?.label }}
+                </span>
+              </button>
             </nav>
           </div>
-          <ProductPlatformLoginCard v-if="activeProductPlatform === 'xingdou'" />
-          <DaduoduoSettingsCard v-else-if="activeProductPlatform === 'daduoduo'" />
-          <XingdongliSettingsCard v-else />
+          <ProductPlatformLoginCard
+            v-if="activeProductPlatform === 'xingdou'"
+            @status-change="updatePlatformHint('xingdou', $event)" />
+          <DaduoduoSettingsCard
+            v-else-if="activeProductPlatform === 'daduoduo'"
+            @status-change="updatePlatformHint('daduoduo', $event)" />
+          <XingdongliSettingsCard
+            v-else
+            @status-change="updatePlatformHint('xingdongli', $event)" />
         </div>
       </section>
     </div>
@@ -912,6 +1052,11 @@ onUnmounted(() => {
 
 <style scoped>
 .cloud-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
   margin-bottom: 18px;
 }
 
@@ -929,10 +1074,117 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 
+.cloud-security-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-top: 2px;
+  padding: 5px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 9999px;
+  background: var(--color-base-100);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cloud-security-pill .live-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--color-success);
+}
+
 .tab-status-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 9999px;
+}
+
+.platform-switcher-bar {
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface-soft);
+}
+
+.platform-switcher-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.platform-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  background: var(--color-base-100);
+  color: var(--text-secondary);
+  text-align: left;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.platform-switch-card:hover:not(.active) {
+  border-color: var(--accent-border);
+  color: var(--color-base-content);
+}
+
+.platform-switch-card.active {
+  border-color: var(--color-primary);
+  background: var(--accent-soft);
+  color: var(--color-base-content);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.platform-switch-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.platform-switch-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.platform-switch-title .live-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.78;
+}
+
+.platform-switch-card.active .platform-switch-title .live-icon {
+  color: var(--color-primary);
+  opacity: 1;
+}
+
+.platform-switch-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+@media (max-width: 600px) {
+  .platform-switcher-bar {
+    padding: 12px 16px;
+  }
+
+  .platform-switcher-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

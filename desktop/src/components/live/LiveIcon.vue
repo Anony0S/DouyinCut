@@ -34,6 +34,12 @@ const paths: Record<string, string> = {
   'chevron-up': 'M18 15l-6-6-6 6',
   'arrow-down': 'M12 5v14 M6 13l6 6 6-6',
   wrap: 'M3 6h18 M3 12h15a3 3 0 1 1 0 6h-4 M16 16l-2 2 2 2 M3 18h7',
+  sparkles: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z',
+  image: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M9 10a1.5 1.5 0 1 0 0 .01 M21 16l-5-5-6 6-2-2-5 5',
+  mic: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0V6z M5 11a7 7 0 0 0 14 0 M12 18v3',
+  database: 'M5 6a7 3 0 1 0 14 0a7 3 0 1 0 -14 0 M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6 M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6',
+  qrcode: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h3v3h-3z M20 14v6 M14 20h6',
+  info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 10v6 M12 7h.01',
 }
 </script>
 <template><svg class="live-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.rooms" /></svg></template>

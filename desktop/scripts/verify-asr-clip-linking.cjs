@@ -187,6 +187,8 @@ const projectModule = loaded.load('stores/project.ts')
 const {
   useProjectStore,
   findExpandTargetSentence,
+  findMatchingTranscriptIndices,
+  isTranscriptSentenceCoveredByClip,
   isTranscriptSentenceSelected,
   transcriptTextForSpan,
 } = projectModule
@@ -215,6 +217,16 @@ async function verifyHelpers() {
   assert.equal(isTranscriptSentenceSelected(sentences[1], clips), true)
   assert.equal(isTranscriptSentenceSelected(sentences[2], clips), false)
   assert.equal(isTranscriptSentenceSelected({ start_us: 8_000_000, end_us: 10_000_000 }, clips), true)
+  assert.equal(isTranscriptSentenceCoveredByClip(sentences[1], clips[0]), true)
+  assert.equal(isTranscriptSentenceCoveredByClip(sentences[0], clips[0]), false)
+  assert.deepEqual(
+    findMatchingTranscriptIndices(sentences, { source_start_us: 4_000_000, source_end_us: 14_000_000 }),
+    [1, 2],
+  )
+  assert.deepEqual(
+    findMatchingTranscriptIndices(sentences, { source_start_us: 26_000_000, source_end_us: 29_000_000 }),
+    [],
+  )
 
   assert.equal(
     transcriptTextForSpan(shuffled, 0, 14_000_000),
@@ -340,7 +352,7 @@ function verifyWorkspaceTemplate() {
   })
   assert.deepEqual(template.errors, [])
 
-  for (const marker of ['已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan', 'transcript.value?.ready', 'asr-ready', 'openClipContextMenu', 'undoClipEdit', 'onClipPointerDown', 'onAsrSentencePointerDown', 'roughcut-drag-ghost', 'roughcut-insert-slot']) {
+  for (const marker of ['已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan', 'transcript.value?.ready', 'asr-ready', 'openClipContextMenu', 'undoClipEdit', 'onClipPointerDown', 'onAsrSentencePointerDown', 'roughcut-drag-ghost', 'roughcut-insert-slot', 'locateClipInTranscript', 'is-linked-active']) {
     assert.ok(source.includes(marker), `WorkspaceView.vue should include ${marker}`)
   }
 }

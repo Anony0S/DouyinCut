@@ -4,7 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { duration, seconds } from '../api'
 import type { Clip, Plan } from '../api'
-import { isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
+import { findMatchingTranscriptIndices, isTranscriptSentenceCoveredByClip, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
 import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
@@ -592,13 +592,96 @@ async function playClip(index: number) {
   const clip=selectedPlan.value?.clips[index]
   if(!clip) return
   const key = clipIdentityKey(clip)
+  void locateClipInTranscript(clip)
   await playSourceRange(clip.source_asset_id,clip.source_start_us,clip.source_end_us)
   playingClipKey.value = key
 }
 async function playTranscriptSentence(sentence: TranscriptSentence) {
   if(!activeAsset.value) return
   playingClipKey.value = null
+  clearLinkedAsrHighlight()
   await playSourceRange(activeAsset.value.id,sentence.start_us,sentence.end_us)
+}
+
+const asrScrollRef = ref<HTMLElement | null>(null)
+const asrItemElements = new Map<number, HTMLElement>()
+const linkedClipRange = ref<Pick<Clip, 'source_start_us' | 'source_end_us'> | null>(null)
+const asrLocatePulse = ref(false)
+let asrLocateToken = 0
+let asrLocatePulseTimer: ReturnType<typeof setTimeout> | undefined
+
+function setAsrItemElement(index: number, element: unknown) {
+  if (element instanceof HTMLElement) {
+    asrItemElements.set(index, element)
+  } else {
+    asrItemElements.delete(index)
+  }
+}
+function clearLinkedAsrHighlight() {
+  asrLocateToken++
+  clearTimeout(asrLocatePulseTimer)
+  linkedClipRange.value = null
+  asrLocatePulse.value = false
+}
+function isSentenceLinkedActive(sentence: TranscriptSentence): boolean {
+  return Boolean(linkedClipRange.value && isTranscriptSentenceCoveredByClip(sentence, linkedClipRange.value))
+}
+async function locateClipInTranscript(clip: Clip) {
+  if (!latestAnalysis.value && !transcript.value?.ready) return
+  const token = ++asrLocateToken
+  const span = { source_start_us: clip.source_start_us, source_end_us: clip.source_end_us }
+  if (!transcript.value?.ready) {
+    const ready = await ensureTranscriptLoaded()
+    if (!ready || token !== asrLocateToken) return
+  }
+  const sentences = transcript.value?.sentences ?? []
+  const matchedIndices = findMatchingTranscriptIndices(sentences, span)
+  if (!matchedIndices.length) {
+    if (token === asrLocateToken) linkedClipRange.value = null
+    return
+  }
+  const wasVisible = transcriptVisible.value
+  linkedClipRange.value = span
+  if (transcriptFilter.value !== 'all') transcriptFilter.value = 'all'
+  if (!transcriptVisible.value) transcriptVisible.value = true
+  clearTimeout(asrLocatePulseTimer)
+  asrLocatePulse.value = false
+  await nextTick()
+  if (token !== asrLocateToken) return
+  const container = asrScrollRef.value
+  const firstEl = asrItemElements.get(matchedIndices[0])
+  if (container && firstEl) {
+    const lastEl = asrItemElements.get(matchedIndices[matchedIndices.length - 1]) ?? firstEl
+    const containerRect = container.getBoundingClientRect()
+    const firstRect = firstEl.getBoundingClientRect()
+    const lastRect = lastEl.getBoundingClientRect()
+    const groupTop = firstRect.top - containerRect.top + container.scrollTop
+    const groupHeight = Math.max(firstRect.height, lastRect.bottom - firstRect.top)
+    const rawTarget = groupHeight <= container.clientHeight * 0.72
+      ? groupTop - (container.clientHeight - groupHeight) / 2
+      : groupTop - Math.max(16, container.clientHeight * 0.2)
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
+    const targetTop = Math.max(0, Math.min(rawTarget, maxScroll))
+    const distance = Math.abs(targetTop - container.scrollTop)
+    if (prefersReducedMotion() || !wasVisible) {
+      container.scrollTo({ top: targetTop, behavior: 'auto' })
+    } else if (distance > container.clientHeight * 2.5) {
+      const lead = Math.min(420, Math.round(container.clientHeight * 0.65))
+      const preJump = targetTop > container.scrollTop
+        ? Math.max(0, targetTop - lead)
+        : Math.min(maxScroll, targetTop + lead)
+      container.scrollTop = preJump
+      container.scrollTo({ top: targetTop, behavior: 'smooth' })
+    } else {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' })
+    }
+  }
+  if (!prefersReducedMotion()) {
+    asrLocatePulse.value = true
+    asrLocatePulseTimer = setTimeout(() => {
+      asrLocatePulse.value = false
+    }, 700)
+  }
 }
 
 function clipEvidence(id: string) {return project.candidates.find(c=>c.id===id)}
@@ -679,6 +762,11 @@ function removeClip(index: number) {
   if (busy.value) return
   const clip = selectedPlan.value?.clips[index]
   if (clip && playingClipKey.value === clipIdentityKey(clip)) stopSourcePlayback()
+  if (clip && linkedClipRange.value
+    && linkedClipRange.value.source_start_us === clip.source_start_us
+    && linkedClipRange.value.source_end_us === clip.source_end_us) {
+    clearLinkedAsrHighlight()
+  }
   if (removeClipFromPlan(index)) {
     session.message = '已移除片段，可点击「撤回」或按 Ctrl+Z 恢复'
   }
@@ -1173,8 +1261,8 @@ function onClipCardKeyDown(index: number, event: KeyboardEvent) {
     }
   }
 }
-watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();closeParamPopover();closeClipContextMenu();cancelActiveDrag();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
-watch(()=>selectedPlan.value?.id,(id,prev)=>{cancelActiveDrag();closeClipContextMenu();playingClipKey.value=null;if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
+watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();clearLinkedAsrHighlight();closeParamPopover();closeClipContextMenu();cancelActiveDrag();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
+watch(()=>selectedPlan.value?.id,(id,prev)=>{cancelActiveDrag();closeClipContextMenu();playingClipKey.value=null;clearLinkedAsrHighlight();if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
 watch(
   () => {
     const job = latestAnalysis.value
@@ -1194,7 +1282,7 @@ watch(
   { immediate: true },
 )
 onUnmounted(()=>{
-  coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
+  coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);clearLinkedAsrHighlight();stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', onParamGlobalPointerDown, true)
     window.removeEventListener('keydown', onParamGlobalKeyDown)
@@ -1444,7 +1532,7 @@ onUnmounted(()=>{
                 <div v-else-if="!transcriptVisible && analyzingAsset && !transcript?.ready" class="roughcut-asr-empty">
                   <p class="m-0 text-xs text-base-content/60 leading-relaxed">正在分段识别语音，完成后将自动展示全量口播…</p>
                 </div>
-                <div v-else-if="transcriptVisible" class="roughcut-asr-scroll">
+                <div v-else-if="transcriptVisible" ref="asrScrollRef" class="roughcut-asr-scroll">
                   <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">正在加载全量转写…</p>
                   <p v-else-if="!transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">全量转写尚未完成，请稍后再次查看。</p>
                   <p v-else-if="!filteredTranscriptSentences.length" class="m-0 py-4 text-center text-xs text-base-content/60">当前筛选下没有口播句子。</p>
@@ -1452,12 +1540,15 @@ onUnmounted(()=>{
                     <div
                       v-for="(line,index) in filteredTranscriptSentences"
                       :key="`${line.start_us}-${line.end_us}-${index}`"
+                      :ref="element => setAsrItemElement(index, element)"
                       class="roughcut-asr-item rounded-field border border-base-300 px-2.5 py-1.5 transition-colors"
                       :class="[
                         isSentenceSelected(line)
                           ? 'is-selected border-primary/35 bg-primary/10'
                           : 'bg-base-100/80 hover:bg-base-200/60',
                         {
+                          'is-linked-active': isSentenceLinkedActive(line),
+                          'is-linked-pulse': asrLocatePulse && isSentenceLinkedActive(line),
                           'is-draggable': Boolean(selectedPlan) && !busy && !isSentenceSelected(line),
                           'is-drag-source': activeDrag?.kind === 'asr' && activeDrag.sentence === line,
                         },

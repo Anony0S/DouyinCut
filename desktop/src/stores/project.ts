@@ -35,11 +35,29 @@ export function findExpandTargetSentence(
   return best
 }
 
+export function isTranscriptSentenceCoveredByClip(
+  sentence: Pick<TranscriptSentence, 'start_us' | 'end_us'>,
+  clip: Pick<Clip, 'source_start_us' | 'source_end_us'>,
+): boolean {
+  return sentence.start_us < clip.source_end_us && sentence.end_us > clip.source_start_us
+}
+
 export function isTranscriptSentenceSelected(
   sentence: Pick<TranscriptSentence, 'start_us' | 'end_us'>,
   clips: readonly Pick<Clip, 'source_start_us' | 'source_end_us'>[],
 ): boolean {
-  return clips.some(clip => sentence.start_us < clip.source_end_us && sentence.end_us > clip.source_start_us)
+  return clips.some(clip => isTranscriptSentenceCoveredByClip(sentence, clip))
+}
+
+export function findMatchingTranscriptIndices(
+  sentences: readonly Pick<TranscriptSentence, 'start_us' | 'end_us'>[],
+  clip: Pick<Clip, 'source_start_us' | 'source_end_us'>,
+): number[] {
+  const matched: number[] = []
+  for (let i = 0; i < sentences.length; i++) {
+    if (isTranscriptSentenceCoveredByClip(sentences[i], clip)) matched.push(i)
+  }
+  return matched
 }
 
 export function transcriptTextForSpan(

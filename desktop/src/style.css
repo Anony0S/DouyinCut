@@ -830,7 +830,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .roughcut-asr-pane { display: flex; flex: 1 1 0; flex-direction: column; min-height: 110px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--app-border); overflow: hidden; }
 .roughcut-asr-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .roughcut-asr-empty { flex: 1; display: grid; place-content: center; padding: 12px; border: 1px dashed var(--app-border); border-radius: 8px; background: var(--surface-soft); text-align: center; }
-.roughcut-asr-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1px 2px 2px 1px; scrollbar-gutter: stable; }
+.roughcut-asr-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 3px 4px 4px 3px; scrollbar-gutter: stable; }
 .roughcut-editor-panel { display: flex; flex-direction: column; overflow: hidden; }
 .asset-task-list { flex: none; margin-top: 6px; padding-top: 0; }
 .task-list-resizer { display: grid; place-items: center; height: 14px; margin: 0 -4px 4px; border-top: 1px solid var(--app-border); border-radius: 6px; cursor: row-resize; touch-action: none; }
@@ -930,6 +930,19 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .clip-list-heading-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .clip-list-heading-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .roughcut-asr-item.is-selected { box-shadow: inset 3px 0 0 0 var(--accent); }
+.roughcut-asr-item.is-linked-active {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 16%, var(--color-base-100));
+  box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+.roughcut-asr-item.is-linked-pulse {
+  animation: asr-locate-pulse 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes asr-locate-pulse {
+  0% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 0 color-mix(in oklab, var(--accent) 44%, transparent); }
+  45% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 4px color-mix(in oklab, var(--accent) 28%, transparent); }
+  100% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent); }
+}
 .roughcut-asr-item.is-draggable { cursor: grab; user-select: none; touch-action: none; }
 .roughcut-asr-item.is-draggable:active { cursor: grabbing; }
 .roughcut-asr-item.is-drag-source { opacity: .4; border-style: dashed; border-color: var(--accent-border); }

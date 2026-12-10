@@ -218,15 +218,19 @@ class JianyingSubtitleStyleDraftTests(unittest.TestCase):
     def _create_and_load_draft(self, job_id: str, subdir: str):
         output_root = self.root / subdir
 
-        def fake_render_clip(source, output, *, clip, **kwargs):
-            Path(output).write_bytes(b"rendered-clip-bytes")
-            return {"duration_us": clip.duration_us}
-
-        fake_probe = {
-            "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "duration": "2.0"}],
-            "format": {"duration": "2.0"},
+        fake_media = {
+            "duration_us": self.asset.duration_us,
+            "width": self.asset.width,
+            "height": self.asset.height,
+            "has_audio": True,
+            "video_start_us": 0,
+            "audio_start_us": 0,
         }
-        with patch("app.integrations.jianying.service.render_clip", side_effect=fake_render_clip), \
+        fake_probe = {
+            "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "duration": "6.0"}],
+            "format": {"duration": "6.0"},
+        }
+        with patch("app.integrations.jianying.service.probe", return_value=fake_media), \
                 patch("app._vendor.pyJianYingDraft.local_materials.pymediainfo", None), \
                 patch("app._vendor.pyJianYingDraft.local_materials._probe_media", return_value=fake_probe):
             result = create_jianying_draft(

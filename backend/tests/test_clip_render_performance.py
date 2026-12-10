@@ -302,8 +302,10 @@ class ClipCacheIntegrationTests(unittest.TestCase):
 
             self.assertLess(abs(probe(Path(reordered_preview["video_path"]), settings)["duration_us"] - 3_000_000), 200_000)
             self.assertEqual(draft["clip_count"], 2)
-            self.assertTrue((Path(draft["draft_path"]) / "Resources" / "DouyinCut_001.mp4").is_file())
-            self.assertTrue((Path(draft["draft_path"]) / "Resources" / "DouyinCut_002.mp4").is_file())
+            draft_path = Path(draft["draft_path"])
+            source_copy = draft_path / "Resources" / "DouyinCut_source.mp4"
+            self.assertTrue(source_copy.is_file())
+            self.assertEqual(len(list((draft_path / "Resources").glob("*.mp4"))), 1)
 
 
 if __name__ == "__main__":

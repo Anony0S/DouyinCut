@@ -149,19 +149,27 @@ class JianyingDraftTests(unittest.TestCase):
         segments = track["segments"]
         self.assertEqual(len(segments), 2)
         self.assertEqual([segment["target_timerange"]["start"] for segment in segments], [0, 1_500_000])
-        self.assertTrue(all(segment["source_timerange"]["start"] == 0 for segment in segments))
-        paths = [Path(material["path"]) for material in content["materials"]["videos"]]
+        self.assertEqual([segment["target_timerange"]["duration"] for segment in segments], [1_500_000, 1_500_000])
+        self.assertEqual(
+            [segment["source_timerange"] for segment in segments],
+            [{"start": 500_000, "duration": 1_500_000}, {"start": 3_500_000, "duration": 1_500_000}],
+        )
+        video_materials = content["materials"]["videos"]
+        paths = [Path(material["path"]) for material in video_materials]
+        source_copy = draft_path / "Resources" / "DouyinCut_source.mp4"
         self.assertEqual(len(paths), 2)
-        self.assertTrue(all(path.is_file() and path.parent == draft_path / "Resources" for path in paths))
+        self.assertEqual(len({material["id"] for material in video_materials}), 2)
+        self.assertTrue(all(path.resolve() == source_copy.resolve() for path in paths))
+        self.assertTrue(all(material["duration"] == self.asset.duration_us for material in video_materials))
         self.assertTrue(all(draft_path.name in str(path) for path in paths))
         self.assertLessEqual(len(draft_path.name), 36)
         self.assertTrue(all(path.resolve() != Path(self.asset.path).resolve() for path in paths))
         media_entries = next(group["value"] for group in metadata["draft_materials"] if group["type"] == 0)
-        source_copy = draft_path / "Resources" / "DouyinCut_source.mp4"
         self.assertEqual(len(media_entries), 1)
         source_entry = media_entries[0]
         self.assertEqual(Path(source_entry["file_Path"]), source_copy)
         self.assertEqual(source_copy.read_bytes(), self.source.read_bytes())
+        self.assertTrue(all(material["local_material_id"] == source_entry["id"] for material in video_materials))
         self.assertEqual(source_entry["metetype"], "video")
         self.assertEqual(source_entry["duration"], self.asset.duration_us)
         self.assertEqual((source_entry["width"], source_entry["height"]), (self.asset.width, self.asset.height))
@@ -182,7 +190,7 @@ class JianyingDraftTests(unittest.TestCase):
         retried = create_jianying_draft(self.plan, {self.asset.id: self.asset}, self.settings, "job_12345678",
                                         drafts_dir=output_root)
         self.assertEqual(retried, result)
-        self.assertEqual(len(list((draft_path / "Resources").glob("*.mp4"))), 3)
+        self.assertEqual(len(list((draft_path / "Resources").glob("*.mp4"))), 1)
 
     def test_failed_generation_removes_partial_draft(self):
         output_root = self.root / "jianying-projects"
@@ -282,3 +290,30 @@ class JianyingDraftTests(unittest.TestCase):
         output_root = self.root / "configured" / "drafts"
         self.assertEqual(draft_root(override=output_root), output_root.resolve())
         self.assertTrue(output_root.is_dir())
+
+    def test_unindexed_ts_source_is_remuxed_to_mp4_for_seekable_jianying_handles(self):
+        ts_source = self.root / "raw_live.ts"
+        run_process([
+            self.settings.ffmpeg, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=s=160x120:r=25:d=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-f", "mpegts", str(ts_source),
+        ])
+        ts_asset = import_asset(ts_source, self.settings)
+        product = Product(name="TS 源测试", confirmed=True)
+        cand = Candidate(source_asset_id=ts_asset.id, start_us=1_000_000, end_us=3_000_000, product_id=product.id)
+        plan = build_plan(product, [cand], {ts_asset.id: ts_asset}, [], target_us=2_000_000, ordered_ids=[cand.id])
+        output_root = self.root / "jianying-ts"
+        with patch.dict(os.environ, {"PATH": ""}), \
+                patch("app._vendor.pyJianYingDraft.local_materials.pymediainfo", None):
+            result = create_jianying_draft(plan, {ts_asset.id: ts_asset}, self.settings, "job_ts_handle",
+                                           drafts_dir=output_root)
+        draft_path = Path(result["draft_path"])
+        source_mp4 = draft_path / "Resources" / "DouyinCut_source.mp4"
+        self.assertTrue(source_mp4.is_file())
+        content = json.loads((draft_path / "draft_info.json").read_text(encoding="utf-8"))
+        track = next(t for t in content["tracks"] if t["name"] == "DouyinCut 视频")
+        self.assertEqual(track["segments"][0]["source_timerange"], {"start": 1_000_000, "duration": 2_000_000})
+        self.assertEqual(Path(content["materials"]["videos"][0]["path"]).resolve(), source_mp4.resolve())
+        self.assertGreater(content["materials"]["videos"][0]["duration"], 5_000_000)

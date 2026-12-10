@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 import os
 import re
@@ -11,8 +12,7 @@ from pydantic import Field, field_validator
 
 from ...core.config import Settings
 from ...core.domain import Asset, Model, Plan
-from ...media.exporting import render_plan_clips
-from ...media.processing import MediaError, prepare_cover_jpeg, probe, run_process
+from ...media.processing import MediaError, convert_to_mp4, prepare_cover_jpeg, probe, run_process
 from ..._vendor.pyJianYingDraft import (
     ClipSettings,
     DraftFolder,
@@ -35,6 +35,7 @@ _CONFIG_ID = "jianying_drafts"
 _SUBTITLE_STYLE_CONFIG_ID = "jianying_subtitle_style"
 _HEX_COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 _LEADING_PUNCTUATION = frozenset("，。！？、；：,.!?;:）】》」』”’)]}>…—~·")
+_UNINDEXED_SOURCE_SUFFIXES = {".ts", ".m2ts", ".mts", ".flv"}
 
 
 class JianyingSubtitleStyle(Model):
@@ -397,52 +398,85 @@ def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settin
                 "draft": cover_draft,
             }]
             shutil.copy2(cover_resource, draft_path / "draft_cover.jpg")
-        source = Path(source_asset.path)
-        source_copy = resources / f"DouyinCut_source{source.suffix.lower()}"
-        _copy_source(source, source_copy, checkpoint)
-        local_media.insert(0, _local_media_entry(
-            source_copy, name=f"原素材 - {Path(source_asset.name).stem}", media_type="video",
-            duration_us=source_asset.duration_us, width=source_asset.width, height=source_asset.height,
-        ))
+        prepared_sources: dict[str, tuple[Path, dict, VideoMaterial]] = {}
+        unique_asset_ids = list(dict.fromkeys(clip.source_asset_id for clip in plan.clips))
+        source_entries = []
+        for source_seq, asset_id in enumerate(unique_asset_ids, start=1):
+            asset = assets[asset_id]
+            source = Path(asset.path)
+            if not source.is_file():
+                raise MediaError("项目原素材已移动或删除，无法生成剪映草稿")
+            stem = "DouyinCut_source" if source_seq == 1 else f"DouyinCut_source_{source_seq:02}"
+            if source.suffix.lower() in _UNINDEXED_SOURCE_SUFFIXES:
+                source_copy = resources / f"{stem}.mp4"
+                convert_to_mp4(source, source_copy, settings, checkpoint)
+            else:
+                source_copy = resources / f"{stem}{source.suffix.lower()}"
+                _copy_source(source, source_copy, checkpoint)
+            media = probe(source_copy, settings)
+            base_material = VideoMaterial(
+                str(source_copy),
+                material_name=f"原素材 - {Path(asset.name).stem}",
+                duration=media["duration_us"],
+                ffprobe=settings.ffprobe,
+            )
+            base_material.duration = media["duration_us"]
+            base_material.width = media["width"]
+            base_material.height = media["height"]
+            base_material.path = str(source_copy.resolve())
+            base_material.local_material_id = str(uuid.uuid4())
+            prepared_sources[asset_id] = (source_copy, media, base_material)
+            source_entries.append(_local_media_entry(
+                source_copy,
+                name=f"原素材 - {Path(asset.name).stem}",
+                media_type="video",
+                duration_us=media["duration_us"],
+                width=media["width"],
+                height=media["height"],
+                local_material_id=base_material.local_material_id,
+            ))
+        local_media = [*source_entries, *local_media]
         script.add_track(TrackType.video, "DouyinCut 视频")
-        sources = {
-            index: (source_copy if assets[clip.source_asset_id].id == source_asset.id else Path(assets[clip.source_asset_id].path))
-            for index, clip in enumerate(plan.clips)
-        }
-        outputs = {index: resources / f"DouyinCut_{index + 1:03}.mp4" for index in range(len(plan.clips))}
-        log_paths = {index: settings.data_dir / "logs" / f"{job_id}-jianying-{index}.log" for index in range(len(plan.clips))}
-        rendered_clips = render_plan_clips(
-            plan,
-            assets,
-            settings,
-            sources=sources,
-            outputs=outputs,
-            log_paths=log_paths,
-            checkpoint=checkpoint,
-            progress=progress,
-            progress_total=len(plan.clips) + 1,
-            missing_source_message=lambda idx, _clip, _asset: f"源素材已移动，无法生成第 {idx + 1} 段剪映素材",
-        )
         timeline_cursor = 0
         clip_timeline = []
         tolerance = max(200_000, 2_000_000 // plan.canvas.fps)
-        for index, (clip, media) in enumerate(zip(plan.clips, rendered_clips)):
+        for index, clip in enumerate(plan.clips):
             if checkpoint:
                 checkpoint()
-            output = outputs[index]
-            if abs(media["duration_us"] - clip.duration_us) > tolerance:
+            asset = assets[clip.source_asset_id]
+            _source_copy, media, base_material = prepared_sources[clip.source_asset_id]
+            audio_start_us = media["audio_start_us"] if asset.has_audio else media["video_start_us"]
+            media_start_us = (
+                min(media["video_start_us"], media["audio_start_us"])
+                if asset.has_audio else media["video_start_us"]
+            )
+            stream_offset_us = max(0, audio_start_us - media_start_us)
+            source_start_us = max(0, clip.source_start_us + stream_offset_us)
+            clip_duration_us = min(clip.duration_us, media["duration_us"] - source_start_us)
+            if (
+                source_start_us >= media["duration_us"]
+                or clip_duration_us <= 0
+                or abs(clip_duration_us - clip.duration_us) > tolerance
+            ):
                 raise MediaError(f"第 {index + 1} 段剪映素材时长与方案不一致")
-            material = VideoMaterial(str(output), material_name=f"片段 {index + 1:02}",
-                                     duration=media["duration_us"], ffprobe=settings.ffprobe)
-            material.duration = media["duration_us"]
-            material.path = str(output.resolve())
-            segment = VideoSegment(material, Timerange(timeline_cursor, media["duration_us"]),
-                                   source_timerange=Timerange(0, media["duration_us"]),
-                                   speed=1.0, volume=10 ** (clip.audio_gain_db / 20))
+            # Give each timeline segment its own material_id pointing to the shared full source
+            # file so per-clip adjustments stay isolated while edges can be freely trimmed in Jianying.
+            material = deepcopy(base_material)
+            material.material_id = uuid.uuid4().hex
+            material.material_name = f"片段 {index + 1:02}"
+            segment = VideoSegment(
+                material,
+                Timerange(timeline_cursor, clip_duration_us),
+                source_timerange=Timerange(source_start_us, clip_duration_us),
+                speed=1.0,
+                volume=10 ** (clip.audio_gain_db / 20),
+            )
             script.add_segment(segment, "DouyinCut 视频")
             clip_timeline.append((clip.timeline_start_us, clip.duration_us,
-                                  timeline_cursor, media["duration_us"]))
-            timeline_cursor += media["duration_us"]
+                                  timeline_cursor, clip_duration_us))
+            timeline_cursor += clip_duration_us
+            if progress:
+                progress((index + 1) / (len(plan.clips) + 1))
 
         if plan.subtitles:
             text_track_name = "DouyinCut 字幕"

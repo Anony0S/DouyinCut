@@ -4,7 +4,7 @@ import { duration } from "../../api";
 import type { LivePeriodSource, LiveSession, LiveProductPeriod, LiveMergeResult, LiveSplitResult } from "../../services/liveMonitoring";
 import ConfirmPopover from "../ConfirmPopover.vue";
 import LiveIcon from "./LiveIcon.vue";
-import { formatOffset, productPeriodColor } from "./presentation";
+import { buildSessionProductColors, formatOffset, productPeriodColor } from "./presentation";
 import { activeClipJobStates } from "./presentation";
 import { useTimelineThumbnail, type HoverFrame } from "./useTimelineThumbnail";
 import { timelineThumbnailLayout } from "./timelineThumbnailLayout";
@@ -17,22 +17,106 @@ const props = defineProps<{
   onSplit: (id: string, confirmedMissingSegmentIds: string[], range?: { start: number; end: number }) => Promise<LiveSplitResult>;
   onMerge: (periodIds: string[], confirmedMissingSources?: string[]) => Promise<LiveMergeResult>;
 }>();
-const emit = defineEmits<{ "update:selectedPeriodId": [id: string]; select: [id: string]; "view-source": [segmentId: string, offset: number] }>();
+const emit = defineEmits<{
+  "update:selectedPeriodId": [id: string];
+  "update:merge-period-ids": [ids: string[]];
+  select: [id: string];
+  "view-source": [segmentId: string, offset: number];
+}>();
 const periods = computed(() => [...props.session.product_periods].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)));
 const selected = computed(() => periods.value.find(item => item.id === props.selectedPeriodId));
 const now = ref(Date.now() / 1000);
 const timelineEnd = computed(() => Math.max(props.session.ended ?? now.value, ...periods.value.map(period => period.ended ?? now.value), props.session.started + 1));
 const frozenTimelineEnd = ref<number | null>(null);
+const frozenPeriodEnd = ref<number | null>(null);
 const displayEnd = computed(() => frozenTimelineEnd.value ?? timelineEnd.value);
 const timelineDuration = computed(() => Math.max(1, displayEnd.value - props.session.started));
+const editing = ref(false);
+const rangeStart = ref(0);
+const rangeEnd = ref(0);
+const rangeOverlay = ref<HTMLElement | null>(null);
+const frozenCuttableSeconds = ref<number | null>(null);
+const cuttableSeconds = computed(() => {
+  if (!selected.value) return 0;
+  const sealedEnd = Math.max(selected.value.started, ...selected.value.sources.filter(source => source.state === "ready").map(source => source.end));
+  const lectureEnd = selected.value.ended ?? now.value;
+  const selectionEnd = props.session.status === "recording" ? Math.min(sealedEnd, lectureEnd) : lectureEnd;
+  return Math.max(0, selectionEnd - selected.value.started);
+});
+const selectionLimit = computed(() => frozenCuttableSeconds.value ?? cuttableSeconds.value);
+const isZoomedEdit = computed(() => Boolean(editing.value && selected.value && selectionLimit.value > 0));
+const focusedDuration = computed(() => {
+  if (!selected.value) return 1;
+  const end = frozenPeriodEnd.value ?? Math.max(selected.value.ended ?? displayEnd.value, selected.value.started + selectionLimit.value);
+  return Math.max(1, end - selected.value.started);
+});
+function chooseFocusedTickStep(totalSeconds: number): number {
+  const candidates = [10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600];
+  for (const step of candidates) {
+    if (totalSeconds / step <= 6) return step;
+  }
+  return 3600;
+}
 const scaleTicks = computed(() => {
+  if (isZoomedEdit.value && selected.value) {
+    const total = focusedDuration.value;
+    const step = chooseFocusedTickStep(total);
+    const ticks = [];
+    for (let offset = 0; offset <= total; offset += step) {
+      if (offset > 0 && offset < total && (total - offset) / total < 0.08) continue;
+      ticks.push({
+        offset,
+        left: `${offset / total * 100}%`,
+        label: formatOffset(selected.value.started + offset, props.session.started),
+      });
+    }
+    return ticks;
+  }
   const ticks = [];
   for (let offset = 0; offset <= timelineDuration.value; offset += 20 * 60) {
     ticks.push({ offset, left: `${offset / timelineDuration.value * 100}%`, label: formatOffset(offset, 0) });
   }
   return ticks;
 });
-const hasPartialScaleInterval = computed(() => timelineDuration.value % (20 * 60) !== 0);
+const hasPartialScaleInterval = computed(() => {
+  if (isZoomedEdit.value && selected.value) {
+    const total = focusedDuration.value;
+    const step = chooseFocusedTickStep(total);
+    return total % step !== 0;
+  }
+  return timelineDuration.value % (20 * 60) !== 0;
+});
+const scaleEndLabel = computed(() => {
+  if (isZoomedEdit.value && selected.value) {
+    return formatOffset(selected.value.started + focusedDuration.value, props.session.started);
+  }
+  return formatOffset(displayEnd.value, props.session.started);
+});
+const splitPeriodIds = computed(() => {
+  const ids = new Set<string>();
+  for (const period of periods.value) {
+    if (period.sources.some(source => ["completed", "importing", "imported"].includes(source.clip_status || ""))) {
+      ids.add(period.id);
+    }
+  }
+  for (const clip of props.session.product_clips ?? []) {
+    if (clip.status === "failed") continue;
+    if (clip.period_id) ids.add(clip.period_id);
+    for (const source of clip.source_periods ?? []) ids.add(source.id);
+  }
+  return ids;
+});
+const sameProductPeriods = computed(() => {
+  if (!selected.value) return [];
+  return periods.value.filter(period => period.promotion_id === selected.value!.promotion_id);
+});
+const sameProductCount = computed(() => sameProductPeriods.value.length);
+const allSameProductMerged = computed(() => sameProductPeriods.value.length > 1
+  && sameProductPeriods.value.every(period => props.mergePeriodIds.includes(period.id)));
+function toggleSelectAllSameProduct() {
+  if (props.busy || sameProductPeriods.value.length < 2) return;
+  emit("update:merge-period-ids", allSameProductMerged.value ? [] : sameProductPeriods.value.map(period => period.id));
+}
 const hover = ref<HoverFrame | null>(null);
 const context = ref<{ periodId: string; at: number; x: number; y: number } | null>(null);
 const contextButton = ref<HTMLButtonElement | null>(null);
@@ -78,6 +162,7 @@ function viewContextSource() {
   closeContext();
 }
 const { image: hoverImage, message: hoverMessage } = useTimelineThumbnail(() => props.session.id, hover);
+const hoverPeriod = computed(() => hover.value ? periods.value.find(item => item.id === hover.value!.periodId) ?? null : null);
 const imageSize = ref({ url: "", width: 240, height: 135 });
 const previewLayout = computed(() => {
   if (!hover.value) return {};
@@ -100,6 +185,10 @@ function positionAtPointer(event: MouseEvent) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   if (rect.width <= 0) return;
   const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  if (isZoomedEdit.value && selected.value) {
+    const at = selected.value.started + ratio * focusedDuration.value;
+    return { at, period: selected.value, rect };
+  }
   const at = props.session.started + ratio * timelineDuration.value;
   const period = periods.value.find(item => item.started <= at && at < (item.ended ?? now.value));
   return { at, period, rect };
@@ -115,11 +204,6 @@ function previewAtPointer(event: PointerEvent) {
   hover.value = { periodId: period.id, at: frameAt, key: `${period.id}:${source?.segment_id}:${frameAt}:${source?.state}`, message, anchor: { x: event.clientX, top: rect.top, bottom: rect.bottom, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight } };
 }
 const selectedColor = computed(() => selected.value ? colorFor(selected.value) : "var(--color-primary)");
-const editing = ref(false);
-const rangeStart = ref(0);
-const rangeEnd = ref(0);
-const rangeOverlay = ref<HTMLElement | null>(null);
-const frozenCuttableSeconds = ref<number | null>(null);
 const activeDrag = ref<{
   edge: "start" | "end" | "range";
   pointerId: number;
@@ -132,14 +216,6 @@ const pending = ref(false);
 const missing = ref<LivePeriodSource[]>([]);
 const availableCount = ref(0);
 const selectedDuration = computed(() => Math.max(0, rangeEnd.value - rangeStart.value));
-const cuttableSeconds = computed(() => {
-  if (!selected.value) return 0;
-  const sealedEnd = Math.max(selected.value.started, ...selected.value.sources.filter(source => source.state === "ready").map(source => source.end));
-  const lectureEnd = selected.value.ended ?? now.value;
-  const selectionEnd = props.session.status === "recording" ? Math.min(sealedEnd, lectureEnd) : lectureEnd;
-  return Math.max(0, selectionEnd - selected.value.started);
-});
-const selectionLimit = computed(() => frozenCuttableSeconds.value ?? cuttableSeconds.value);
 const splitting = computed(() => Boolean(selected.value?.clip_job && activeClipJobStates.has(selected.value.clip_job.state)));
 const merging = ref(false);
 const mergeMissing = ref<Array<LivePeriodSource & { period_id: string }>>([]);
@@ -160,12 +236,14 @@ const splitMessage = computed(() => missing.value.map(source => "录制文件 " 
 let disposed = false;
 const clock = setInterval(() => { now.value = Date.now() / 1000; }, 1000);
 onUnmounted(() => { disposed = true; clearInterval(clock); });
-watch(() => props.session.id, () => { closeContext(); hover.value = null; editing.value = false; frozenTimelineEnd.value = null; frozenCuttableSeconds.value = null; emit("update:selectedPeriodId", ""); });
-watch(() => props.selectedPeriodId, () => { editing.value = false; frozenTimelineEnd.value = null; frozenCuttableSeconds.value = null; });
+watch(() => props.session.id, () => { closeContext(); hover.value = null; editing.value = false; frozenTimelineEnd.value = null; frozenPeriodEnd.value = null; frozenCuttableSeconds.value = null; emit("update:selectedPeriodId", ""); });
+watch(() => props.selectedPeriodId, () => { editing.value = false; frozenTimelineEnd.value = null; frozenPeriodEnd.value = null; frozenCuttableSeconds.value = null; });
 watch(() => props.mergePeriodIds, () => { mergeMissing.value = []; }, { deep: true });
 
+const productColors = computed(() => buildSessionProductColors(props.session.product_periods));
+
 function colorFor(period: LiveProductPeriod) {
-  return productPeriodColor(period.promotion_id);
+  return productColors.value.get(period.promotion_id) ?? productPeriodColor(period.promotion_id);
 }
 function periodStyle(period: LiveProductPeriod) {
   const left = Math.max(0, (period.started - props.session.started) / timelineDuration.value * 100);
@@ -173,15 +251,56 @@ function periodStyle(period: LiveProductPeriod) {
   return { left: left + "%", width: Math.min(width, 100 - left) + "%", "--period-color": colorFor(period) };
 }
 function rangeStyle() {
-  if (!selected.value || cuttableSeconds.value <= 0) return {};
-  const left = Math.max(0, (selected.value.started - props.session.started) / timelineDuration.value * 100);
+  if (!selected.value || selectionLimit.value <= 0) return {};
+  const width = Math.min(100, Math.max(0.3, selectionLimit.value / focusedDuration.value * 100));
   return {
-    left: left + "%",
-    width: Math.min(Math.max(0.3, cuttableSeconds.value / timelineDuration.value * 100), 100 - left) + "%",
+    left: "0%",
+    width: width + "%",
     "--period-color": selectedColor.value,
   };
 }
-function choose(period: LiveProductPeriod) {
+function focusedSealedWidth() {
+  return Math.min(100, Math.max(0, selectionLimit.value / focusedDuration.value * 100)) + "%";
+}
+function periodTitle(period: LiveProductPeriod) {
+  const name = period.product_name || ("商品 " + period.promotion_id);
+  const span = formatOffset(period.started, props.session.started) + "–" + (period.ended === null ? "至今" : formatOffset(period.ended, props.session.started));
+  const parts = [name, span];
+  if (splitPeriodIds.value.has(period.id)) parts.push("已切分");
+  if (selected.value && period.promotion_id === selected.value.promotion_id && sameProductCount.value > 1) {
+    parts.push(props.mergePeriodIds.includes(period.id) ? "已加入多选合并（按住 Ctrl 点击取消）" : "按住 Ctrl 点击可多选合并");
+  }
+  return parts.join(" · ");
+}
+function choose(period: LiveProductPeriod, event?: MouseEvent) {
+  if (event && (event.ctrlKey || event.metaKey)) {
+    if (selected.value && period.promotion_id === selected.value.promotion_id) {
+      if (sameProductCount.value < 2) return;
+      const current = new Set(
+        props.mergePeriodIds.filter(id => periods.value.some(item => item.id === id && item.promotion_id === period.promotion_id)),
+      );
+      if (!current.size && period.id !== selected.value.id) {
+        current.add(selected.value.id);
+      }
+      if (current.has(period.id)) {
+        current.delete(period.id);
+      } else {
+        current.add(period.id);
+      }
+      const orderedIds = periods.value.filter(item => current.has(item.id)).map(item => item.id);
+      emit("update:merge-period-ids", orderedIds);
+      if (period.id === selected.value.id && !current.has(period.id) && orderedIds.length) {
+        emit("update:selectedPeriodId", orderedIds[0]);
+      } else if (current.has(period.id)) {
+        emit("select", period.id);
+      }
+      return;
+    }
+    emit("update:merge-period-ids", []);
+    emit("update:selectedPeriodId", period.id);
+    emit("select", period.id);
+    return;
+  }
   const id = props.selectedPeriodId === period.id ? "" : period.id;
   emit("update:selectedPeriodId", id);
   if (id) emit("select", id);
@@ -192,6 +311,11 @@ function beginSplit() {
   rangeEnd.value = Math.min(cuttableSeconds.value, 20 * 60);
   frozenTimelineEnd.value = timelineEnd.value;
   frozenCuttableSeconds.value = cuttableSeconds.value;
+  frozenPeriodEnd.value = Math.max(
+    selected.value.ended ?? timelineEnd.value,
+    selected.value.started + cuttableSeconds.value,
+    selected.value.started + 1,
+  );
   editing.value = true;
 }
 function setStart(value: number) { rangeStart.value = Math.max(0, Math.min(value, rangeEnd.value - 1)); }
@@ -267,7 +391,7 @@ function keyHandle(event: KeyboardEvent, edge: "start" | "end") {
   if (edge === "start") setStart(value);
   else setEnd(value);
 }
-function cancelSplit() { editing.value = false; frozenTimelineEnd.value = null; frozenCuttableSeconds.value = null; }
+function cancelSplit() { editing.value = false; frozenTimelineEnd.value = null; frozenPeriodEnd.value = null; frozenCuttableSeconds.value = null; }
 async function mergeSelectedPeriods(confirmedMissingSources: string[] = []) {
   if (!mergeSelected.value || merging.value || props.busy) return;
   merging.value = true;
@@ -303,6 +427,7 @@ async function submit(confirmed: string[], open?: (anchor: { currentTarget: Even
     }
     editing.value = false;
     frozenTimelineEnd.value = null;
+    frozenPeriodEnd.value = null;
     frozenCuttableSeconds.value = null;
   } finally {
     pending.value = false;
@@ -315,6 +440,7 @@ async function confirmPartial() {
   if (result.state === "confirmation_required") throw new Error("来源发生变化，请确认更新后的缺失媒体块");
   editing.value = false;
   frozenTimelineEnd.value = null;
+  frozenPeriodEnd.value = null;
   frozenCuttableSeconds.value = null;
 }
 </script>
@@ -322,9 +448,25 @@ async function confirmPartial() {
 <template>
   <section class="live-product-rail" aria-label="商品讲解轨">
     <div class="live-product-rail-heading">
-      <div class="live-product-rail-label"><LiveIcon name="clock" /><strong>商品讲解</strong><span>{{ periods.length }} 段</span></div>
-      <div v-if="selected" class="live-product-rail-actions">
+      <div class="live-product-rail-label">
+        <LiveIcon name="clock" /><strong>商品讲解</strong><span>{{ periods.length }} 段</span>
+        <span v-if="isZoomedEdit" class="badge badge-xs badge-soft badge-primary">已放大当前讲解</span>
+      </div>
+      <div v-if="selected" class="live-product-rail-actions" :class="{ 'is-editing': editing }">
+        <span class="live-product-rail-dot" :style="{ backgroundColor: selectedColor }" aria-hidden="true" />
         <span class="live-product-rail-selected-name">{{ selected.product_name || ("商品 " + selected.promotion_id) }}</span>
+        <button
+          v-if="!editing && sameProductCount > 1"
+          type="button"
+          class="btn btn-xs h-5 min-h-0 px-2 text-[11px]! font-medium"
+          :class="allSameProductMerged ? 'btn-primary btn-soft' : 'btn-ghost border border-base-300'"
+          :disabled="busy || merging || splitting"
+          :aria-pressed="allSameProductMerged"
+          :title="allSameProductMerged ? '点击取消全选同商品合并' : '点击一键全选本场同商品全部讲解加入合并，或按住 Ctrl 单独增减'"
+          @click="toggleSelectAllSameProduct"
+        >
+          {{ allSameProductMerged ? `已全选 ${sameProductCount} 次` : `本场 ${sameProductCount} 次 · 全选` }}
+        </button>
         <span v-if="!editing && splitDisabledReason" class="live-product-rail-hint" role="status">{{ splitDisabledReason }}</span>
         <button v-if="!editing" type="button" class="btn btn-primary btn-sm"
           :disabled="splitting || merging || !!splitDisabledReason"
@@ -353,7 +495,7 @@ async function confirmPartial() {
         只合并可用来源
       </button>
     </div>
-    <div class="live-product-rail-track" role="group" aria-label="选择商品讲解区间" @contextmenu="openContext" @pointermove="previewAtPointer" @pointerleave="hover = null" @pointercancel="hover = null">
+    <div class="live-product-rail-track" :class="{ 'has-selection': Boolean(selected) && !isZoomedEdit, 'is-zoomed-edit': isZoomedEdit }" role="group" aria-label="选择商品讲解区间" @contextmenu="openContext" @pointermove="previewAtPointer" @pointerleave="hover = null" @pointercancel="hover = null">
       <Teleport to="body">
       <ul v-if="context" ref="contextMenu" class="menu menu-sm fixed z-[90] w-64 max-w-[calc(100vw-1rem)] rounded-box border border-base-300 bg-base-100 text-base-content shadow-lg" :style="{ left: context.x + 'px', top: context.y + 'px' }" aria-label="片段操作" @contextmenu.prevent>
         <li class="menu-title">{{ formatOffset(context.at, session.started) }}</li>
@@ -366,20 +508,47 @@ async function confirmPartial() {
           <img v-if="hoverImage" :src="hoverImage" alt="鼠标所在时间的录制画面" @load="frameLoaded" />
           <span v-else class="text-neutral-content">{{ hoverMessage }}</span>
         </div>
-        <time class="px-2 py-1 text-xs tabular-nums">{{ formatOffset(hover.at, session.started) }}</time>
+        <div class="live-product-hover-footer">
+          <time class="text-xs tabular-nums">{{ formatOffset(hover.at, session.started) }}</time>
+          <template v-if="hoverPeriod">
+            <span class="live-product-hover-dot" :style="{ backgroundColor: colorFor(hoverPeriod) }" aria-hidden="true" />
+            <span class="live-product-hover-name">{{ hoverPeriod.product_name || ("商品 " + hoverPeriod.promotion_id) }}</span>
+          </template>
+        </div>
       </div>
       </Teleport>
-      <button v-for="period in periods" :key="period.id" type="button" class="live-product-rail-period" :class="{ 'is-selected': period.id === selectedPeriodId }" :style="periodStyle(period)" :title="(period.product_name || ('商品 ' + period.promotion_id)) + ' · ' + formatOffset(period.started, session.started) + '–' + (period.ended === null ? '至今' : formatOffset(period.ended, session.started))" :aria-label="'选择商品讲解 ' + (period.product_name || period.promotion_id) + '，' + formatOffset(period.started, session.started) + ' 至 ' + (period.ended === null ? '至今' : formatOffset(period.ended, session.started))" :aria-pressed="period.id === selectedPeriodId" @click="choose(period)" />
-      <div v-if="editing && selected && cuttableSeconds > 0" ref="rangeOverlay" class="live-product-range-overlay" :style="rangeStyle()">
+      <template v-if="!isZoomedEdit">
+        <button
+          v-for="period in periods"
+          :key="period.id"
+          type="button"
+          class="live-product-rail-period"
+          :class="{
+            'is-selected': period.id === selectedPeriodId,
+            'is-same-product': Boolean(selected && period.id !== selectedPeriodId && period.promotion_id === selected.promotion_id),
+            'is-merge-selected': props.mergePeriodIds.includes(period.id),
+            'is-split': splitPeriodIds.has(period.id),
+          }"
+          :style="periodStyle(period)"
+          :title="periodTitle(period)"
+          :aria-label="'选择商品讲解 ' + (period.product_name || period.promotion_id) + '，' + formatOffset(period.started, session.started) + ' 至 ' + (period.ended === null ? '至今' : formatOffset(period.ended, session.started)) + (splitPeriodIds.has(period.id) ? '，已切分' : '')"
+          :aria-pressed="period.id === selectedPeriodId || props.mergePeriodIds.includes(period.id)"
+          @click="choose(period, $event)"
+        />
+      </template>
+      <div v-else class="live-product-focused-bar" :style="{ '--period-color': selectedColor }" aria-hidden="true">
+        <span class="live-product-focused-sealed" :style="{ width: focusedSealedWidth() }" />
+      </div>
+      <div v-if="isZoomedEdit && selected" ref="rangeOverlay" class="live-product-range-overlay" :style="rangeStyle()">
         <div class="live-product-range-fill" :style="{ left: (rangeStart / selectionLimit * 100) + '%', width: ((rangeEnd - rangeStart) / selectionLimit * 100) + '%' }" @pointerdown.prevent="startRangeDrag" @pointermove="updateRangeFromPointer" @pointerup="endDrag($event, 'range')" @pointercancel="endDrag($event, 'range')" @lostpointercapture="endDrag($event, 'range')" />
         <button type="button" class="live-product-range-handle" :class="{ 'is-snapped': activeDrag?.edge === 'start' && activeDrag.snapped }" :style="handleStyle('start')" role="slider" tabindex="0" aria-label="切分起点" :aria-valuemin="0" :aria-valuemax="Math.max(0, rangeEnd - 1)" :aria-valuenow="rangeStart" :aria-valuetext="formatOffset(selected.started + rangeStart, session.started)" @pointerdown.prevent="startDrag($event, 'start')" @pointermove="updateFromPointer($event, 'start')" @pointerup="endDrag($event, 'start')" @pointercancel="endDrag($event, 'start')" @lostpointercapture="endDrag($event, 'start')" @keydown="keyHandle($event, 'start')" />
         <button type="button" class="live-product-range-handle" :class="{ 'is-snapped': activeDrag?.edge === 'end' && activeDrag.snapped }" :style="handleStyle('end')" role="slider" tabindex="0" aria-label="切分终点" :aria-valuemin="rangeStart + 1" :aria-valuemax="selectionLimit" :aria-valuenow="rangeEnd" :aria-valuetext="formatOffset(selected.started + rangeEnd, session.started)" @pointerdown.prevent="startDrag($event, 'end')" @pointermove="updateFromPointer($event, 'end')" @pointerup="endDrag($event, 'end')" @pointercancel="endDrag($event, 'end')" @lostpointercapture="endDrag($event, 'end')" @keydown="keyHandle($event, 'end')" />
       </div>
     </div>
-    <div class="live-product-rail-scale" :class="{ 'has-partial-interval': hasPartialScaleInterval }" aria-label="场次累计时间，每二十分钟一格">
-      <span v-for="tick in scaleTicks" :key="tick.offset" class="live-product-rail-tick" :class="{ 'is-end': tick.offset === timelineDuration }" :style="{ left: tick.left }"><span>{{ tick.label }}</span></span>
-      <span v-if="hasPartialScaleInterval" class="live-product-rail-scale-end">{{ formatOffset(displayEnd, session.started) }}</span>
+    <div class="live-product-rail-scale" :class="{ 'has-partial-interval': hasPartialScaleInterval }" :aria-label="isZoomedEdit ? '当前讲解时间刻度' : '场次累计时间，每二十分钟一格'">
+      <span v-for="tick in scaleTicks" :key="tick.offset" class="live-product-rail-tick" :class="{ 'is-end': tick.offset === (isZoomedEdit ? focusedDuration : timelineDuration) }" :style="{ left: tick.left }"><span>{{ tick.label }}</span></span>
+      <span v-if="hasPartialScaleInterval" class="live-product-rail-scale-end">{{ scaleEndLabel }}</span>
     </div>
-    <p v-if="editing && selected" class="live-product-rail-note">拖动两端选择范围；范围限制在已封存内容内，最短 1 秒。</p>
+    <p v-if="isZoomedEdit" class="live-product-rail-note">已放大当前讲解以便精调；拖动两端或中段选择范围，确认或取消后恢复整场视图。</p>
   </section>
 </template>

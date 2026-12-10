@@ -577,6 +577,7 @@ onDeactivated(() => {
             :merge-period-ids="mergePeriodIds"
             :on-split="splitPeriod"
             :on-merge="(ids, missing) => mergePeriods(selectedSession!.id, ids, missing)"
+            @update:merge-period-ids="mergePeriodIds = $event"
             @view-source="viewSource"
             @select="focusPeriod" />
           <section v-else class="live-product-rail live-product-rail-empty" aria-label="商品讲解轨">

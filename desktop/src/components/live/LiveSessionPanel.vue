@@ -12,6 +12,7 @@ import {
   listenerNames,
   periodPlatformBadge,
   productClipBadge,
+  buildSessionProductColors,
   productPeriodColor,
 } from "./presentation";
 
@@ -84,10 +85,20 @@ const periods = computed(() =>
     (a, b) => Number(b.ended === null) - Number(a.ended === null) || b.started - a.started || b.id.localeCompare(a.id),
   ),
 );
+const chronologicalPeriods = computed(() =>
+  [...props.session.product_periods].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)),
+);
+const latestPeriodId = computed(() => periods.value[0]?.id ?? "");
+const onlySelectedProduct = ref(false);
 const periodsWithBadges = computed(() =>
   periods.value.map(period => ({ period, platformBadge: periodPlatformBadge(period.platform_product) })),
 );
 const selectedPeriod = computed(() => props.session.product_periods.find(period => period.id === props.selectedPeriodId));
+const visiblePeriodsWithBadges = computed(() => {
+  if (!onlySelectedProduct.value || !selectedPeriod.value) return periodsWithBadges.value;
+  const key = periodMergeKey(selectedPeriod.value);
+  return periodsWithBadges.value.filter(({ period }) => periodMergeKey(period) === key);
+});
 const sortedClips = computed(() => {
   const clips = [...props.session.product_clips];
   if (clipSortMode.value === "timeline") {
@@ -148,10 +159,16 @@ const mergeCandidates = computed(() => selectedPeriod.value
   ? periods.value.filter(period => periodMergeKey(period) === periodMergeKey(selectedPeriod.value!))
   : []);
 const mergeCandidateIds = computed(() => new Set(mergeCandidates.value.map(period => period.id)));
+watch(() => props.session.id, () => {
+  onlySelectedProduct.value = false;
+});
 watch(() => props.selectedPeriodId, periodId => {
   const promotionId = props.session.product_periods.find(period => period.id === periodId)?.promotion_id;
   if (props.mergePeriodIds.some(id => props.session.product_periods.find(period => period.id === id)?.promotion_id !== promotionId)) {
     emit("update:merge-period-ids", []);
+  }
+  if (!periodId || mergeCandidates.value.length <= 1) {
+    onlySelectedProduct.value = false;
   }
 });
 function toggleMergePeriod(periodId: string, checked: boolean) {
@@ -159,6 +176,32 @@ function toggleMergePeriod(periodId: string, checked: boolean) {
     ? [...new Set([...props.mergePeriodIds, periodId])]
     : props.mergePeriodIds.filter(id => id !== periodId);
   emit("update:merge-period-ids", ids);
+}
+function onPeriodRowClick(period: LiveProductPeriod, event: MouseEvent) {
+  if (event.ctrlKey || event.metaKey) {
+    if (selectedPeriod.value && periodMergeKey(period) === periodMergeKey(selectedPeriod.value)) {
+      if (mergeCandidates.value.length < 2) return;
+      const current = new Set(props.mergePeriodIds.filter(id => mergeCandidateIds.value.has(id)));
+      if (!current.size && period.id !== selectedPeriod.value.id) {
+        current.add(selectedPeriod.value.id);
+      }
+      if (current.has(period.id)) {
+        current.delete(period.id);
+      } else {
+        current.add(period.id);
+      }
+      const orderedIds = chronologicalPeriods.value.filter(item => current.has(item.id)).map(item => item.id);
+      emit("update:merge-period-ids", orderedIds);
+      if (period.id === selectedPeriod.value.id && !current.has(period.id) && orderedIds.length) {
+        emit("select-period", orderedIds[0]);
+      }
+      return;
+    }
+    emit("update:merge-period-ids", []);
+    emit("select-period", period.id);
+    return;
+  }
+  emit("select-period", period.id);
 }
 function splitSummary(period: LiveProductPeriod) {
   const generated = period.sources.filter(source => ["completed", "importing", "imported"].includes(source.clip_status || "")).length;
@@ -177,8 +220,9 @@ async function selectClipPeriod(periodId: string) {
   await nextTick();
   document.getElementById(`live-period-${periodId}`)?.scrollIntoView({ block: "nearest" });
 }
+const productColors = computed(() => buildSessionProductColors(props.session.product_periods));
 function productColorStyle(promotionId: string) {
-  return { "--period-color": productPeriodColor(promotionId) };
+  return { "--period-color": productColors.value.get(promotionId) ?? productPeriodColor(promotionId) };
 }
 const listenerStatus = computed(
   () => props.session.product_listener?.status || "",
@@ -257,18 +301,35 @@ const listenerNote = computed(() => {
           重试商品连接
         </button>
         <div class="live-subheading">
-          <span>讲解列表</span>
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-base-content">讲解列表</span>
+            <button
+              v-if="selectedPeriod && mergeCandidates.length > 1"
+              type="button"
+              class="btn btn-xs h-5 min-h-0 px-2 text-[11px]!"
+              :class="onlySelectedProduct ? 'btn-primary' : 'btn-ghost border border-base-300'"
+              :aria-pressed="onlySelectedProduct"
+              title="仅展示当前选中商品在本场的全部讲解"
+              @click="onlySelectedProduct = !onlySelectedProduct">
+              只看同商品 ({{ mergeCandidates.length }})
+            </button>
+          </div>
           <slot name="catalog" />
         </div>
-        <div v-if="periodsWithBadges.length" class="live-product-event-list">
+        <div v-if="visiblePeriodsWithBadges.length" class="live-product-event-list">
           <article
-            v-for="({ period, platformBadge }, index) in periodsWithBadges"
+            v-for="({ period, platformBadge }) in visiblePeriodsWithBadges"
             :id="`live-period-${period.id}`"
             :key="period.id"
             class="live-product-event"
-            :class="{ 'is-latest': index === 0, 'is-selected': period.id === selectedPeriodId }"
+            :class="{
+              'is-latest': period.id === latestPeriodId,
+              'is-selected': period.id === selectedPeriodId,
+              'is-same-product': Boolean(selectedPeriod && period.id !== selectedPeriodId && period.promotion_id === selectedPeriod.promotion_id),
+              'is-merge-selected': props.mergePeriodIds.includes(period.id),
+            }"
             :style="productColorStyle(period.promotion_id)"
-            @click="$emit('select-period', period.id)">
+            @click="onPeriodRowClick(period, $event)">
             <div class="live-event-marker">
               <i></i>
               <span></span>
@@ -280,7 +341,7 @@ const listenerNote = computed(() => {
                   {{ period.ended === null ? "至今" : formatOffset(period.ended, session.started) }}
                 </time>
                 <span v-if="period.ended === null" class="badge badge-soft badge-info badge-xs">正在讲解</span>
-                <span v-else-if="index === 0">最近讲解</span>
+                <span v-else-if="period.id === latestPeriodId">最近讲解</span>
                 <span v-if="period.ended !== null">{{ duration(Math.max(0, period.ended - period.started) * 1000000) }}</span>
               </div>
               <div class="flex items-center gap-4">

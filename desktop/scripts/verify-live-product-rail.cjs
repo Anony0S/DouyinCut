@@ -72,7 +72,10 @@ const load = file => {
   const module = { exports: {} }
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'module', 'exports', code)((name) => {
-    if (name === '../../api') return { apiRequest: async () => { previewRequests++; return new Response(new Blob(['frame'], { type: 'image/jpeg' })) } }
+    if (name === '../../api') return {
+      apiRequest: async () => { previewRequests++; return new Response(new Blob(['frame'], { type: 'image/jpeg' })) },
+      duration: us => `${Math.floor(us / 60_000_000)}:${String(Math.floor((us / 1_000_000) % 60)).padStart(2, '0')}`,
+    }
     if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {} }
     if (name.endsWith('.css')) return {}
     if (!name.startsWith('.')) return require(name)
@@ -84,11 +87,37 @@ const load = file => {
 }
 
 async function verify() {
-  const { productPeriodColor } = load(path.join(src, 'components/live/presentation.ts'))
+  const { buildSessionProductColors, productPeriodColor } = load(path.join(src, 'components/live/presentation.ts'))
   const expectedColor = productPeriodColor(session.product_periods[0].promotion_id)
   assert.equal(productPeriodColor('product'), expectedColor, 'a product keeps the same color across views and renders')
-  const distinctColors = new Set(Array.from({ length: 30 }, (_, index) => productPeriodColor(`product-${index}`)))
-  assert.ok(distinctColors.size >= 29, 'many product IDs receive distinct colors without a small repeating palette')
+  const distinctColors = new Set(Array.from({ length: 30 }, (_, index) => productPeriodColor(`3742819042158239${String(index).padStart(3, '0')}`)))
+  assert.ok(distinctColors.size >= 29, 'many sequential numeric product IDs receive distinct colors without a small repeating palette')
+
+  const parseHue = color => {
+    const match = /oklch\([\d.]+\s+[\d.]+\s+([\d.]+)\)/.exec(color)
+    assert.ok(match, `expected oklch color, got: ${color}`)
+    return Number(match[1])
+  }
+  const hueGap = (a, b) => {
+    const diff = Math.abs((((a - b) % 360) + 360) % 360)
+    return Math.min(diff, 360 - diff)
+  }
+  const manyPeriods = Array.from({ length: 24 }, (_, index) => ({
+    id: `p-${index}`,
+    promotion_id: `3742819042158239${String(index < 20 ? index : index % 5).padStart(3, '0')}`,
+    started: 1000 + index * 120,
+  }))
+  const sessionColors = buildSessionProductColors(manyPeriods)
+  assert.equal(sessionColors.size, 20, 'each distinct product in a session gets its own entry')
+  assert.equal(new Set(sessionColors.values()).size, 20, 'all 20 distinct products in a session receive unique colors')
+  for (let i = 1; i < manyPeriods.length; i++) {
+    const prevId = manyPeriods[i - 1].promotion_id
+    const curId = manyPeriods[i].promotion_id
+    if (prevId !== curId) {
+      const gap = hueGap(parseHue(sessionColors.get(prevId)), parseHue(sessionColors.get(curId)))
+      assert.ok(gap >= 40, `adjacent different products should keep distinct hues, got ${gap.toFixed(1)}° between ${prevId} and ${curId}`)
+    }
+  }
   const { default: Component } = load(path.join(src, 'components/live/LiveProductTimeline.vue'))
   const mergeProps = { mergePeriodIds: [], onMerge: async () => ({ state: 'noop', message: 'done' }) }
   const root = makeNode('root')
@@ -103,7 +132,7 @@ async function verify() {
     await settle()
     const periodButton = all(root, element => element.props.class?.includes('live-product-rail-period'))[0]
     assert.equal(periodButton.props.style['--period-color'], expectedColor, 'the rail uses the shared product color mapping')
-    const track = all(root, element => element.props.class === 'live-product-rail-track')[0]
+    const track = all(root, element => element.props.class?.includes('live-product-rail-track'))[0]
     await track.props.onContextmenu({ currentTarget: track, clientX: 600, clientY: 795, preventDefault() {} })
     await settle()
     let menu = all(teleportBody, element => element.props['aria-label'] === '片段操作')[0]
@@ -141,6 +170,8 @@ async function verify() {
     assert.equal(preview.props.style['--preview-image-height'], '270px', 'portrait preview uses the available vertical space')
     assert.ok(parseFloat(preview.props.style.width) < 160, 'portrait preview has a portrait width')
     assert.equal(all(teleportBody, element => element.type === 'time')[0].text, '00:50', 'pointer maps to the session-relative time')
+    assert.ok(all(teleportBody, element => element.props.class === 'live-product-hover-name' && element.text === '商品').length, 'hover preview footer displays the hovered product name')
+    assert.ok(all(teleportBody, element => element.props.class === 'live-product-hover-dot' && element.props.style?.backgroundColor === expectedColor).length, 'hover preview footer displays the product color dot')
     track.props.onPointerleave()
     await settle()
     assert.equal(all(teleportBody, element => element.props.role === 'tooltip').length, 0)
@@ -245,6 +276,9 @@ async function verify() {
     await splitButton.props.onClick()
     await settle()
     const overlay = all(longRoot, element => element.props.class === 'live-product-range-overlay')[0]
+    assert.equal(overlay.props.style.left, '0%', 'zoomed split mode anchors the selected period at track start')
+    assert.equal(overlay.props.style.width, '100%', 'zoomed split mode expands a fully sealed period to full track width')
+    assert.ok(all(longRoot, element => element.text.includes('已放大当前讲解')).length, 'zoomed split mode displays a focused indicator badge')
     const fill = all(overlay, element => element.props.class === 'live-product-range-fill')[0]
     const handles = all(overlay, element => element.props.role === 'slider')
     assert.equal(handles[0].props['aria-valuenow'], 0)
@@ -307,6 +341,106 @@ async function verify() {
     assert.equal(handles[1].props.style.left, '100%')
   } finally {
     endedApp.unmount()
+  }
+
+  // Verify same-product multi-occurrence highlighting, split indicator, and zoomed hover mapping.
+  const multiSession = {
+    id: 'multi-session', started: 1000, ended: 1000 + 4 * 3600, status: 'stopped',
+    product_clips: [{ id: 'clip-1', period_id: 'p-1', promotion_id: 'promo-a', status: 'completed', source_periods: [] }],
+    product_periods: [
+      {
+        id: 'p-1', session_id: 'multi-session', promotion_id: 'promo-a', product_name: '商品A',
+        started: 1000, ended: 1360, mapping_error: '', clip_job: null,
+        sources: [{ segment_id: 's-1', segment_index: 1, state: 'ready', start: 1000, end: 1360, clip_status: 'completed' }],
+      },
+      {
+        id: 'p-2', session_id: 'multi-session', promotion_id: 'promo-b', product_name: '商品B',
+        started: 1360, ended: 1720, mapping_error: '', clip_job: null,
+        sources: [{ segment_id: 's-1', segment_index: 1, state: 'ready', start: 1360, end: 1720 }],
+      },
+      {
+        id: 'p-3', session_id: 'multi-session', promotion_id: 'promo-a', product_name: '商品A',
+        started: 5000, ended: 5360, mapping_error: '', clip_job: null,
+        sources: [{ segment_id: 's-2', segment_index: 2, state: 'ready', start: 5000, end: 5360 }],
+      },
+    ],
+  }
+  const multiRoot = makeNode('root')
+  const emittedMerges = []
+  const multiState = vue.reactive({ selectedPeriodId: 'p-1', mergePeriodIds: [] })
+  const multiApp = renderer.createApp({
+    render: () => vue.h(Component, {
+      ...mergeProps,
+      session: multiSession,
+      selectedPeriodId: multiState.selectedPeriodId,
+      mergePeriodIds: multiState.mergePeriodIds,
+      busy: false,
+      onSplit: async () => ({ state: 'noop', message: 'done' }),
+      'onUpdate:selectedPeriodId': id => { multiState.selectedPeriodId = id },
+      'onUpdate:mergePeriodIds': ids => { multiState.mergePeriodIds = ids; emittedMerges.push([...ids]) },
+    }),
+  })
+  multiApp.mount(multiRoot)
+  try {
+    await settle()
+    const railButtons = all(multiRoot, element => element.props.class?.includes('live-product-rail-period'))
+    assert.equal(railButtons.length, 3)
+    assert.ok(railButtons[0].props.class.includes('is-selected') && railButtons[0].props.class.includes('is-split'), 'split period shows the split indicator class')
+    assert.equal(railButtons[1].props.class.includes('is-same-product'), false, 'different product is not marked as same-product')
+    assert.ok(railButtons[2].props.class.includes('is-same-product'), 'other occurrences of the selected product are highlighted on the rail')
+    assert.ok(all(multiRoot, element => element.text.includes('本场 2 次')).length, 'header shows total occurrence count for repeated products')
+
+    // Clicking the repeated-count pill toggles selecting all same-product occurrences for merging.
+    const selectAllBtn = all(multiRoot, element => element.type === 'button' && all(element, n => n.text.includes('本场 2 次')).length > 0)[0]
+    assert.ok(selectAllBtn, 'repeated-count pill is an interactive button')
+    selectAllBtn.props.onClick()
+    await settle()
+    assert.deepEqual(multiState.mergePeriodIds, ['p-1', 'p-3'], 'clicking repeated-count button selects all occurrences of that product')
+    assert.ok(all(multiRoot, element => element.text.includes('已全选 2 次')).length, 'button updates label when all occurrences are selected')
+    selectAllBtn.props.onClick()
+    await settle()
+    assert.deepEqual(multiState.mergePeriodIds, [], 'clicking again clears all-selected merge periods')
+
+    // Ctrl+click another occurrence of the same product selects both for merging.
+    railButtons[2].props.onClick({ ctrlKey: true, metaKey: false })
+    await settle()
+    assert.deepEqual(multiState.mergePeriodIds, ['p-1', 'p-3'], 'Ctrl+click on a same-product period adds both current and clicked period to merge selection')
+    assert.ok(all(multiRoot, element => element.text.includes('合并切分 2 段')).length, 'rail button switches to merge split after Ctrl+multi-select')
+
+    // Ctrl+click again toggles that period off.
+    railButtons[2].props.onClick({ ctrlKey: true, metaKey: false })
+    await settle()
+    assert.deepEqual(multiState.mergePeriodIds, ['p-1'], 'Ctrl+click on an already-selected period removes it from merge selection')
+
+    // Ctrl+click a different product switches selection and clears old merge selection.
+    railButtons[1].props.onClick({ ctrlKey: true, metaKey: false })
+    await settle()
+    assert.equal(multiState.selectedPeriodId, 'p-2')
+    assert.deepEqual(multiState.mergePeriodIds, [], 'Ctrl+click on a different product resets merge selection')
+
+    // Restore p-1 selection before testing zoomed split mode.
+    multiState.selectedPeriodId = 'p-1'
+    await settle()
+
+    // Entering split on a 6-minute segment inside a 4-hour session zooms it to 100% width and maps hover into that segment.
+    const splitBtn = all(multiRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    await splitBtn.props.onClick()
+    await settle()
+    const overlay = all(multiRoot, element => element.props.class === 'live-product-range-overlay')[0]
+    assert.equal(overlay.props.style.left, '0%')
+    assert.equal(overlay.props.style.width, '100%')
+    const track = all(multiRoot, element => element.props.class?.includes('live-product-rail-track'))[0]
+    track.props.onPointermove({ currentTarget: track, clientX: 600, pointerType: 'mouse' })
+    await settle()
+    assert.equal(all(teleportBody, element => element.type === 'time')[0].text, '03:00', 'hover midpoint on zoomed 6-minute period maps to 03:00')
+    track.props.onPointerleave()
+    await settle()
+    assert.match(sessionPanel, /'is-same-product'/, 'lecture list highlights same-product sibling rows')
+    assert.match(sessionPanel, /'is-merge-selected'/, 'lecture list highlights merge-selected rows')
+    assert.match(sessionPanel, /只看同商品/, 'lecture list provides a same-product filter toggle')
+    assert.match(sessionPanel, /onPeriodRowClick/, 'lecture list supports Ctrl+click multi-selection on rows')
+  } finally {
+    multiApp.unmount()
     assert.ok([...listeners.values()].every(set => set.size === 0), 'unmount removes all window listeners')
     global.setInterval = originalSetInterval
     global.clearInterval = originalClearInterval

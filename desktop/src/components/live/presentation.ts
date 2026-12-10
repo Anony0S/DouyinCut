@@ -5,11 +5,125 @@ import type {
   LiveProductClip,
 } from '../../services/liveMonitoring'
 
-export function productPeriodColor(promotionId: string) {
+const GOLDEN_ANGLE = 137.50776405003785
+
+type OklchSpec = { l: number; c: number; h: number }
+
+const SESSION_COLOR_TIERS: ReadonlyArray<{ l: number; c: number }> = [
+  { l: 0.62, c: 0.18 },
+  { l: 0.51, c: 0.165 },
+  { l: 0.71, c: 0.15 },
+]
+
+function hashPromotionId(promotionId: string): number {
   let hash = 2166136261
   for (const char of promotionId) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0
-  const hue = hash / 0xffffffff * 360
-  return `hsl(${hue.toFixed(4)} 88% 42%)`
+  // MurmurHash3 fmix32 avalanche so sequential numeric promotion IDs scatter evenly.
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x85ebca6b) >>> 0
+  hash ^= hash >>> 13
+  hash = Math.imul(hash, 0xc2b2ae35) >>> 0
+  hash ^= hash >>> 16
+  return hash >>> 0
+}
+
+function formatOklch({ l, c, h }: OklchSpec): string {
+  const hue = ((h % 360) + 360) % 360
+  return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${hue.toFixed(2)})`
+}
+
+function hueDistance(a: number, b: number): number {
+  const diff = Math.abs((((a - b) % 360) + 360) % 360)
+  return Math.min(diff, 360 - diff)
+}
+
+function colorDistance(a: OklchSpec, b: OklchSpec): number {
+  const dh = hueDistance(a.h, b.h) / 180
+  const dl = Math.abs(a.l - b.l) * 2.8
+  return Math.hypot(dh, dl)
+}
+
+export function productPeriodColor(promotionId: string): string {
+  const hue = (hashPromotionId(promotionId) / 0x100000000) * 360
+  return formatOklch({ l: 0.62, c: 0.18, h: hue })
+}
+
+export function buildSessionProductColors(
+  periods: ReadonlyArray<{ id: string; promotion_id: string; started: number }>,
+): Map<string, string> {
+  const ordered = [...periods].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id))
+  const uniqueIds: string[] = []
+  const neighbors = new Map<string, Set<string>>()
+  let prevId = ''
+  for (const period of ordered) {
+    const id = period.promotion_id
+    if (!neighbors.has(id)) {
+      neighbors.set(id, new Set())
+      uniqueIds.push(id)
+    }
+    if (prevId && prevId !== id) {
+      neighbors.get(id)!.add(prevId)
+      neighbors.get(prevId)!.add(id)
+    }
+    prevId = id
+  }
+
+  const assigned = new Map<string, OklchSpec>()
+  const result = new Map<string, string>()
+  if (!uniqueIds.length) return result
+
+  // Anchor index 0 at the first product's hash hue so single-product sessions stay consistent
+  // with standalone productPeriodColor(), then spread subsequent products along the golden angle.
+  const baseHue = (hashPromotionId(uniqueIds[0]) / 0x100000000) * 360
+  let cursor = 0
+
+  for (const id of uniqueIds) {
+    const allSpecs = [...assigned.values()]
+    if (!allSpecs.length) {
+      const first: OklchSpec = { l: SESSION_COLOR_TIERS[0].l, c: SESSION_COLOR_TIERS[0].c, h: baseHue }
+      assigned.set(id, first)
+      result.set(id, formatOklch(first))
+      cursor = 1
+      continue
+    }
+
+    const adjSpecs = [...(neighbors.get(id) ?? [])]
+      .map(neighborId => assigned.get(neighborId))
+      .filter((spec): spec is OklchSpec => Boolean(spec))
+
+    let bestSpec: OklchSpec | null = null
+    let bestScore = -1
+    let bestStep = cursor
+    const searchWindow = adjSpecs.length ? 8 : 1
+
+    for (let offset = 0; offset < searchWindow; offset++) {
+      const step = cursor + offset
+      const tier = SESSION_COLOR_TIERS[Math.floor(step / 12) % SESSION_COLOR_TIERS.length]
+      const candidate: OklchSpec = {
+        l: tier.l,
+        c: tier.c,
+        h: (baseHue + step * GOLDEN_ANGLE) % 360,
+      }
+      const minAdjHue = adjSpecs.length
+        ? Math.min(...adjSpecs.map(spec => hueDistance(candidate.h, spec.h)))
+        : 180
+      const minAllDist = Math.min(...allSpecs.map(spec => colorDistance(candidate, spec)))
+      const score = (minAdjHue >= 48 ? 10 : minAdjHue / 4.8) + minAllDist * 2 - offset * 0.08
+      if (score > bestScore) {
+        bestScore = score
+        bestSpec = candidate
+        bestStep = step
+      }
+      if (offset === 0 && minAdjHue >= 48) break
+    }
+
+    const chosen = bestSpec!
+    assigned.set(id, chosen)
+    result.set(id, formatOklch(chosen))
+    cursor = bestStep + 1
+  }
+
+  return result
 }
 
 export const listenerNames: Record<string, string> = { preparing: '准备连接', connecting: '正在连接', listening: '商品消息连接已建立', retrying: '正在重试', error: '商品连接中断', stopped: '已停止' }

@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { isXingdongliAuthError, productPlatformApi, type XingdongliStatus } from '../../services/productPlatform'
+import { useSessionStore } from '../../stores/session'
 import LiveIcon from '../live/LiveIcon.vue'
+import XingdongliLoginDialog from './XingdongliLoginDialog.vue'
 
 const emit = defineEmits<{ statusChange: [hint: { label: string; ok: boolean }] }>()
+const session = useSessionStore()
 const status = ref<XingdongliStatus>()
-const token = ref('')
 const busy = ref(false)
 const error = ref('')
+const showLogin = ref(false)
+const cooldownUntil = ref(0)
+let disposed = false
 
 function publishHint(value?: XingdongliStatus) {
   emit('statusChange', { label: value?.logged_in ? '已登录' : '未登录', ok: Boolean(value?.logged_in) })
@@ -18,26 +23,38 @@ async function run(action: () => Promise<XingdongliStatus>, refresh = false) {
   busy.value = true
   error.value = ''
   try {
-    status.value = await action()
-    token.value = ''
-    publishHint(status.value)
+    const result = await action()
+    if (!disposed) {
+      status.value = result
+      publishHint(result)
+    }
   } catch (cause) {
+    if (disposed) return
     if (refresh && isXingdongliAuthError(cause)) {
-      status.value = undefined
-      publishHint(undefined)
+      status.value = { logged_in: false, member_name: '', mobile: '', scopes: [], last_validated_at: null }
+      publishHint(status.value)
     }
     error.value = cause instanceof Error ? cause.message : '读取星动力状态失败'
   } finally {
-    busy.value = false
+    if (!disposed) busy.value = false
   }
 }
 
-function connect() {
-  const value = token.value.trim()
-  if (value) void run(() => productPlatformApi.connectXingdongli(value))
+function loggedIn(value: XingdongliStatus) {
+  status.value = value
+  showLogin.value = false
+  error.value = ''
+  publishHint(value)
+  session.message = '星动力登录成功'
+}
+
+async function logout() {
+  await run(productPlatformApi.logoutXingdongli)
+  if (!disposed && !error.value) session.message = '已退出星动力的本机登录'
 }
 
 onMounted(() => { void run(productPlatformApi.xingdongliStatus) })
+onUnmounted(() => { disposed = true })
 </script>
 
 <template>
@@ -49,7 +66,7 @@ onMounted(() => { void run(productPlatformApi.xingdongliStatus) })
         </div>
         <div class="min-w-0">
           <h2>星动力</h2>
-          <p>验证小程序 member-token 后，可在直播间绑定签约达人并在线查询商品。</p>
+          <p>使用手机号登录，可在直播间绑定签约达人并在线查询商品。</p>
         </div>
       </div>
       <span v-if="status" class="badge badge-soft badge-sm shrink-0" :class="status.logged_in ? 'badge-success' : 'badge-ghost'">
@@ -59,41 +76,27 @@ onMounted(() => { void run(productPlatformApi.xingdongliStatus) })
 
     <div class="settings-card-body">
       <div class="settings-form">
-        <form class="grid gap-1.5 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-4 py-3" @submit.prevent="connect">
-          <label for="xingdongli-member-token" class="m-0 flex items-center justify-between gap-2 text-[12.5px] font-medium text-base-content">
-            <span>member-token</span>
-            <span class="settings-field-meta">{{ status?.logged_in ? '验证通过后替换原令牌' : '验证后保存至凭据管理器' }}</span>
-          </label>
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <input
-              id="xingdongli-member-token"
-              v-model="token"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              maxlength="4096"
-              class="settings-input-mono w-full min-w-0 sm:flex-1"
-              :placeholder="status?.logged_in ? '粘贴新 token 以更换账号' : '粘贴小程序 token'"
-              :disabled="busy" />
-            <button class="btn btn-sm btn-primary shrink-0" type="submit" :disabled="busy || !token.trim()">验证并保存</button>
-          </div>
-        </form>
+        <p v-if="busy && !status" role="status" class="m-0 text-[13px] text-[var(--text-muted)]">正在读取登录状态…</p>
 
         <div v-if="error" class="settings-test-result is-err" role="alert">
           <div class="settings-test-result-main">
             <LiveIcon name="alert" />
             <span>{{ error }}</span>
           </div>
+          <button v-if="!status" type="button" class="btn btn-sm btn-outline settings-btn-outline" :disabled="busy"
+            @click="run(productPlatformApi.xingdongliStatus)">重试</button>
         </div>
-        <p v-if="busy" class="settings-callout m-0" role="status">
+
+        <p v-if="busy && status" class="settings-callout m-0" role="status">
           <span class="loading loading-spinner loading-xs text-primary shrink-0 mt-0.5" aria-hidden="true"></span>
-          <span>正在处理星动力账号信息…</span>
+          <span>正在同步星动力账号信息…</span>
         </p>
 
         <template v-if="status?.logged_in">
-          <dl class="m-0 grid gap-3 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-4 py-3 sm:grid-cols-2">
+          <dl class="m-0 grid gap-3 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-4 py-3 sm:grid-cols-3">
             <div><dt class="text-[11.5px] text-[var(--text-muted)]">账号</dt><dd class="mt-1 text-[13px] font-medium">{{ status.member_name || '星动力会员' }}</dd></div>
-            <div v-if="status.mobile"><dt class="text-[11.5px] text-[var(--text-muted)]">手机号</dt><dd class="mt-1 text-[13px] font-medium tabular-nums">{{ status.mobile }}</dd></div>
+            <div><dt class="text-[11.5px] text-[var(--text-muted)]">手机号</dt><dd class="mt-1 text-[13px] font-medium tabular-nums">{{ status.mobile || '—' }}</dd></div>
+            <div><dt class="text-[11.5px] text-[var(--text-muted)]">最近验证</dt><dd class="mt-1 text-[12.5px] tabular-nums">{{ status.last_validated_at ? new Date(status.last_validated_at * 1000).toLocaleString() : '—' }}</dd></div>
           </dl>
 
           <div>
@@ -111,16 +114,25 @@ onMounted(() => { void run(productPlatformApi.xingdongliStatus) })
           </div>
 
           <div class="settings-card-footer">
-            <p class="settings-footer-note">点击刷新可同步最新的账号状态与签约达人列表。</p>
+            <p class="settings-footer-note">登录令牌仅保存于 Windows 凭据管理器，点击刷新可同步最新签约达人。</p>
             <div class="settings-actions">
-              <button type="button" class="btn btn-sm btn-ghost" :disabled="busy"
-                @click="run(productPlatformApi.logoutXingdongli)">退出本机登录</button>
+              <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="logout">退出登录</button>
+              <button type="button" class="btn btn-sm btn-outline settings-btn-outline" :disabled="busy"
+                @click="showLogin = true">重新登录</button>
               <button type="button" class="btn btn-sm btn-outline settings-btn-outline" :disabled="busy"
                 @click="run(productPlatformApi.refreshXingdongli, true)">刷新账号和达人</button>
             </div>
           </div>
         </template>
+
+        <div v-else-if="status" class="flex flex-wrap items-center justify-between gap-3 rounded-[9px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-4 py-3.5">
+          <p class="m-0 text-[13px] text-[var(--text-muted)]">登录后即可在直播间绑定签约达人、在线查询商品并获取封面参考图。</p>
+          <button type="button" class="btn btn-sm btn-primary shrink-0" :disabled="busy" @click="showLogin = true">点击登录</button>
+        </div>
       </div>
     </div>
+
+    <XingdongliLoginDialog v-if="showLogin" :cooldown-until="cooldownUntil" @close="showLogin = false"
+      @code-sent="cooldownUntil = $event" @logged-in="loggedIn" />
   </div>
 </template>

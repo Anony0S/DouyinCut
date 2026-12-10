@@ -51,7 +51,7 @@ from .product_platform.client import ProductPlatformError
 from .product_platform.daduoduo import DaduoduoCatalog
 from .product_platform.xingdongli import PRODUCT_IMAGE_HOSTS as XINGDONGLI_IMAGE_HOSTS, XingdongliService
 from .product_platform.schemas import (AddToShowcaseRequest, LoginRequest, MobileRequest,
-                                       RoomPlatformRequest, ScopeRequest, SearchRequest, XingdongliTokenRequest)
+                                       RoomPlatformRequest, ScopeRequest, SearchRequest)
 from .publish import (PublishAccountRequest, PublishFolderRequest, PublishStore,
                       PublishVideoOpenRequest, PublishVideoStatusRequest)
 
@@ -413,13 +413,17 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     def xingdongli_status():
         return xingdongli.status()
 
-    @app.post("/api/v1/product-platform/xingdongli/connect")
-    def xingdongli_connect(body: XingdongliTokenRequest):
-        return xingdongli.connect(body.member_token)
+    @app.post("/api/v1/product-platform/xingdongli/send-code")
+    def xingdongli_send_code(body: MobileRequest):
+        return xingdongli.send_code(body.mobile)
+
+    @app.post("/api/v1/product-platform/xingdongli/login")
+    def xingdongli_login(body: LoginRequest):
+        return xingdongli.login(body.mobile, body.sms_code)
 
     @app.post("/api/v1/product-platform/xingdongli/refresh")
     def xingdongli_refresh():
-        return xingdongli.connect()
+        return xingdongli.refresh()
 
     @app.post("/api/v1/product-platform/xingdongli/logout")
     def xingdongli_logout():

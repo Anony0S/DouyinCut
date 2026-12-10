@@ -49,7 +49,7 @@ async function search(keyword = query.value.trim()) {
     if (disposed) return
     if (isXingdongliAuthError(cause)) {
       close()
-      session.message = '请在云端设置中填写有效的星动力 member-token，再查询商品'
+      session.message = '星动力未登录或登录已失效，请手动登录后重新查询'
       await router.push({ path: '/settings', query: { cloudTab: 'product-platform', platform: 'xingdongli' } })
     } else if (isProductPlatformAuthError(cause)) {
       // Close before navigating so no modal backdrop survives a route change.

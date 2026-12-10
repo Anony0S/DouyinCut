@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import time
 from threading import RLock
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from .service import _masked_mobile
 
 
 ORIGIN = "https://www.xingdongliqiepian.com"
+HOST = urlsplit(ORIGIN).hostname
 PRODUCT_IMAGE_HOSTS = ("lf3-cm.ecombdstatic.com", "lf26-cm.ecombdstatic.com")
 TOKEN_KEY = "xingdongli_member_token"
 CONFIG_ID = "xingdongli_product_platform"
@@ -24,26 +26,51 @@ MINI_PROGRAM_HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI "
         "MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) "
-        "UnifiedPCWindowsWechat(0xf254200d) XWEB/26134"
+        "UnifiedPCWindowsWechat(0xf254210b) XWEB/26318"
     ),
-    "Referer": "https://servicewechat.com/wxb8c1a5a08a42b3dd/16/page-frame.html",
+    "Referer": "https://servicewechat.com/wxb8c1a5a08a42b3dd/17/page-frame.html",
     "Content-Type": "application/json",
     "Accept": "*/*",
     "xweb_xhr": "1",
 }
 
 
+class _HideXingdongliQuery(logging.Filter):
+    def filter(self, record):
+        # HTTPX's INFO request log otherwise contains the mobile query parameter on send-sms.
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                value.copy_with(query=None) if isinstance(value, httpx.URL) and value.host == HOST else value
+                for value in record.args
+            )
+        return True
+
+
+logging.getLogger("httpx").addFilter(_HideXingdongliQuery())
+
+
 def auth_required():
-    return ProductPlatformError("星动力登录已失效或尚未配置，请填写有效的 member-token",
+    return ProductPlatformError("星动力未登录或登录已失效，请在云端设置中使用手机号登录",
                                 code=AUTH_REQUIRED, status=401)
 
 
-def _request(client, path, payload=None):
+def _redact(message, sensitive):
+    for secret in sensitive:
+        if secret:
+            message = message.replace(secret, "[已隐藏]")
+    return message[:300]
+
+
+def _request(client, path, payload=None, *, params=None, authenticated=True, sensitive=(),
+             failure_message="星动力未返回有效结果，请检查账号和签约达人"):
     try:
         # The mini program authenticates with member-token on each request.
         client.cookies.clear()
-        response = client.get(path) if payload is None else client.post(path, json=payload)
-        if response.status_code == 401:
+        if payload is None:
+            response = client.get(path, params=params)
+        else:
+            response = client.post(path, params=params, json=payload)
+        if authenticated and response.status_code == 401:
             raise auth_required()
         if response.status_code == 403:
             raise ProductPlatformError("星动力拒绝访问，请检查签约达人权限", status=403)
@@ -57,9 +84,14 @@ def _request(client, path, payload=None):
         raise ProductPlatformError("星动力返回了无效数据", status=502)
     if body.get("success") is True and "data" in body:
         return body["data"]
-    if body.get("code") in (401, "401") or body.get("message") in ("未登录", "请先登录", "登录已过期", "登录已失效"):
+    if authenticated and (body.get("code") in (401, "401")
+                          or body.get("message") in ("未登录", "请先登录", "登录已过期", "登录已失效")):
         raise auth_required()
-    raise ProductPlatformError("星动力未返回有效结果，请检查账号和签约达人", status=502)
+    if not authenticated:
+        upstream_message = str(body.get("message") or "").strip()
+        text = _redact(upstream_message, sensitive) if upstream_message else failure_message
+        raise ProductPlatformError(text, code=body.get("code"), status=400)
+    raise ProductPlatformError(failure_message, status=502)
 
 
 def _identifier(value):
@@ -108,10 +140,12 @@ class XingdongliService:
     def __init__(self, store):
         self.store = store
         self.lock = RLock()
+        self._sms_sent_at = float("-inf")
 
     @staticmethod
-    def _client(token):
-        return httpx.Client(base_url=ORIGIN, headers={**MINI_PROGRAM_HEADERS, "member-token": token},
+    def _client(token=None):
+        headers = {**MINI_PROGRAM_HEADERS, "member-token": token} if token else dict(MINI_PROGRAM_HEADERS)
+        return httpx.Client(base_url=ORIGIN, headers=headers,
                             timeout=15, follow_redirects=False, trust_env=False)
 
     @staticmethod
@@ -152,7 +186,39 @@ class XingdongliService:
                 "last_validated_at": config.get("last_validated_at") if logged_in else None,
             }
 
-    def connect(self, replacement=None):
+    def send_code(self, mobile: str):
+        with self.lock:
+            remaining = 60 - (time.monotonic() - self._sms_sent_at)
+            if remaining > 0:
+                raise ProductPlatformError(f"请在 {int(remaining) + 1} 秒后重新获取验证码", status=429)
+            with self._client() as client:
+                _request(
+                    client, "/frontend/member/send-sms", payload={}, params={"mobile": mobile},
+                    authenticated=False, sensitive=(mobile,),
+                    failure_message="星动力验证码发送失败，请稍后重试",
+                )
+            self._sms_sent_at = time.monotonic()
+            return {"sent": True, "retry_after_seconds": 60, "message": "验证码发送成功"}
+
+    def login(self, mobile: str, sms_code: str):
+        with self.lock:
+            with self._client() as client:
+                data = _request(
+                    client, "/frontend/member/wechat-sms-login",
+                    payload={"mobile": mobile, "smsCode": sms_code},
+                    authenticated=False, sensitive=(mobile, sms_code),
+                    failure_message="星动力登录失败，请检查手机号和验证码",
+                )
+            token = data.get("token") if isinstance(data, dict) else None
+            token = token.strip() if isinstance(token, str) else ""
+            if not token or len(token) > 4096 or any(not 33 <= ord(char) <= 126 for char in token):
+                raise ProductPlatformError("星动力登录未返回有效会话", status=502)
+            return self._connect_token(token, fallback_mobile=mobile)
+
+    def refresh(self):
+        return self._connect_token(None)
+
+    def _connect_token(self, replacement=None, *, fallback_mobile=""):
         with self.lock:
             previous = read_secret(TOKEN_KEY)
             token = replacement if replacement is not None else previous
@@ -175,7 +241,7 @@ class XingdongliService:
                 self._save_config({
                     "member_id": member_id, "member_name": str(member.get("nickname") or ""),
                     "token_hash": hashlib.sha256(token.encode()).hexdigest(),
-                    "mobile": _masked_mobile(str(member.get("mobile") or "")),
+                    "mobile": _masked_mobile(str(member.get("mobile") or fallback_mobile)),
                     "scopes": scopes, "last_validated_at": time.time(),
                 })
             except Exception:

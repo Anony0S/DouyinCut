@@ -278,11 +278,13 @@ async function verifyXingdongli() {
     cover: 'https://lf26-cm.ecombdstatic.com/product.jpg', listing_time: '2026-11-23 16:30:22' }
   const second = { id: 'two', title: '商品 B', real_time_sales: 2,
     cover: 'https://lf3-cm.ecombdstatic.com/another-product.jpg', listing_time: null }
+  let loginResponse = account
   respond = (url, options) => {
     if (url.endsWith('/settings/cloud')) return { config: {}, secrets: {}, secret_previews: {} }
     if (url.endsWith('/status')) return status
     if (url.endsWith('/xingdongli')) return { ...status, platform: 'xingdongli' }
-    if (url.endsWith('/xingdongli/connect')) return account
+    if (url.endsWith('/xingdongli/send-code')) return { sent: true, retry_after_seconds: 60, message: '验证码发送成功' }
+    if (url.endsWith('/xingdongli/login')) return loginResponse
     if (url.endsWith('/products/search')) {
       const start = JSON.parse(options.body).start || 0
       const products = start ? [second] : [first, second]
@@ -294,11 +296,31 @@ async function verifyXingdongli() {
   route.query.platform = 'xingdongli'
   let mounted = await mount('views/SettingsView.vue')
   try {
-    input(mounted.root, 'xingdongli-member-token', 'fixture-token')
-    const form = all(mounted.root, el => el.type === 'form' && button(el, '验证并保存'))[0]
+    assert.ok(button(mounted.root, '点击登录'))
+    await click(button(mounted.root, '点击登录'))
+    assert.ok(all(body, el => el.type === 'dialog')[0].open)
+    assert.equal(button(body, '获取验证码').props.disabled, true)
+    input(body, '-mobile', '13800001234')
+    input(body, '-code', '337429')
+    await settle()
+    const sentBefore = calls.filter(call => call.url.endsWith('/xingdongli/send-code')).length
+    await click(button(body, '获取验证码'))
+    assert.equal(calls.filter(call => call.url.endsWith('/xingdongli/send-code')).length, sentBefore + 1)
+    assert.deepEqual(calls.findLast(call => call.url.endsWith('/xingdongli/send-code')).body, { mobile: '13800001234' })
+    assert.ok(text(body).includes('60 秒后重发'))
+    assert.equal(button(body, '60 秒后重发').props.disabled, true)
+    const form = all(body, el => el.type === 'form' && el.props.onSubmit)[0]
+    const pendingLogin = deferred(); loginResponse = pendingLogin.promise
+    const loginBefore = calls.filter(call => call.url.endsWith('/xingdongli/login')).length
+    const inFlight = form.props.onSubmit({ preventDefault() {} }); await settle()
     await form.props.onSubmit({ preventDefault() {} }); await settle()
+    assert.equal(calls.filter(call => call.url.endsWith('/xingdongli/login')).length, loginBefore + 1, 'Duplicate Xingdongli login submits are ignored')
+    pendingLogin.resolve(account); await inFlight; await settle()
     assert.ok(text(mounted.root).includes('签约达人 A'))
-    assert.deepEqual(calls.find(call => call.url.endsWith('/xingdongli/connect')).body, { member_token: 'fixture-token' })
+    assert.equal(all(body, el => el.type === 'dialog').length, 0, 'Successful Xingdongli login closes the modal')
+    assert.deepEqual(calls.findLast(call => call.url.endsWith('/xingdongli/login')).body, { mobile: '13800001234', sms_code: '337429' })
+    assert.ok(button(mounted.root, '重新登录'))
+    assert.ok(button(mounted.root, '刷新账号和达人'))
   } finally {
     mounted.app.unmount()
     delete route.query.platform
@@ -337,6 +359,7 @@ async function verifyXingdongli() {
   let pinned = true
   const pinRequests = []
   window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    if (command === 'plugin:window|is_maximized') return false
     assert.equal(command, 'xingdongli_products_always_on_top')
     pinRequests.push(args?.pinned)
     if (args) pinned = args.pinned
@@ -541,7 +564,9 @@ async function verifyPlatformAvailability() {
 async function main() {
   const originalFetch = global.fetch
   const originalWindow = global.window
-  global.window = { innerHeight: 768, innerWidth: 1024, addEventListener() {}, removeEventListener() {} }
+  const originalDocument = global.document
+  global.document = { hasFocus: () => true, documentElement: { classList: { toggle() { return false } } } }
+  global.window = { innerHeight: 768, innerWidth: 1024, addEventListener() {}, removeEventListener() {}, requestAnimationFrame: cb => { cb(); return 1 }, cancelAnimationFrame() {} }
   global.fetch = async (url, options) => {
     calls.push({ url, body: options.body ? JSON.parse(options.body) : undefined })
     const result = await respond(url, options)
@@ -551,7 +576,7 @@ async function main() {
     await verifyLogin(); await verifySearch(); await verifyLectureButton(); await verifyPlatformAvailability(); await verifyDaduoduoControls(); await verifyXingdongli()
     assert.ok(calls.every(call => call.url.startsWith('/api/v1/')), 'The frontend only calls its authenticated local API')
     await verifyDouyinScan()
-    console.log('Product platform UI checks passed: settings, SMS and QR login, Xingdongli token and pagination, product cards and auth redirects.')
-  } finally { global.fetch = originalFetch; global.window = originalWindow }
+    console.log('Product platform UI checks passed: settings, SMS and QR login, Xingdongli SMS login and pagination, product cards and auth redirects.')
+  } finally { global.fetch = originalFetch; global.window = originalWindow; global.document = originalDocument }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

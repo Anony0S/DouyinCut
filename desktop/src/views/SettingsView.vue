@@ -25,7 +25,7 @@ type CloudSectionId = (typeof cloudSections)[number]["id"];
 const productPlatforms = [
   { id: "xingdou", label: "星斗", desc: "短信登录 · 橱窗", icon: "store" },
   { id: "daduoduo", label: "达多多", desc: "直播间目录同步", icon: "bag" },
-  { id: "xingdongli", label: "星动力", desc: "Token · 签约达人", icon: "bolt" },
+  { id: "xingdongli", label: "星动力", desc: "短信登录 · 签约达人", icon: "bolt" },
 ] as const;
 type ProductPlatformId = (typeof productPlatforms)[number]["id"];
 const activeCloudSection = ref<CloudSectionId>("text");

@@ -25,6 +25,8 @@ class XingdongliTests(unittest.TestCase):
         self.token = ""
         self.requests = []
         self.expired = False
+        self.sms_error = None
+        self.login_token = "fixture-token"
         self.scopes = [{"id": 42, "nickname": "达人 A"}]
         self.addCleanup(patch.stopall)
         patch.object(xingdongli, "read_secret", side_effect=lambda _: self.token).start()
@@ -35,15 +37,34 @@ class XingdongliTests(unittest.TestCase):
         self.assertEqual(key, xingdongli.TOKEN_KEY)
         self.token = token
 
-    def remote_client(self, token):
+    def remote_client(self, token=None):
+        headers = {**xingdongli.MINI_PROGRAM_HEADERS, "member-token": token} if token else dict(xingdongli.MINI_PROGRAM_HEADERS)
         return httpx.Client(base_url=xingdongli.ORIGIN,
-                            headers={**xingdongli.MINI_PROGRAM_HEADERS, "member-token": token},
+                            headers=headers,
                             transport=httpx.MockTransport(self.remote_request))
 
     def remote_request(self, request):
         self.requests.append(request)
         path = request.url.path
-        if request.headers["member-token"] == "invalid":
+        if path == "/frontend/member/send-sms":
+            if self.sms_error:
+                return httpx.Response(200, json={"success": False, "code": 400, "message": self.sms_error})
+            return httpx.Response(200, json={"success": True, "message": None, "code": None, "data": None})
+        if path == "/frontend/member/wechat-sms-login":
+            payload = json.loads(request.content)
+            if payload.get("smsCode") == "000000":
+                return httpx.Response(200, json={
+                    "success": False, "code": 400,
+                    "message": f"验证码错误 {payload.get('mobile')} {payload.get('smsCode')}",
+                })
+            return httpx.Response(200, json={
+                "success": True, "message": None, "code": None,
+                "data": {
+                    "token": self.login_token,
+                    "member": {"id": 1, "mobile": payload.get("mobile"), "nickname": "测试账号", "weixinOpenid": "private"},
+                },
+            })
+        if request.headers.get("member-token") == "invalid":
             return httpx.Response(401, json={"message": "invalid"})
         if path == "/frontend/member/get":
             value = {"id": 1, "mobile": "13800001234", "nickname": "测试账号", "weixinOpenid": "private"}
@@ -71,9 +92,13 @@ class XingdongliTests(unittest.TestCase):
             raise AssertionError(path)
         return httpx.Response(200, json={"success": True, "data": value})
 
-    def connect(self, token="fixture-token"):
-        return self.client.post("/api/v1/product-platform/xingdongli/connect", headers=self.headers,
-                                json={"member_token": token})
+    def send_code(self, mobile="13800001234"):
+        return self.client.post("/api/v1/product-platform/xingdongli/send-code", headers=self.headers,
+                                json={"mobile": mobile})
+
+    def login(self, mobile="13800001234", sms_code="123456"):
+        return self.client.post("/api/v1/product-platform/xingdongli/login", headers=self.headers,
+                                json={"mobile": mobile, "sms_code": sms_code})
 
     def bind(self, ip_id="42"):
         return self.client.post("/api/v1/live/monitors", headers=self.headers,
@@ -84,30 +109,96 @@ class XingdongliTests(unittest.TestCase):
         return self.client.post("/api/v1/product-platform/products/search", headers=self.headers,
                                 json={"monitor_id": monitor_id, "keyword": keyword, "start": start, **options})
 
-    def test_token_is_verified_before_saving_and_never_returned(self):
+    def test_sms_send_code_protocol_cooldown_and_log_redaction(self):
+        self.assertEqual(self.client.post("/api/v1/product-platform/xingdongli/send-code",
+                                          json={"mobile": "13800001234"}).status_code, 401)
+        self.assertEqual(self.send_code("bad").status_code, 422)
+        self.sms_error = "手机号 13800001234 发送失败"
+        failed = self.send_code("13800001234")
+        self.assertEqual(failed.status_code, 400)
+        self.assertNotIn("13800001234", failed.text)
+        self.assertIn("[已隐藏]", failed.text)
+
+        self.sms_error = None
+        with self.assertLogs("httpx", level="INFO") as logs:
+            sent = self.send_code("13800001234")
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["sent"], True)
+        self.assertEqual(sent.json()["retry_after_seconds"], 60)
+        self.assertNotIn("13800001234", "\n".join(logs.output))
+        self.assertIn("/frontend/member/send-sms", "\n".join(logs.output))
+
+        request = self.requests[-1]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.url.path, "/frontend/member/send-sms")
+        self.assertEqual(request.url.params["mobile"], "13800001234")
+        self.assertEqual(json.loads(request.content), {})
+        self.assertNotIn("member-token", request.headers)
+        self.assertNotIn("cookie", request.headers)
+        self.assertIn("MiniProgramEnv/Windows", request.headers["user-agent"])
+        self.assertTrue(request.headers["referer"].endswith("/page-frame.html"))
+        self.assertEqual(self.token, "")
+
+        throttled = self.send_code("13800001234")
+        self.assertEqual(throttled.status_code, 429)
+
+    def test_sms_login_verifies_session_persists_safely_and_preserves_existing_on_failure(self):
         self.assertEqual(self.client.get("/api/v1/product-platform/xingdongli").status_code, 401)
-        status = self.connect().json()
+        for bad in ({"mobile": "bad", "sms_code": "123456"}, {"mobile": "13800001234", "sms_code": "bad-code"}):
+            invalid = self.client.post("/api/v1/product-platform/xingdongli/login", headers=self.headers, json=bad)
+            self.assertEqual(invalid.status_code, 422)
+            self.assertNotIn("bad-code", invalid.text)
+
+        status = self.login().json()
         self.assertTrue(status["logged_in"])
         self.assertEqual(status["mobile"], "138****1234")
         self.assertEqual(status["scopes"], [{"id": "42", "name": "达人 A"}])
         self.assertNotIn(self.token, json.dumps(status))
+        self.assertNotIn("13800001234", json.dumps(status))
+        self.assertNotIn("123456", json.dumps(status))
         self.assertNotIn("weixinOpenid", status)
         self.assertEqual([request.url.path for request in self.requests],
-                         ["/frontend/member/get", "/frontend/contract/contractIp"])
-        for request in self.requests:
+                         ["/frontend/member/wechat-sms-login", "/frontend/member/get", "/frontend/contract/contractIp"])
+        login_request = self.requests[0]
+        self.assertEqual(login_request.method, "POST")
+        self.assertEqual(json.loads(login_request.content), {"mobile": "13800001234", "smsCode": "123456"})
+        self.assertNotIn("member-token", login_request.headers)
+        self.assertNotIn("cookie", login_request.headers)
+        for request in self.requests[1:]:
             self.assertEqual(request.headers["member-token"], self.token)
             self.assertIn("MiniProgramEnv/Windows", request.headers["user-agent"])
             self.assertTrue(request.headers["referer"].endswith("/page-frame.html"))
             self.assertNotIn("cookie", request.headers)
         config = self.app.state.store.get("config", xingdongli.CONFIG_ID)
         self.assertNotIn(self.token, json.dumps(config))
-        self.assertEqual(self.connect("invalid").status_code, 401)
+        self.assertNotIn("13800001234", json.dumps(config))
+        self.assertNotIn("123456", json.dumps(config))
+
+        wrong_code = self.login("13800001234", "000000")
+        self.assertEqual(wrong_code.status_code, 400)
+        self.assertNotIn("13800001234", wrong_code.text)
+        self.assertNotIn("000000", wrong_code.text)
+        self.assertEqual(self.token, "fixture-token")
+
+        self.login_token = "invalid"
+        self.assertEqual(self.login().status_code, 401)
+        self.assertEqual(self.token, "fixture-token")
+
+        self.login_token = ""
+        self.assertEqual(self.login().status_code, 502)
         self.assertEqual(self.token, "fixture-token")
         self.assertEqual(self.client.get("/api/v1/product-platform/xingdongli", headers=self.headers).json(), status)
 
+    def test_failed_system_store_does_not_mark_logged_in(self):
+        with patch.object(xingdongli, "write_secret", side_effect=RuntimeError("secret-value")):
+            result = self.login()
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn("secret-value", result.text)
+        self.assertFalse(self.client.get("/api/v1/product-platform/xingdongli", headers=self.headers).json()["logged_in"])
+
     def test_room_search_and_listing_use_the_bound_authorized_ip(self):
         self.assertEqual(self.bind().status_code, 401)
-        self.assertEqual(self.connect().status_code, 200)
+        self.assertEqual(self.login().status_code, 200)
         self.assertEqual(self.bind("77").status_code, 409)
         room = self.bind()
         self.assertEqual(room.status_code, 201)
@@ -141,7 +232,7 @@ class XingdongliTests(unittest.TestCase):
         self.assertEqual(json.loads(self.requests[-1].content)["sortOrder"], "asc")
 
     def test_cover_search_saves_the_first_results_image_for_cover_generation(self):
-        self.connect()
+        self.login()
         monitor_id = self.bind().json()["id"]
         store = self.app.state.store
         asset = Asset(id="asset_fixture", path="source.mp4", name="source", sha256="digest",
@@ -192,7 +283,7 @@ class XingdongliTests(unittest.TestCase):
         self.assertEqual(Path(queued.json()["payload"]["reference_path"]).read_bytes(), b"\xff\xd8\xfffixture")
 
     def test_refresh_revalidates_scope_and_search_detects_expired_login(self):
-        self.connect()
+        self.login()
         monitor_id = self.bind().json()["id"]
         self.scopes = []
         refresh = self.client.post("/api/v1/product-platform/xingdongli/refresh", headers=self.headers)

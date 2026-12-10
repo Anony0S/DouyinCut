@@ -58,7 +58,7 @@ function selectPlatform(event: Event) {
       </label>
       <p v-if="loading" class="text-sm text-base-content/70" role="status">正在读取签约达人…</p>
       <p v-else-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
-      <p v-else-if="!account?.logged_in" class="text-sm text-base-content/70">请在云端设置的星动力平台填写 member-token。</p>
+      <p v-else-if="!account?.logged_in" class="text-sm text-base-content/70">请在云端设置的星动力平台登录账号。</p>
       <p v-else-if="!account.scopes.length" class="text-sm text-base-content/70">当前星动力账号暂无签约达人。</p>
     </template>
     <label v-if="binding?.platform === 'daduoduo'" class="my-0! grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">

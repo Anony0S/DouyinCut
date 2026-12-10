@@ -44,18 +44,6 @@ class ScopeRequest(Model):
     main_ip_id: str = Field(min_length=1, max_length=100)
 
 
-class XingdongliTokenRequest(Model):
-    member_token: str = Field(min_length=1, max_length=4096)
-
-    @field_validator("member_token")
-    @classmethod
-    def validate_token(cls, value: str) -> str:
-        token = value.strip()
-        if not token or any(not 33 <= ord(char) <= 126 for char in token):
-            raise ValueError("请填写有效的 member-token")
-        return token
-
-
 class RoomPlatformBinding(Model):
     platform: Literal["xingdou", "daduoduo", "xingdongli"]
     ip_id: str = Field(default="", max_length=128)

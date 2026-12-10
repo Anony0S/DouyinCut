@@ -107,8 +107,10 @@ export const productPlatformApi = {
   refreshSessionAvailability: (monitorId: string, sessionId: string) =>
     api<SessionAvailabilityStatus>(sessionAvailabilityPath(monitorId, sessionId), 'POST'),
   xingdongliStatus: () => api<XingdongliStatus>('/product-platform/xingdongli'),
-  connectXingdongli: (member_token: string) =>
-    api<XingdongliStatus>('/product-platform/xingdongli/connect', 'POST', {member_token}),
+  sendXingdongliCode: (mobile: string) =>
+    api<{sent: boolean; message: string; retry_after_seconds: number}>('/product-platform/xingdongli/send-code', 'POST', {mobile}),
+  loginXingdongli: (mobile: string, smsCode: string) =>
+    api<XingdongliStatus>('/product-platform/xingdongli/login', 'POST', {mobile, sms_code: smsCode}),
   refreshXingdongli: () => api<XingdongliStatus>('/product-platform/xingdongli/refresh', 'POST'),
   logoutXingdongli: () => api<XingdongliStatus>('/product-platform/xingdongli/logout', 'POST'),
 }

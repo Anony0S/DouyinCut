@@ -113,11 +113,18 @@ def _cleanup_entries(conn, root: Path, cutoff: float) -> dict[Path, os.stat_resu
         protected.update(_record_paths(json.loads(row["body"]), ("path",)))
     for row in conn.execute("SELECT body FROM objects WHERE kind='export'"):
         referenced.update(_record_paths(json.loads(row[0]), ("path", "video_path")))
+    plan_to_asset: dict[str, str] = {}
+    for row in conn.execute("SELECT id, body FROM objects WHERE kind='plan'"):
+        clips = json.loads(row["body"]).get("clips") or []
+        if clips and isinstance(clips[0], dict) and isinstance(clips[0].get("source_asset_id"), str):
+            plan_to_asset[row["id"]] = clips[0]["source_asset_id"]
     for row in job_rows:
         if row["id"] in active_jobs:
             payload = json.loads(row["payload"])
             if isinstance(payload.get("asset_id"), str):
                 active_assets.add(payload["asset_id"])
+            if isinstance(payload.get("plan_id"), str) and payload["plan_id"] in plan_to_asset:
+                active_assets.add(plan_to_asset[payload["plan_id"]])
             protected.update(_record_paths(payload, ("path", "cover_path", "reference_path")))
         if row["result"] is not None:
             paths = _record_paths(json.loads(row["result"]), ("path", "draft_path", "video_path"))
@@ -140,6 +147,21 @@ def _cleanup_entries(conn, root: Path, cutoff: float) -> dict[Path, os.stat_resu
             if name == "analysis" and not _JOB_ID.fullmatch(child.name):
                 continue
             if name == "covers" and (child.name in active_assets or child.name in asset_ids):
+                continue
+            if name == "previews" and child.name == "clip-cache":
+                for asset_folder in child.iterdir():
+                    if _is_link(asset_folder) or not asset_folder.is_dir():
+                        continue
+                    if asset_folder.name in active_assets or _overlaps(asset_folder, protected):
+                        continue
+                    tree = _old_tree(asset_folder, cutoff)
+                    if tree:
+                        entries.update(tree)
+                    else:
+                        for cached_file in asset_folder.iterdir():
+                            info = _old_entry(cached_file, cutoff)
+                            if info is not None and stat.S_ISREG(info.st_mode):
+                                entries[cached_file] = info
                 continue
             # Known staging and old analysis workspaces are disposable even for terminal jobs.
             if name != "analysis" and not _STAGING.fullmatch(child.name) and _overlaps(child, referenced):

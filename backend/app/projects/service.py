@@ -324,6 +324,7 @@ def delete_project(store, asset_id, data_dir):
         job_ids = [row[0] for row in job_rows]
         paths.append(asset["path"])
         paths.append(str(data_dir / "previews" / "assets" / f"{asset_id}.mp4"))
+        paths.append(str(data_dir / "previews" / "clip-cache" / asset_id))
         paths.extend(str(data_dir / "analysis" / job_id) for job_id in job_ids
                      if conn.execute("SELECT 1 FROM jobs WHERE id=? AND kind='analyze'", (job_id,)).fetchone())
         export_rows = conn.execute("SELECT body FROM objects WHERE kind='export' "

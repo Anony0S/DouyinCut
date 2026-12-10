@@ -1060,7 +1060,21 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         saved = store.cached(f"roughcut-transcript:{job_id}")
         if saved:
             return saved
-        return {"job_id": job_id, "source_asset_id": task["payload"].get("asset_id"), "ready": False, "sentences": []}
+        asset_id = task["payload"].get("asset_id")
+        if task["state"] == "succeeded" and isinstance(asset_id, str) and asset_id:
+            with store.connection() as conn:
+                rows = conn.execute(
+                    "SELECT body FROM objects WHERE kind='transcript' "
+                    "AND json_extract(body,'$.segment.source_asset_id')=?",
+                    (asset_id,),
+                ).fetchall()
+            sentences = sorted(
+                (Transcript.model_validate(json.loads(row[0])["segment"]).model_dump() for row in rows),
+                key=lambda item: (item["start_us"], item["end_us"]),
+            )
+            if sentences:
+                return {"job_id": job_id, "source_asset_id": asset_id, "ready": True, "sentences": sentences}
+        return {"job_id": job_id, "source_asset_id": asset_id, "ready": False, "sentences": []}
 
     @app.get("/api/v1/jobs/{job_id}/error-detail")
     def job_error_detail(job_id: str):

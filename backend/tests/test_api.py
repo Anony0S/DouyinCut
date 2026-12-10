@@ -564,6 +564,34 @@ class ApiTests(unittest.TestCase):
         self.assertIn('event: jobs', lines)
         self.assertNotIn(': heartbeat', lines)
 
+    def test_job_transcript_falls_back_to_committed_transcripts_for_succeeded_analysis(self):
+        from app.core.config import Settings
+        from app.core.domain import Asset, Transcript
+        from app.core.storage import Store
+        store = Store(Settings(Path(self.temp.name)).database)
+        asset = Asset(id='asset-fb', sha256='sha-fb', path='fb.mp4', name='fb.mp4', duration_us=10_000_000, width=720, height=1280, has_audio=True)
+        store.put('asset', asset.model_dump())
+        t1 = Transcript(source_asset_id=asset.id, start_us=2_000_000, end_us=4_000_000, text='第二句')
+        t0 = Transcript(source_asset_id=asset.id, start_us=0, end_us=2_000_000, text='第一句')
+        store.put('transcript', {'id': 'tr-1', 'segment': t1.model_dump()})
+        store.put('transcript', {'id': 'tr-0', 'segment': t0.model_dump()})
+        job = store.enqueue('analyze', {'asset_id': asset.id, 'product_name': '回退测试'})
+
+        # While still queued (not succeeded) and cache empty, do not leak prior transcripts.
+        pending_resp = self.client.get(f"/api/v1/jobs/{job['id']}/transcript", headers=self.headers)
+        self.assertEqual(pending_resp.status_code, 200)
+        self.assertFalse(pending_resp.json()['ready'])
+
+        # Once succeeded, fall back to committed asset transcripts sorted by time.
+        claimed = store.claim('owner-fb')
+        self.assertEqual(claimed['id'], job['id'])
+        store.finish(job['id'], 'owner-fb', 'succeeded', result={'asset_id': asset.id})
+        done_resp = self.client.get(f"/api/v1/jobs/{job['id']}/transcript", headers=self.headers)
+        self.assertEqual(done_resp.status_code, 200)
+        body = done_resp.json()
+        self.assertTrue(body['ready'])
+        self.assertEqual([row['text'] for row in body['sentences']], ['第一句', '第二句'])
+
 
 if __name__ == '__main__':
     unittest.main()

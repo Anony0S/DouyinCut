@@ -11,7 +11,7 @@ from pydantic import Field, field_validator
 
 from ...core.config import Settings
 from ...core.domain import Asset, Model, Plan
-from ...media.exporting import render_clip
+from ...media.exporting import render_plan_clips
 from ...media.processing import MediaError, prepare_cover_jpeg, probe, run_process
 from ..._vendor.pyJianYingDraft import (
     ClipSettings,
@@ -405,21 +405,31 @@ def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settin
             duration_us=source_asset.duration_us, width=source_asset.width, height=source_asset.height,
         ))
         script.add_track(TrackType.video, "DouyinCut 视频")
+        sources = {
+            index: (source_copy if assets[clip.source_asset_id].id == source_asset.id else Path(assets[clip.source_asset_id].path))
+            for index, clip in enumerate(plan.clips)
+        }
+        outputs = {index: resources / f"DouyinCut_{index + 1:03}.mp4" for index in range(len(plan.clips))}
+        log_paths = {index: settings.data_dir / "logs" / f"{job_id}-jianying-{index}.log" for index in range(len(plan.clips))}
+        rendered_clips = render_plan_clips(
+            plan,
+            assets,
+            settings,
+            sources=sources,
+            outputs=outputs,
+            log_paths=log_paths,
+            checkpoint=checkpoint,
+            progress=progress,
+            progress_total=len(plan.clips) + 1,
+            missing_source_message=lambda idx, _clip, _asset: f"源素材已移动，无法生成第 {idx + 1} 段剪映素材",
+        )
         timeline_cursor = 0
         clip_timeline = []
-        for index, clip in enumerate(plan.clips):
+        tolerance = max(200_000, 2_000_000 // plan.canvas.fps)
+        for index, (clip, media) in enumerate(zip(plan.clips, rendered_clips)):
             if checkpoint:
                 checkpoint()
-            asset = assets[clip.source_asset_id]
-            source = source_copy if asset.id == source_asset.id else Path(asset.path)
-            if not source.is_file():
-                raise MediaError(f"源素材已移动，无法生成第 {index + 1} 段剪映素材")
-            output = resources / f"DouyinCut_{index + 1:03}.mp4"
-            media = render_clip(source, output, clip=clip, has_audio=asset.has_audio, canvas=plan.canvas,
-                                settings=settings, checkpoint=checkpoint,
-                                log_path=settings.data_dir / "logs" / f"{job_id}-jianying-{index}.log",
-                                clip_index=index)
-            tolerance = max(200_000, 2_000_000 // plan.canvas.fps)
+            output = outputs[index]
             if abs(media["duration_us"] - clip.duration_us) > tolerance:
                 raise MediaError(f"第 {index + 1} 段剪映素材时长与方案不一致")
             material = VideoMaterial(str(output), material_name=f"片段 {index + 1:02}",
@@ -433,8 +443,6 @@ def create_jianying_draft(plan: Plan, assets: dict[str, Asset], settings: Settin
             clip_timeline.append((clip.timeline_start_us, clip.duration_us,
                                   timeline_cursor, media["duration_us"]))
             timeline_cursor += media["duration_us"]
-            if progress:
-                progress((index + 1) / (len(plan.clips) + 1))
 
         if plan.subtitles:
             text_track_name = "DouyinCut 字幕"

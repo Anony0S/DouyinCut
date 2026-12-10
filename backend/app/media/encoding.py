@@ -1,8 +1,9 @@
-"""Runtime-tested H.264 selection for product clips, with bounded CPU fallback."""
+"""Runtime-tested H.264 selection for media encoding, with bounded CPU fallback."""
 from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
+import threading
 
 from ..core.config import Settings
 from . import processing
@@ -19,54 +20,63 @@ class H264Encoder:
 
 
 CPU_ENCODER = H264Encoder("libx264", ("-preset", "veryfast", "-crf", "23"))
+CLIP_CPU_ENCODER = H264Encoder("libx264", ("-preset", "veryfast", "-crf", "20"))
 HARDWARE_ENCODERS = (
     H264Encoder("h264_nvenc", ("-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0")),
     H264Encoder("h264_qsv", ("-preset", "medium", "-global_quality", "23"), "nv12"),
     H264Encoder("h264_amf", ("-usage", "transcoding", "-quality", "balanced", "-rc", "cqp",
                              "-qp_i", "21", "-qp_p", "23")),
 )
-# One worker processes media jobs serially. Cache only capability probes, never
-# task results or resolution-specific failures; restart to re-detect drivers.
+# Cache only capability probes, never task results or resolution-specific failures;
+# restart to re-detect drivers. Guarded by a lock for concurrent clip rendering.
 _encoders: dict[str, H264Encoder] = {}
+_encoders_lock = threading.Lock()
 
 
 def cpu_threads() -> int:
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
-def _video_options(encoder: H264Encoder) -> list[str]:
+def video_options(encoder: H264Encoder, *, threads: int | None = None) -> list[str]:
+    worker_threads = cpu_threads() if threads is None else max(1, int(threads))
     return ["-c:v", encoder.name, *encoder.options, "-pix_fmt", encoder.pixel_format,
-            "-threads:v", str(cpu_threads())]
+            "-threads:v", str(worker_threads)]
+
+
+def _video_options(encoder: H264Encoder) -> list[str]:
+    return video_options(encoder)
 
 
 def select_h264_encoder(settings: Settings, checkpoint=None) -> H264Encoder:
     if checkpoint:
         checkpoint()
-    if settings.ffmpeg in _encoders:
-        return _encoders[settings.ffmpeg]
-    try:
-        advertised = processing.run_process(
-            [settings.ffmpeg, "-hide_banner", "-encoders"], checkpoint=checkpoint, timeout=15)
-        available = {fields[1] for line in advertised.splitlines() if len(fields := line.split()) >= 2}
-        for encoder in HARDWARE_ENCODERS:
-            if encoder.name not in available:
-                continue
-            try:
-                # Being compiled into FFmpeg does not imply a usable GPU/driver.
-                processing.run_process([
-                    settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                    "-filter_threads", "1", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
-                    "-frames:v", "3", "-an", *_video_options(encoder), "-f", "null", "-",
-                ], checkpoint=checkpoint, timeout=15)
-            except processing.MediaError:
-                continue
-            _encoders[settings.ffmpeg] = encoder
-            logger.info("Product clip hardware encoder available: %s", encoder.name)
-            return encoder
-    except processing.MediaError:
-        logger.info("Product clip hardware detection unavailable; using CPU")
-    _encoders[settings.ffmpeg] = CPU_ENCODER
-    return CPU_ENCODER
+    with _encoders_lock:
+        cached = _encoders.get(settings.ffmpeg)
+        if cached is not None:
+            return cached
+        try:
+            advertised = processing.run_process(
+                [settings.ffmpeg, "-hide_banner", "-encoders"], checkpoint=checkpoint, timeout=15)
+            available = {fields[1] for line in advertised.splitlines() if len(fields := line.split()) >= 2}
+            for encoder in HARDWARE_ENCODERS:
+                if encoder.name not in available:
+                    continue
+                try:
+                    # Being compiled into FFmpeg does not imply a usable GPU/driver.
+                    processing.run_process([
+                        settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        "-filter_threads", "1", "-f", "lavfi", "-i", "color=s=1280x720:r=30",
+                        "-frames:v", "3", "-an", *_video_options(encoder), "-f", "null", "-",
+                    ], checkpoint=checkpoint, timeout=15)
+                except processing.MediaError:
+                    continue
+                _encoders[settings.ffmpeg] = encoder
+                logger.info("Hardware H.264 encoder available: %s", encoder.name)
+                return encoder
+        except processing.MediaError:
+            logger.info("Hardware H.264 detection unavailable; using CPU")
+        _encoders[settings.ffmpeg] = CPU_ENCODER
+        return CPU_ENCODER
 
 
 def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: float,

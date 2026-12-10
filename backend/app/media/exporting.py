@@ -1,14 +1,138 @@
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+import hashlib
 import json
+import logging
+import os
 import shutil
+import threading
 from pathlib import Path
+from typing import Callable
 
 from ..core.config import Settings
 from ..core.domain import Asset, Canvas, Clip, Plan, new_id
 from .editing import srt_text
+from .encoding import CLIP_CPU_ENCODER, H264Encoder, cpu_threads, select_h264_encoder, video_options
 from .processing import MediaError, probe, probe_stream_bounds, probe_stream_timing, run_process
+
+logger = logging.getLogger(__name__)
 
 _UNINDEXED_SUFFIXES = {".ts", ".m2ts", ".mts", ".flv"}
 _PRE_SEEK_WINDOWS_US = (10_000_000, 30_000_000)
+CLIP_CACHE_DIR_NAME = "clip-cache"
+CLIP_RENDER_MAX_CONCURRENCY = 3
+_CLIP_CACHE_VERSION = "clip-v1"
+
+
+class _ClipAborted(Exception):
+    """Sentinel raised in sibling clip render workers after another worker aborts."""
+
+
+def _is_control_interrupt(exc: BaseException) -> bool:
+    return type(exc).__name__ in {"Paused", "Cancelled"}
+
+
+def default_clip_render_concurrency() -> int:
+    return min(CLIP_RENDER_MAX_CONCURRENCY, max(1, (os.cpu_count() or 2) // 2))
+
+
+def _resolve_clip_encoder(encoder: H264Encoder | None, settings: Settings, checkpoint=None) -> H264Encoder:
+    chosen = encoder if encoder is not None else select_h264_encoder(settings, checkpoint)
+    return CLIP_CPU_ENCODER if chosen.name == "libx264" else chosen
+
+
+def _run_video_encode(
+    base_args: list[str],
+    tail_args: list[str],
+    output: Path,
+    encoder: H264Encoder,
+    *,
+    checkpoint=None,
+    log_path: Path | None = None,
+    video_threads: int | None = None,
+) -> None:
+    attempts = (encoder,) if encoder.name == "libx264" else (encoder, CLIP_CPU_ENCODER)
+    for candidate in attempts:
+        if checkpoint:
+            checkpoint()
+        output.unlink(missing_ok=True)
+        try:
+            run_process(
+                [*base_args, *video_options(candidate, threads=video_threads), *tail_args, str(output)],
+                checkpoint,
+                log_path=log_path,
+            )
+            return
+        except MediaError:
+            if candidate.name == "libx264":
+                raise
+            logger.warning("Hardware encoder %s failed for %s; falling back to CPU libx264", candidate.name, output.name)
+
+
+def _clip_cache_paths(settings: Settings, asset: Asset, clip: Clip, canvas: Canvas) -> tuple[Path, Path] | None:
+    if not asset.sha256:
+        return None
+    digest = hashlib.sha256(
+        json.dumps(
+            [
+                _CLIP_CACHE_VERSION,
+                asset.sha256,
+                clip.source_start_us,
+                clip.source_end_us,
+                clip.audio_gain_db,
+                asset.has_audio,
+                canvas.width,
+                canvas.height,
+                canvas.fps,
+            ],
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()[:32]
+    folder = settings.data_dir / "previews" / CLIP_CACHE_DIR_NAME / asset.id
+    return folder / f"clip_{digest}.mp4", folder / f"clip_{digest}.json"
+
+
+def _read_cached_clip(cache_mp4: Path, cache_meta: Path, output: Path) -> dict | None:
+    try:
+        if not cache_mp4.is_file() or not cache_meta.is_file():
+            return None
+        actual_size = cache_mp4.stat().st_size
+        if actual_size <= 0:
+            return None
+        meta = json.loads(cache_meta.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or meta.get("size") != actual_size:
+            return None
+        media = meta.get("media")
+        if not isinstance(media, dict) or int(media.get("duration_us", 0)) <= 0:
+            return None
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cache_mp4, output)
+        try:
+            os.utime(cache_mp4, None)
+            os.utime(cache_meta, None)
+        except OSError:
+            pass
+        return media
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _write_cached_clip(cache_mp4: Path, cache_meta: Path, rendered_path: Path, media: dict) -> None:
+    tmp_mp4 = cache_mp4.parent / f".{cache_mp4.name}.{new_id('tmp')}"
+    tmp_meta = cache_meta.parent / f".{cache_meta.name}.{new_id('tmp')}"
+    try:
+        cache_mp4.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(rendered_path, tmp_mp4)
+        size = tmp_mp4.stat().st_size
+        if size <= 0:
+            return
+        tmp_meta.write_text(json.dumps({"size": size, "media": media}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_mp4, cache_mp4)
+        os.replace(tmp_meta, cache_meta)
+    except OSError:
+        logger.debug("Skipping clip cache write for %s due to filesystem error", cache_mp4, exc_info=True)
+    finally:
+        tmp_mp4.unlink(missing_ok=True)
+        tmp_meta.unlink(missing_ok=True)
 
 
 def _probe_rendered_clip(path: Path, settings: Settings) -> dict | None:
@@ -51,17 +175,20 @@ def _extract_boundary_frame(source: Path, frame_path: Path, bounds: dict, *, tai
 
 def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canvas: Canvas,
                 settings: Settings, checkpoint=None, log_path: Path | None = None,
-                clip_index: int = 0) -> dict:
-    stream_timing = probe_stream_timing(source, settings)
+                clip_index: int = 0, stream_timing: dict[str, int] | None = None,
+                encoder: H264Encoder | None = None, video_threads: int | None = None) -> dict:
+    timing = stream_timing if stream_timing is not None else probe_stream_timing(source, settings)
+    selected_encoder = _resolve_clip_encoder(encoder, settings, checkpoint)
     duration = f"{clip.duration_us / 1_000_000:.6f}"
     # Seek both streams at one absolute media timestamp so their PTS alignment survives.
-    stream_start_us = stream_timing["audio_start_us"] if has_audio else stream_timing["video_start_us"]
-    format_start_us = (min(stream_timing["video_start_us"], stream_timing["audio_start_us"])
-                       if has_audio else stream_timing["video_start_us"])
+    stream_start_us = timing["audio_start_us"] if has_audio else timing["video_start_us"]
+    format_start_us = (min(timing["video_start_us"], timing["audio_start_us"])
+                       if has_audio else timing["video_start_us"])
     target_seek_us = clip.source_start_us + stream_start_us
     vf = (f"scale={canvas.width}:{canvas.height}:force_original_aspect_ratio=decrease,"
           f"pad={canvas.width}:{canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={canvas.fps}")
     af = f"aresample=48000:async=1,volume={clip.audio_gain_db}dB,apad"
+    audio_tail = ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart"]
 
     def run_seek_attempt(pre_seek_us: int) -> dict | None:
         if checkpoint:
@@ -81,11 +208,11 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
         if output_seek_us > 0:
             args += ["-ss", f"{output_seek_us / 1_000_000:.6f}"]
         args += ["-t", duration, "-map", "0:V:0", "-map", "0:a:0" if has_audio else "1:a:0",
-                 "-vf", vf, "-af", af,
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(output)]
-        output.unlink(missing_ok=True)
-        run_process(args, checkpoint, log_path=log_path)
+                 "-vf", vf, "-af", af]
+        _run_video_encode(
+            args, audio_tail, output, selected_encoder,
+            checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
+        )
         return _probe_rendered_clip(output, settings)
 
     # Unindexed containers (e.g. MPEG-TS / FLV) can byte-seek past the preceding
@@ -125,12 +252,11 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
                         args += ["-seek_timestamp", "1", "-ss", f"{target_seek_us / 1_000_000:.6f}", "-i", str(source)]
                 else:
                     args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-                args += ["-t", duration, "-map", "0:v:0", "-map", "1:a:0",
-                         "-vf", vf, "-af", af,
-                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(output)]
-                output.unlink(missing_ok=True)
-                run_process(args, checkpoint, log_path=log_path)
+                args += ["-t", duration, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", af]
+                _run_video_encode(
+                    args, audio_tail, output, selected_encoder,
+                    checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
+                )
                 rendered = _probe_rendered_clip(output, settings)
                 if rendered is not None:
                     return rendered
@@ -141,6 +267,182 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
         f"第 {clip_index + 1} 段裁剪后没有可用视频轨"
         f"（{clip.source_start_us / 1_000_000:.2f}s–{clip.source_end_us / 1_000_000:.2f}s），请检查源素材或任务日志"
     )
+
+
+def render_plan_clips(
+    plan: Plan,
+    assets: dict[str, Asset],
+    settings: Settings,
+    *,
+    sources: dict[int, Path],
+    outputs: dict[int, Path],
+    log_paths: dict[int, Path | None],
+    checkpoint=None,
+    progress=None,
+    progress_total: int | None = None,
+    max_concurrency: int | None = None,
+    encoder: H264Encoder | None = None,
+    missing_source_message: Callable[[int, Clip, Asset], str] | None = None,
+) -> list[dict]:
+    """Render all clips in a plan with content-addressed clip caching, deduplicated ffprobe, and bounded parallelism."""
+    total_clips = len(plan.clips)
+    denom = progress_total if progress_total is not None else total_clips
+    results: list[dict | None] = [None] * total_clips
+    cache_entries: dict[int, tuple[Path, Path] | None] = {}
+    uncached: list[int] = []
+    completed = 0
+
+    def report_progress():
+        nonlocal completed
+        completed += 1
+        if progress and denom > 0:
+            progress(completed / denom)
+
+    for index, clip in enumerate(plan.clips):
+        if checkpoint:
+            checkpoint()
+        asset = assets[clip.source_asset_id]
+        source = sources[index]
+        if not source.is_file():
+            message = (missing_source_message(index, clip, asset)
+                       if missing_source_message else "源素材已移动，请重新定位素材")
+            raise MediaError(message)
+        cache_pair = _clip_cache_paths(settings, asset, clip, plan.canvas)
+        cache_entries[index] = cache_pair
+        if cache_pair is not None:
+            cached_media = _read_cached_clip(cache_pair[0], cache_pair[1], outputs[index])
+            if cached_media is not None:
+                results[index] = cached_media
+                report_progress()
+                continue
+        uncached.append(index)
+
+    if not uncached:
+        return [item for item in results if item is not None]
+
+    resolved_encoder = _resolve_clip_encoder(encoder, settings, checkpoint)
+    timing_by_source: dict[Path, dict[str, int]] = {}
+    for index in uncached:
+        if checkpoint:
+            checkpoint()
+        resolved_source = sources[index].resolve()
+        if resolved_source not in timing_by_source:
+            timing_by_source[resolved_source] = probe_stream_timing(sources[index], settings)
+
+    worker_limit = default_clip_render_concurrency() if max_concurrency is None else max(1, int(max_concurrency))
+
+    def render_one(index: int, *, clip_checkpoint, threads: int | None) -> dict:
+        clip = plan.clips[index]
+        asset = assets[clip.source_asset_id]
+        source = sources[index]
+        output = outputs[index]
+        media = render_clip(
+            source,
+            output,
+            clip=clip,
+            has_audio=asset.has_audio,
+            canvas=plan.canvas,
+            settings=settings,
+            checkpoint=clip_checkpoint,
+            log_path=log_paths[index],
+            clip_index=index,
+            stream_timing=timing_by_source[source.resolve()],
+            encoder=resolved_encoder,
+            video_threads=threads,
+        )
+        cache_pair = cache_entries[index]
+        if cache_pair is not None:
+            _write_cached_clip(cache_pair[0], cache_pair[1], output, media)
+        return media
+
+    if len(uncached) <= 1 or worker_limit <= 1:
+        for index in uncached:
+            if checkpoint:
+                checkpoint()
+            results[index] = render_one(index, clip_checkpoint=checkpoint, threads=None)
+            report_progress()
+    else:
+        max_workers = min(worker_limit, len(uncached))
+        per_worker_threads = max(1, cpu_threads() // max_workers)
+        abort_event = threading.Event()
+        checkpoint_lock = threading.Lock()
+        control_state: dict[str, BaseException | None] = {"error": None}
+        errors: list[tuple[int, BaseException]] = []
+
+        def record_abort(exc: BaseException):
+            if isinstance(exc, _ClipAborted):
+                return
+            with checkpoint_lock:
+                if _is_control_interrupt(exc) and control_state["error"] is None:
+                    control_state["error"] = exc
+            abort_event.set()
+
+        def worker_checkpoint():
+            with checkpoint_lock:
+                if control_state["error"] is not None:
+                    raise control_state["error"]
+                if abort_event.is_set():
+                    raise _ClipAborted()
+                if checkpoint:
+                    try:
+                        checkpoint()
+                    except BaseException as exc:
+                        if _is_control_interrupt(exc) and control_state["error"] is None:
+                            control_state["error"] = exc
+                        abort_event.set()
+                        raise
+
+        def run_worker(index: int) -> dict:
+            try:
+                worker_checkpoint()
+                return render_one(index, clip_checkpoint=worker_checkpoint, threads=per_worker_threads)
+            except BaseException as exc:
+                record_abort(exc)
+                raise
+
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="clip-render") as executor:
+            in_flight: dict = {}
+            next_pos = 0
+
+            def submit_next():
+                nonlocal next_pos
+                clip_idx = uncached[next_pos]
+                next_pos += 1
+                in_flight[executor.submit(run_worker, clip_idx)] = clip_idx
+
+            while next_pos < len(uncached) and len(in_flight) < max_workers and not abort_event.is_set():
+                submit_next()
+
+            while in_flight:
+                done, _ = wait_futures(in_flight, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=lambda item: in_flight[item]):
+                    clip_idx = in_flight.pop(future)
+                    try:
+                        media = future.result()
+                    except _ClipAborted:
+                        continue
+                    except BaseException as exc:
+                        record_abort(exc)
+                        errors.append((clip_idx, exc))
+                        continue
+                    results[clip_idx] = media
+                    if not abort_event.is_set():
+                        report_progress()
+                if abort_event.is_set():
+                    for future in list(in_flight):
+                        if future.cancel():
+                            in_flight.pop(future, None)
+                else:
+                    while next_pos < len(uncached) and len(in_flight) < max_workers and not abort_event.is_set():
+                        submit_next()
+
+        if control_state["error"] is not None:
+            raise control_state["error"]
+        if errors:
+            errors.sort(key=lambda item: item[0])
+            raise errors[0][1]
+
+    return [item for item in results if item is not None]
 
 
 def export_plan(plan: Plan, assets: dict[str, Asset], settings: Settings, job_id: str,
@@ -161,29 +463,33 @@ def export_plan(plan: Plan, assets: dict[str, Asset], settings: Settings, job_id
     clip_dir = stage / "clips"
     clip_dir.mkdir()
     try:
-        for index, clip in enumerate(plan.clips):
-            if checkpoint:
-                checkpoint()
-            asset = assets[clip.source_asset_id]
-            source = Path(asset.path)
-            if not source.is_file():
-                raise MediaError("源素材已移动，请重新定位素材")
-            out = clip_dir / f"{index + 1:03}.mp4"
-            render_clip(source, out, clip=clip, has_audio=asset.has_audio, canvas=plan.canvas,
-                        settings=settings, checkpoint=checkpoint,
-                        log_path=settings.data_dir / "logs" / f"{job_id}-{index}.log",
-                        clip_index=index)
-            if progress:
-                progress((index + 1) / (len(plan.clips) + 1))
+        sources = {index: Path(assets[clip.source_asset_id].path) for index, clip in enumerate(plan.clips)}
+        outputs = {index: clip_dir / f"{index + 1:03}.mp4" for index in range(len(plan.clips))}
+        log_paths = {index: settings.data_dir / "logs" / f"{job_id}-{index}.log" for index in range(len(plan.clips))}
+        render_plan_clips(
+            plan,
+            assets,
+            settings,
+            sources=sources,
+            outputs=outputs,
+            log_paths=log_paths,
+            checkpoint=checkpoint,
+            progress=progress,
+            progress_total=len(plan.clips) + 1,
+        )
         # All paths here are generated numeric names, not user-controlled concat expressions.
         concat = stage / "concat.txt"
         concat.write_text("".join(f"file 'clips/{i + 1:03}.mp4'\n" for i in range(len(plan.clips))), encoding="utf-8")
-        run_process([settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
-                     "-f", "concat", "-safe", "1", "-i", str(concat),
-                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-fps_mode", "cfr",
-                     "-movflags", "+faststart", str(stage / "video.mp4")], checkpoint,
-                    log_path=settings.data_dir / "logs" / f"{job_id}-concat.log")
+        concat_encoder = _resolve_clip_encoder(None, settings, checkpoint)
+        _run_video_encode(
+            [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
+             "-f", "concat", "-safe", "1", "-i", str(concat)],
+            ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-fps_mode", "cfr", "-movflags", "+faststart"],
+            stage / "video.mp4",
+            concat_encoder,
+            checkpoint=checkpoint,
+            log_path=settings.data_dir / "logs" / f"{job_id}-concat.log",
+        )
         rendered = probe(stage / "video.mp4", settings)
         tolerance = max(200_000, len(plan.clips) * 2_000_000 // plan.canvas.fps)
         if abs(rendered["duration_us"] - plan.duration_us) > tolerance:

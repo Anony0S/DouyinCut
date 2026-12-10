@@ -506,6 +506,7 @@ function setStageTab(tab: StageTab) {
 }
 async function playFullSource() {
   if (!assetId.value) return
+  cleanupPlayback?.(); cleanupPlayback = undefined
   setStageTab('source')
   mediaUrl.value = `/api/v1/assets/${assetId.value}/media`
   await nextTick()
@@ -519,7 +520,7 @@ async function toggleTranscript() {
     transcriptVisible.value = false
     return
   }
-  if (transcript.value) {
+  if (transcript.value?.ready) {
     transcriptVisible.value = true
     return
   }
@@ -532,16 +533,58 @@ async function playSourceRange(sourceAssetId: string, startUs: number, endUs: nu
   activeStageTab.value = 'source'
   mediaUrl.value=`/api/v1/assets/${sourceAssetId}/media`
   await nextTick()
+  const el = video.value
+  if (!el) return
   const audioStartUs=activeAsset.value?.audio_start_us??0
   const mediaStartUs=Math.min(audioStartUs,activeAsset.value?.video_start_us??0)
   const clipStartSeconds=Math.max(0,(startUs+audioStartUs-mediaStartUs)/1e6)
   const clipEndSeconds=Math.max(clipStartSeconds,(endUs+audioStartUs-mediaStartUs)/1e6)
-  const seek=()=>{if(video.value){video.value.currentTime=clipStartSeconds;void video.value.play().catch(()=>{})}}
-  const stop=()=>{if(video.value&&video.value.currentTime>=clipEndSeconds){video.value.pause();stopSourcePlayback()}}
-  cleanupPlayback=()=>{video.value?.removeEventListener('timeupdate',stop);video.value?.removeEventListener('loadedmetadata',seek)}
-  video.value?.addEventListener('timeupdate',stop)
-  if(video.value?.readyState&&video.value.currentSrc.endsWith(`/assets/${sourceAssetId}/media`)) seek()
-  else video.value?.addEventListener('loadedmetadata',seek,{once:true})
+  let rafId: number | undefined
+  let active = true
+  let seeked = false
+  const cancelRaf = () => {
+    if (rafId !== undefined) {
+      cancelAnimationFrame(rafId)
+      rafId = undefined
+    }
+  }
+  const checkStop = () => {
+    if (!active || !seeked) return
+    if (el.currentTime >= clipEndSeconds) {
+      el.pause()
+      stopSourcePlayback()
+      return
+    }
+    if (!el.paused && !el.ended) {
+      rafId = requestAnimationFrame(checkStop)
+    }
+  }
+  const startRaf = () => {
+    if (!active || !seeked) return
+    cancelRaf()
+    rafId = requestAnimationFrame(checkStop)
+  }
+  const seek = () => {
+    if (!active) return
+    el.currentTime = clipStartSeconds
+    seeked = true
+    void el.play().then(startRaf).catch(() => {})
+  }
+  cleanupPlayback = () => {
+    active = false
+    cancelRaf()
+    el.removeEventListener('timeupdate', checkStop)
+    el.removeEventListener('playing', startRaf)
+    el.removeEventListener('pause', cancelRaf)
+    el.removeEventListener('ended', cancelRaf)
+    el.removeEventListener('loadedmetadata', seek)
+  }
+  el.addEventListener('timeupdate', checkStop)
+  el.addEventListener('playing', startRaf)
+  el.addEventListener('pause', cancelRaf)
+  el.addEventListener('ended', cancelRaf)
+  if(el.readyState && el.currentSrc.endsWith(`/assets/${sourceAssetId}/media`)) seek()
+  else el.addEventListener('loadedmetadata', seek, { once: true })
 }
 async function playClip(index: number) {
   const clip=selectedPlan.value?.clips[index]
@@ -698,11 +741,24 @@ function moveClipWithKey(index: number,event: KeyboardEvent) {
 }
 watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();closeParamPopover();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
 watch(()=>selectedPlan.value?.id,(id,prev)=>{finishClipDrag(false);if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
-watch(()=>latestAnalysis.value?.id,async id=>{
-  if(!id) return
-  const ready = await ensureTranscriptLoaded()
-  if(ready && latestAnalysis.value?.id===id) transcriptVisible.value = true
-},{immediate:true})
+watch(
+  () => {
+    const job = latestAnalysis.value
+    if (!job) return null
+    return `${job.id}:${job.state}:${job.progress >= 0.7 ? 'asr-ready' : 'asr-pending'}`
+  },
+  async key => {
+    if (!key) return
+    const job = latestAnalysis.value
+    if (!job || transcript.value?.ready) return
+    const shouldFetch = job.state === 'succeeded' || job.state === 'failed' || job.progress >= 0.7
+    if (!shouldFetch) return
+    const id = job.id
+    const ready = await ensureTranscriptLoaded()
+    if (ready && latestAnalysis.value?.id === id) transcriptVisible.value = true
+  },
+  { immediate: true },
+)
 onUnmounted(()=>{
   coverDialogVersion++;clearDraftAutoSaveTimer();stopSourcePlayback();finishClipDrag(false);finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
   if (typeof window !== 'undefined') {
@@ -947,6 +1003,9 @@ onUnmounted(()=>{
                 </div>
                 <div v-if="!latestAnalysis" class="roughcut-asr-empty">
                   <p class="m-0 text-xs text-base-content/60 leading-relaxed">每 2 分钟分段识别语音，完成分析后将在此展示全量口播，支持点击时间试听或一键补入片段。</p>
+                </div>
+                <div v-else-if="!transcriptVisible && analyzingAsset && !transcript?.ready" class="roughcut-asr-empty">
+                  <p class="m-0 text-xs text-base-content/60 leading-relaxed">正在分段识别语音，完成后将自动展示全量口播…</p>
                 </div>
                 <div v-else-if="transcriptVisible" class="roughcut-asr-scroll">
                   <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">正在加载全量转写…</p>

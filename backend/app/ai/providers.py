@@ -21,6 +21,9 @@ from ..media.processing import extract_audio, probe_stream_timing
 
 TRANSCRIPT_GROUP_MAX_US = 8_000_000
 TRANSCRIPT_COMMA_SPLIT_MIN_US = 3_500_000
+ASR_CHUNK_CONCURRENCY = 2
+ASR_CHUNK_MAX_CONCURRENCY = 16
+ASR_EXTRACT_MAX_CONCURRENCY = 4
 
 
 class CloudConfig(Model):
@@ -38,6 +41,7 @@ class CloudConfig(Model):
     oss_bucket: str = Field(default="", max_length=100)
     chat_timeout_seconds: int = Field(default=300, ge=30, le=900)
     asr_timeout_seconds: int = Field(default=300, ge=30, le=900)
+    asr_concurrency: int = Field(default=ASR_CHUNK_CONCURRENCY, ge=1, le=ASR_CHUNK_MAX_CONCURRENCY)
 
     @field_validator("planner_model", "image_model", "asr_model", mode="before")
     @classmethod
@@ -487,7 +491,6 @@ def upload_audio(audio: Path, config: CloudConfig, object_id: str, *, operation=
 ASR_CHUNK_US = 120_000_000
 ASR_MIN_CHUNK_US = 1_000_000
 ASR_WORD_TAIL_TOLERANCE_MS = 250
-ASR_CHUNK_CONCURRENCY = 2
 
 
 class _ChunkAborted(Exception):
@@ -508,15 +511,17 @@ def _select_primary_error(errors: list[tuple[int, BaseException]]) -> BaseExcept
     return ordered[0][1]
 
 
-def _wait_stage_gate(gate: threading.Event | None, abort_event: threading.Event, check_interrupt) -> None:
-    if gate is None:
-        return
-    while not gate.wait(timeout=0.05):
+def _acquire_semaphore(semaphore: threading.Semaphore | None, abort_event: threading.Event, check_interrupt) -> bool:
+    if semaphore is None:
+        return False
+    while not semaphore.acquire(timeout=0.05):
         if abort_event.is_set():
             raise _ChunkAborted()
         check_interrupt()
     if abort_event.is_set():
+        semaphore.release()
         raise _ChunkAborted()
+    return True
 
 
 def qwen_audio_payload(model: str, audio_url: str) -> dict:
@@ -693,9 +698,10 @@ def audio_segments(response, asset_id: str, start_us: int, end_us: int) -> list[
 
 def transcribe(asset, config, settings, store, workdir, checkpoint, progress=None, *, require_sentence_timing=False,
                refresh_scope: str | None = None, job_id: str | None = None,
-               max_concurrency: int = ASR_CHUNK_CONCURRENCY):
+               max_concurrency: int | None = None):
     key = asr_api_key(config)
-    worker_limit = max(1, int(max_concurrency))
+    configured_concurrency = getattr(config, "asr_concurrency", ASR_CHUNK_CONCURRENCY)
+    worker_limit = max(1, int(configured_concurrency if max_concurrency is None else max_concurrency))
     audio_start_us = (probe_stream_timing(Path(asset.path), settings)["audio_start_us"]
                       if Path(asset.path).is_file() else getattr(asset, "audio_start_us", 0))
     endpoint_hash = hashlib.sha256(config.asr_url.encode()).hexdigest()
@@ -789,10 +795,7 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
     def process_chunk(
         chunk: tuple[int, int, int, str, str],
         *,
-        prev_extract_done: threading.Event | None = None,
-        extract_done: threading.Event | None = None,
-        prev_upload_done: threading.Event | None = None,
-        upload_done: threading.Event | None = None,
+        extract_semaphore: threading.Semaphore | None = None,
     ) -> list[Transcript]:
         index, start, end, base_key, cache_key = chunk
 
@@ -816,8 +819,8 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
 
         try:
             chunk_checkpoint()
+            acquired = _acquire_semaphore(extract_semaphore, abort_event, chunk_checkpoint)
             try:
-                _wait_stage_gate(prev_extract_done, abort_event, chunk_checkpoint)
                 if abort_event.is_set():
                     raise _ChunkAborted()
                 audio = workdir / f"audio-{index:04d}-{start}-{end}.wav"
@@ -826,26 +829,16 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                                   audio_start_us=audio_start_us)
                 else:
                     extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end)
-            except BaseException as exc:
-                record_abort(exc)
-                raise
             finally:
-                if extract_done is not None:
-                    extract_done.set()
+                if acquired and extract_semaphore is not None:
+                    extract_semaphore.release()
 
-            try:
-                _wait_stage_gate(prev_upload_done, abort_event, chunk_checkpoint)
-                if abort_event.is_set():
-                    raise _ChunkAborted()
-                operation = (store, job_id, chunk_checkpoint) if job_id else None
-                file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
-                                        operation=operation)
-            except BaseException as exc:
-                record_abort(exc)
-                raise
-            finally:
-                if upload_done is not None:
-                    upload_done.set()
+            chunk_checkpoint()
+            if abort_event.is_set():
+                raise _ChunkAborted()
+            operation = (store, job_id, chunk_checkpoint) if job_id else None
+            file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
+                                    operation=operation)
 
             chunk_checkpoint()
             if abort_event.is_set():
@@ -929,11 +922,6 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
         except BaseException as exc:
             record_abort(exc)
             raise
-        finally:
-            if extract_done is not None:
-                extract_done.set()
-            if upload_done is not None:
-                upload_done.set()
 
     if pending:
         if len(pending) <= 1 or worker_limit <= 1:
@@ -955,29 +943,21 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     report_progress()
             else:
                 max_workers = min(worker_limit, len(remaining))
+                extract_semaphore = threading.Semaphore(min(max_workers, ASR_EXTRACT_MAX_CONCURRENCY))
                 in_flight: dict = {}
                 errors: list[tuple[int, BaseException]] = []
                 next_idx = 0
-                prev_extract_done: threading.Event | None = None
-                prev_upload_done: threading.Event | None = None
 
                 with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="asr-chunk") as executor:
                     def submit_next():
-                        nonlocal next_idx, prev_extract_done, prev_upload_done
+                        nonlocal next_idx
                         chunk = remaining[next_idx]
                         next_idx += 1
-                        extract_done = threading.Event()
-                        upload_done = threading.Event()
                         future = executor.submit(
                             process_chunk,
                             chunk,
-                            prev_extract_done=prev_extract_done,
-                            extract_done=extract_done,
-                            prev_upload_done=prev_upload_done,
-                            upload_done=upload_done,
+                            extract_semaphore=extract_semaphore,
                         )
-                        prev_extract_done = extract_done
-                        prev_upload_done = upload_done
                         in_flight[future] = chunk[0]
 
                     while next_idx < len(remaining) and len(in_flight) < max_workers and not abort_event.is_set():

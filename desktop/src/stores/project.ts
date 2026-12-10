@@ -70,6 +70,7 @@ const refreshAsr = ref(false)
 const transcript = ref<{ready:boolean;sentences:TranscriptSentence[]} | null>(null)
 const transcriptVisible = ref(false)
 const transcriptLoading = ref(false)
+let transcriptJobId = ''
 let transcriptRequest: { id: number; assetId: string; jobId: string; promise: Promise<boolean> } | null = null
 let transcriptRequestSeq = 0
 const session=useSessionStore()
@@ -115,6 +116,7 @@ async function persistDraft() {
 }
 function clonePlan(plan?: Plan): Plan | null { return plan ? JSON.parse(JSON.stringify(plan)) : null }
 function applyProject(detail: ProjectDetail, opening: boolean) {
+  const previousAnalysisId = projectAnalysis.value?.id ?? ''
   assets.value=[detail.asset];candidates.value=detail.candidates;plans.value=detail.plans
   jobs.value=detail.jobs;artifacts.value=detail.artifacts;projectAnalysis.value=detail.latest_analysis
   if(opening) {
@@ -128,7 +130,10 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
     toleranceSeconds.value=detail.draft.duration_tolerance_us/1e6
     savedDraft.value=JSON.stringify(currentDraft())
     selectedPlan.value=clonePlan(detail.plans[0]);refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
-    transcriptLoading.value=false;transcriptRequest=null
+    transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
+  } else if ((detail.latest_analysis?.id ?? '') !== previousAnalysisId) {
+    transcript.value=null;transcriptVisible.value=false
+    transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   }
   if(pendingAnalyzeId.value) {
     const task=detail.jobs.find(job=>job.id===pendingAnalyzeId.value)
@@ -171,6 +176,7 @@ async function refreshAfterCleanup() {
     pendingAnalyzeId.value = ''
     transcript.value = null
     transcriptVisible.value = false
+    transcriptJobId = ''
     transcriptLoading.value = false
     transcriptRequest = null
   }
@@ -182,7 +188,7 @@ function checkSwitch(id?: string) {
 function trackRetry(updated: Job) {
   if(updated.kind==='analyze' && updated.payload?.asset_id===assetId.value) {
     pendingAnalyzeId.value=updated.id;transcript.value=null;transcriptVisible.value=false
-    transcriptLoading.value=false;transcriptRequest=null
+    transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   }
 }
 async function analyze(shortFillerFilter: ShortFillerFilter | null) { await session.act(async()=>{
@@ -199,14 +205,14 @@ async function analyze(shortFillerFilter: ShortFillerFilter | null) { await sess
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
   }, { refresh_asr: refreshAsr.value, short_filler_filter: shortFillerFilter })
   refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
-  transcriptLoading.value=false;transcriptRequest=null
+  transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   pendingAnalyzeId.value=job.id;session.message='已排队：完成全量转写 → 决策模型选择时间区间 → 裁剪拼接预览';await refresh()
 }) }
 async function ensureTranscriptLoaded(): Promise<boolean> {
-  if (transcript.value?.ready) return true
   const job = latestAnalysis.value
   const currentAsset = assetId.value
   if (!job || !currentAsset) return false
+  if (transcript.value?.ready && transcriptJobId === job.id) return true
   if (transcriptRequest && transcriptRequest.assetId === currentAsset && transcriptRequest.jobId === job.id) {
     return transcriptRequest.promise
   }
@@ -217,6 +223,7 @@ async function ensureTranscriptLoaded(): Promise<boolean> {
       const loaded = await projectsApi.transcript(job.id)
       if (assetId.value === currentAsset && latestAnalysis.value?.id === job.id) {
         transcript.value = loaded
+        transcriptJobId = job.id
         return Boolean(loaded.ready)
       }
       return false
@@ -240,7 +247,9 @@ async function loadTranscript() { await session.act(async()=>{
   if(!job) return
   const currentAsset=assetId.value
   const loaded=await projectsApi.transcript(job.id)
-  if(assetId.value===currentAsset) { transcript.value=loaded;transcriptVisible.value=true }
+  if(assetId.value===currentAsset && latestAnalysis.value?.id===job.id) {
+    transcript.value=loaded;transcriptJobId=job.id;transcriptVisible.value=true
+  }
 }) }
 function expandClipBySentence(index: number, direction: 'prev' | 'next'): boolean {
   const clips = selectedPlan.value?.clips

@@ -70,6 +70,7 @@ const config = ref<CloudConfig>({
   asr_base_url: "",
   asr_model: "",
   asr_timeout_seconds: 300,
+  asr_concurrency: 2,
   oss_endpoint: "",
   oss_bucket: "",
   chat_timeout_seconds: 300,
@@ -203,7 +204,7 @@ const sectionMeta = computed<Record<CloudSectionId, SectionMeta>>(() => ({
       asrKeyConfigured.value,
     ]),
     dirty:
-      fieldChanged(["asr_base_url", "asr_model", "asr_timeout_seconds"]) ||
+      fieldChanged(["asr_base_url", "asr_model", "asr_timeout_seconds", "asr_concurrency"]) ||
       filled(asrKey.value),
   },
   oss: {
@@ -361,6 +362,7 @@ async function saveAsrConnection() {
       "asr_base_url",
       "asr_model",
       "asr_timeout_seconds",
+      "asr_concurrency",
     ]);
     if (asrKey.value.trim()) {
       const result = await cloudApi.saveSecret(
@@ -769,7 +771,7 @@ onUnmounted(() => {
               <p class="hint">仅用于语音识别，需单独保存；输入新密钥可替换，留空保留原值。</p>
             </div>
 
-            <div class="settings-model-fields">
+            <div class="settings-model-fields settings-model-fields-asr">
               <div class="settings-field">
                 <label for="asr-model">模型 API ID</label>
                 <input
@@ -794,6 +796,23 @@ onUnmounted(() => {
                     max="900"
                     required />
                   <span class="settings-timeout-unit" aria-hidden="true">秒</span>
+                </div>
+              </div>
+              <div class="settings-field">
+                <label for="asr-concurrency">
+                  <span>分段并发</span>
+                  <span class="settings-field-meta">1–16</span>
+                </label>
+                <div class="settings-timeout-wrap">
+                  <input
+                    id="asr-concurrency"
+                    v-model.number="config.asr_concurrency"
+                    type="number"
+                    min="1"
+                    max="16"
+                    step="1"
+                    required />
+                  <span class="settings-timeout-unit" aria-hidden="true">路</span>
                 </div>
               </div>
             </div>

@@ -1310,6 +1310,10 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   gap: 14px;
 }
 
+.settings-model-fields-asr {
+  grid-template-columns: minmax(0, 1fr) 9rem 8.5rem;
+}
+
 .settings-oss-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
@@ -1673,6 +1677,7 @@ main {
   }
 
   .settings-model-fields,
+  .settings-model-fields-asr,
   .settings-oss-grid {
     grid-template-columns: minmax(0, 1fr);
   }

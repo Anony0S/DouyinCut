@@ -241,11 +241,16 @@ class Worker:
             transcripts = validate_transcripts(transcribe(asset, config, settings, store, workdir, ctx.checkpoint,
                                                           lambda p: ctx.progress(p * 0.7), require_sentence_timing=True,
                                                           refresh_scope=job["id"] if request.refresh_asr else None,
-                                                          job_id=job["id"] if self.interruptible_cloud else None), asset)
+                                                          job_id=job["id"] if self.interruptible_cloud else None,
+                                                          max_concurrency=config.asr_concurrency), asset)
             # Publish the complete source dialogue before calling the planner, even if it later fails.
-            store.cache(f"roughcut-transcript:{job['id']}", {"job_id": job["id"], "source_asset_id": asset.id,
-                        "duration_us": asset.duration_us, "ready": True,
-                        "sentences": [t.model_dump() for t in transcripts]})
+            retry_database_busy(
+                store.cache,
+                f"roughcut-transcript:{job['id']}",
+                {"job_id": job["id"], "source_asset_id": asset.id,
+                 "duration_us": asset.duration_us, "ready": True,
+                 "sentences": [t.model_dump() for t in transcripts]},
+            )
             ctx.progress(0.7)
             ctx.checkpoint()
             selection_key = f"roughcut-timestamps-v1:{job['id']}"

@@ -501,6 +501,7 @@ def _build_plan(conn, root: Path, *, retention_days: int, now: float) -> Storage
     imports_root = Path(os.path.abspath(str(root / "recordings" / "imports")))
     analysis_root = Path(os.path.abspath(str(root / "analysis")))
     previews_root = Path(os.path.abspath(str(root / "previews")))
+    clip_cache_root = Path(os.path.abspath(str(root / "previews" / "clip-cache")))
     exports_root = Path(os.path.abspath(str(root / "exports")))
     covers_root = Path(os.path.abspath(str(root / "covers")))
     logs_root = Path(os.path.abspath(str(root / "logs")))
@@ -563,6 +564,11 @@ def _build_plan(conn, root: Path, *, retention_days: int, now: float) -> Storage
             owner_id = None
             jobs_in_path = _JOB_ID.findall(str(path))
             is_busy = in_active_paths or any(j in active_job_ids for j in jobs_in_path)
+            if path.is_relative_to(clip_cache_root):
+                rel_parts = path.relative_to(clip_cache_root).parts
+                asset_folder = rel_parts[0] if rel_parts else ""
+                if asset_folder and asset_folder in active_asset_ids:
+                    is_busy = True
             if path.is_relative_to(logs_root):
                 # Protect active product clip FFmpeg logs.
                 if any(cid in path.name for cid in active_clip_ids):

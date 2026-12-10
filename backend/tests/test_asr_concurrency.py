@@ -449,6 +449,129 @@ class AsrConcurrencyTests(unittest.TestCase):
                 )
             self.assertEqual(network.call_count, 2)
 
+    def test_cloud_config_asr_concurrency_validation_and_default_usage(self):
+        self.assertEqual(CloudConfig().asr_concurrency, ASR_CHUNK_CONCURRENCY)
+        self.assertEqual(CloudConfig(asr_concurrency=16).asr_concurrency, 16)
+        with self.assertRaises(ValueError):
+            CloudConfig(asr_concurrency=0)
+        with self.assertRaises(ValueError):
+            CloudConfig(asr_concurrency=17)
+
+        config = self.config.model_copy(update={"asr_concurrency": 3})
+        self.seed_cached_chunk(0, "缓存第0段")
+
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        barrier = threading.Barrier(3, timeout=5)
+
+        def fake_asr(_method, _url, payload, _key, **_kwargs):
+            nonlocal active, peak
+            idx = chunk_index_from_payload(payload)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                barrier.wait()
+                return sentence_reply(f"第{idx}段")
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch("app.ai.providers.cloud_json", side_effect=fake_asr):
+            rows = transcribe(
+                self.asset,
+                config,
+                self.settings,
+                self.store,
+                self.folder,
+                lambda: None,
+                require_sentence_timing=True,
+            )
+
+        self.assertEqual(peak, 3)
+        self.assertEqual([r.text for r in rows], ["缓存第0段", "第1段", "第2段", "第3段"])
+
+    def test_extract_and_upload_run_in_parallel_up_to_high_concurrency(self):
+        self.asset = self.asset.model_copy(update={"duration_us": 70_000_000})
+        self.seed_cached_chunk(0, "缓存第0段")
+
+        extract_lock = threading.Lock()
+        extract_active = 0
+        extract_peak = 0
+        extract_barrier = threading.Barrier(4, timeout=5)
+
+        upload_lock = threading.Lock()
+        upload_active = 0
+        upload_peak = 0
+        upload_barrier = threading.Barrier(6, timeout=5)
+
+        asr_lock = threading.Lock()
+        asr_active = 0
+        asr_peak = 0
+        asr_barrier = threading.Barrier(6, timeout=5)
+
+        def parallel_extract(_asset, audio: Path, _settings, checkpoint, *, start_us: int, end_us: int, **_kwargs):
+            nonlocal extract_active, extract_peak
+            checkpoint()
+            idx = start_us // 10_000_000
+            with extract_lock:
+                extract_active += 1
+                extract_peak = max(extract_peak, extract_active)
+            try:
+                if idx in (1, 2, 3, 4):
+                    extract_barrier.wait()
+            finally:
+                with extract_lock:
+                    extract_active -= 1
+
+        def parallel_upload(_audio: Path, _config, object_id: str, **_kwargs):
+            nonlocal upload_active, upload_peak
+            parts = object_id.rsplit("-", 2)
+            with upload_lock:
+                upload_active += 1
+                upload_peak = max(upload_peak, upload_active)
+            try:
+                upload_barrier.wait()
+                return f"https://oss.example/chunk-{parts[1]}-{parts[2]}"
+            finally:
+                with upload_lock:
+                    upload_active -= 1
+
+        def parallel_asr(_method, _url, payload, _key, **_kwargs):
+            nonlocal asr_active, asr_peak
+            idx = chunk_index_from_payload(payload)
+            with asr_lock:
+                asr_active += 1
+                asr_peak = max(asr_peak, asr_active)
+            try:
+                asr_barrier.wait()
+                return sentence_reply(f"并发第{idx}段")
+            finally:
+                with asr_lock:
+                    asr_active -= 1
+
+        config = self.config.model_copy(update={"asr_concurrency": 6})
+        with (
+            patch("app.ai.providers.extract_audio", side_effect=parallel_extract),
+            patch("app.ai.providers.upload_audio", side_effect=parallel_upload),
+            patch("app.ai.providers.cloud_json", side_effect=parallel_asr),
+        ):
+            rows = transcribe(
+                self.asset,
+                config,
+                self.settings,
+                self.store,
+                self.folder,
+                lambda: None,
+                require_sentence_timing=True,
+            )
+
+        self.assertEqual(extract_peak, 4)
+        self.assertEqual(upload_peak, 6)
+        self.assertEqual(asr_peak, 6)
+        self.assertEqual([r.text for r in rows], ["缓存第0段", *[f"并发第{i}段" for i in range(1, 7)]])
+
 
 if __name__ == "__main__":
     unittest.main()

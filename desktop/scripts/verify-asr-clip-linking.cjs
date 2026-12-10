@@ -89,6 +89,18 @@ let plans = [
 
 let transcriptRequests = 0
 let lastSavedPayload = null
+let mockAnalysis = {
+  id: 'analysis-1',
+  kind: 'analyze',
+  state: 'succeeded',
+  progress: 1,
+  error: null,
+  result: { plan_id: 'plan-1' },
+  payload: { asset_id: 'video-1' },
+  created: 1,
+  updated: 2,
+}
+let transcriptReady = true
 
 const api = async (url, method = 'GET', body) => {
   if (url === '/projects/video-1' && method === 'GET') {
@@ -107,23 +119,13 @@ const api = async (url, method = 'GET', body) => {
       candidates,
       artifacts: [],
       jobs: [],
-      latest_analysis: {
-        id: 'analysis-1',
-        kind: 'analyze',
-        state: 'succeeded',
-        progress: 1,
-        error: null,
-        result: { plan_id: 'plan-1' },
-        payload: { asset_id: 'video-1' },
-        created: 1,
-        updated: 2,
-      },
+      latest_analysis: mockAnalysis,
     })
   }
-  if (url === '/jobs/analysis-1/transcript' && method === 'GET') {
+  if ((url === '/jobs/analysis-1/transcript' || url === '/jobs/analysis-2/transcript') && method === 'GET') {
     transcriptRequests += 1
     await new Promise(resolve => setTimeout(resolve, 10))
-    return { ready: true, sentences: copy(sentences) }
+    return transcriptReady ? { ready: true, sentences: copy(sentences) } : { ready: false, sentences: [] }
   }
   if (url === '/plans/plan-1' && method === 'PATCH') {
     lastSavedPayload = copy(body)
@@ -284,6 +286,22 @@ async function verifyStoreWorkflow() {
   assert.equal(store.selectedPlan.clips[0].candidate_id, 'cand-expanded-0')
   assert.equal(lastSavedPayload, savedBeforeDiscard, 'restorePlan must not call savePlan API')
   assert.equal(store.restorePlan(), false, 'restorePlan returns false when plan is already clean')
+
+  // A new analysis job arriving on refresh invalidates stale transcript and refetches once ready.
+  transcriptReady = false
+  mockAnalysis = { ...mockAnalysis, id: 'analysis-2', state: 'running', progress: 0.3 }
+  await store.refresh()
+  assert.equal(store.transcript, null, 'New latestAnalysis id should clear previous transcript')
+  assert.equal(await store.ensureTranscriptLoaded(), false)
+  assert.equal(store.transcript.ready, false)
+
+  // Once ASR completes for the same job id, ensureTranscriptLoaded refetches and returns ready=true.
+  transcriptReady = true
+  mockAnalysis = { ...mockAnalysis, state: 'succeeded', progress: 1 }
+  await store.refresh()
+  assert.equal(await store.ensureTranscriptLoaded(), true)
+  assert.equal(store.transcript.ready, true)
+  assert.equal(store.transcript.sentences.length, sentences.length)
 }
 
 function verifyWorkspaceTemplate() {
@@ -301,7 +319,7 @@ function verifyWorkspaceTemplate() {
   })
   assert.deepEqual(template.errors, [])
 
-  for (const marker of ['前扩一句', '后扩一句', '已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan']) {
+  for (const marker of ['前扩一句', '后扩一句', '已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan', 'transcript.value?.ready', 'asr-ready']) {
     assert.ok(source.includes(marker), `WorkspaceView.vue should include ${marker}`)
   }
 }

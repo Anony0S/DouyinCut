@@ -131,6 +131,20 @@ class StorageConcurrencyTests(unittest.TestCase):
         self.assertIn("Slow SQLite transaction", logs.output[0])
         self.assertIn("run_slow_query", logs.output[0])
 
+        # Frozen builds can have co_filename != __file__; module name matching still resolves the caller.
+        with (
+            patch.object(storage_module, "__file__", "C:/frozen/_internal/app/core/storage.py"),
+            patch.object(
+                storage_module.time,
+                "monotonic",
+                side_effect=[150.0, 150.0 + SLOW_TRANSACTION_SECONDS + 0.05],
+            ),
+            self.assertLogs("app.core.storage", level="WARNING") as frozen_logs,
+        ):
+            run_slow_query()
+        self.assertIn("run_slow_query", frozen_logs.output[0])
+        self.assertNotIn("(connection)", frozen_logs.output[0])
+
         with (
             patch.object(
                 storage_module.time,

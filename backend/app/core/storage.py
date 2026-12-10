@@ -25,7 +25,7 @@ def _transaction_caller() -> str:
     while frame is not None:
         module_name = frame.f_globals.get("__name__", "")
         if module_name == "contextlib" or (
-            frame.f_code.co_filename == __file__
+            module_name == __name__
             and frame.f_code.co_name in {"connection", "_transaction_caller"}
         ):
             frame = frame.f_back

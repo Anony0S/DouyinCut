@@ -695,15 +695,18 @@ class LiveStore:
             "SELECT * FROM live_segment_product_clips WHERE session_id=? "
             "ORDER BY segment_index DESC,start DESC",
             (session["id"],)).fetchall()]
-        for clip in item["product_clips"]:
-            period = conn.execute(
-                "SELECT id,started,ended FROM live_product_periods WHERE id=?", (clip["period_id"],)
-            ).fetchone()
-            clip["source_periods"] = [dict(period)] if period else []
-            clip["clip_kind"] = "single"
         session_periods = {row["id"]: dict(row) for row in conn.execute(
             "SELECT id,started,ended FROM live_product_periods WHERE session_id=?", (session["id"],)
         )}
+        for clip in item["product_clips"]:
+            period = session_periods.get(clip["period_id"])
+            if period is None:
+                row = conn.execute(
+                    "SELECT id,started,ended FROM live_product_periods WHERE id=?", (clip["period_id"],)
+                ).fetchone()
+                period = dict(row) if row else None
+            clip["source_periods"] = [period] if period else []
+            clip["clip_kind"] = "single"
         for clip_row in conn.execute(
             "SELECT * FROM live_merged_product_clips WHERE session_id=? ORDER BY start DESC,id DESC",
             (session["id"],),
@@ -717,10 +720,17 @@ class LiveStore:
             clip["segment_index"] = 0
             clip["clip_kind"] = "merged"
             item["product_clips"].append(clip)
-        clip_timestamps = {
-            row["clip_id"]: float(row["created"])
-            for row in conn.execute("SELECT clip_id, created FROM live_product_clip_timestamps")
-        }
+        clip_ids = [clip["id"] for clip in item["product_clips"]]
+        clip_timestamps = {}
+        if clip_ids:
+            placeholders = ",".join("?" for _ in clip_ids)
+            clip_timestamps = {
+                row["clip_id"]: float(row["created"])
+                for row in conn.execute(
+                    f"SELECT clip_id, created FROM live_product_clip_timestamps WHERE clip_id IN ({placeholders})",
+                    clip_ids,
+                )
+            }
         for clip in item["product_clips"]:
             recorded_ts = clip_timestamps.get(clip["id"])
             if recorded_ts is None:
@@ -1231,6 +1241,60 @@ class LiveStore:
     def period_split_plan(self, period_id: str):
         with self.store.connection() as conn:
             return self._period_split_plan(conn, period_id)
+
+    def period_thumbnail_source(self, period_id: str, at: float) -> dict | None:
+        """Resolve only the sealed segment path and seek offset for hover thumbnails."""
+        with self.store.connection() as conn:
+            period = conn.execute(
+                "SELECT id,session_id,started,ended FROM live_product_periods WHERE id=?",
+                (period_id,),
+            ).fetchone()
+            if period is None:
+                raise KeyError(period_id)
+            session = conn.execute(
+                "SELECT started FROM live_sessions WHERE id=?",
+                (period["session_id"],),
+            ).fetchone()
+            if session is None:
+                raise KeyError(period_id)
+            segments = [dict(row) for row in conn.execute(
+                "SELECT id,segment_index,duration_us,status,path FROM live_segments "
+                "WHERE session_id=? ORDER BY segment_index",
+                (period["session_id"],),
+            ).fetchall()]
+        now = time.time()
+        period_start = float(period["started"])
+        period_end = float(period["ended"] if period["ended"] is not None else now)
+        session_started = float(session["started"])
+        offset_us = 0
+        for expected_index, segment in enumerate(segments, 1):
+            if segment["segment_index"] != expected_index:
+                break
+            segment_start = session_started + offset_us / 1_000_000
+            length = segment["duration_us"]
+            if length is None:
+                if segment["status"] != "recording":
+                    break
+                segment_end = max(segment_start, now)
+            else:
+                segment_end = segment_start + length / 1_000_000
+                offset_us += length
+            start = max(period_start, segment_start)
+            stop = min(period_end, segment_end)
+            if stop <= start:
+                continue
+            if start <= at < stop:
+                if segment["status"] not in {"completed", "importing", "imported"}:
+                    return None
+                path = Path(segment["path"])
+                if not path.is_file():
+                    return None
+                clip_start = start - segment_start
+                return {
+                    "path": str(path),
+                    "second": clip_start + int(at - start + 0.000001),
+                }
+        return None
 
     def _period_split_plan(self, conn, period_id):
         row = conn.execute("SELECT session_id FROM live_product_periods WHERE id=?", (period_id,)).fetchone()

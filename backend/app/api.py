@@ -818,21 +818,14 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
 
     @app.get("/api/v1/live/product-periods/{period_id}/thumbnail")
     def live_period_thumbnail(period_id: str, at: float = Query(ge=0, allow_inf_nan=False)):
-        period = live_store.period_split_plan(period_id)
-        source = next((item for item in period["sources"] if item["start"] <= at < item["end"]), None)
-        if source is None or source["state"] != "ready":
+        target = live_store.period_thumbnail_source(period_id, at)
+        if target is None:
             raise HTTPException(409, "该位置尚未封存或录制文件不可用")
-        with store.connection() as conn:
-            row = conn.execute("SELECT path FROM live_segments WHERE id=?", (source["segment_id"],)).fetchone()
-        if row is None:
-            raise HTTPException(404, "录制文件已不存在")
-        path = Path(row["path"]).resolve()
+        path = Path(target["path"]).resolve()
         if not path.is_relative_to((settings.data_dir / "recordings" / "live").resolve()):
             raise HTTPException(409, "录制文件不在直播录制目录中")
-        # One-second buckets stay inside this source/lecture intersection.
-        second = source["clip_start"] + int(at - source["start"] + 0.000001)
         try:
-            frame = thumbnails.frame(path, second)
+            frame = thumbnails.frame(path, target["second"])
         except PreviewBusy:
             raise HTTPException(429, "画面预览繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
         except (OSError, ValueError) as exc:

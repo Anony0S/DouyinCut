@@ -4,7 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { duration, seconds } from '../api'
 import type { Clip, Plan } from '../api'
-import { findExpandTargetSentence, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
+import { isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
 import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
@@ -18,12 +18,12 @@ import { productPlatformApi, isProductPlatformAuthError, isXingdongliAuthError }
 const project=useProjectStore(),session=useSessionStore(),workspace=useWorkspace(),route=useRoute(),router=useRouter()
 const {busy,connected,pendingImportId}=storeToRefs(session)
 const {assetId,activeAsset,productName,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
- latestAnalysis,transcript,transcriptVisible,transcriptLoading,assetJobs,selectedPlan,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
+ latestAnalysis,transcript,transcriptVisible,transcriptLoading,assetJobs,selectedPlan,canUndoClips,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
 const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   plan,
   number: assetPlans.value.length - index,
 })))
-const {analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
+const {analyze,ensureTranscriptLoaded,loadTranscript,insertTranscriptSentence,removeClip: removeClipFromPlan,undoClips,clearClipHistory,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
 const filterShortFillers = ref(false)
 const fillerMaxChars = ref<number | ''>(5)
 const fillerMaxSeconds = ref<number | ''>(1)
@@ -499,6 +499,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('scroll', onParamViewportChange, true)
 }
 
+const playingClipKey = ref<string | null>(null)
 function setStageTab(tab: StageTab) {
   if (tab === 'joined') stopSourcePlayback()
   else joinedVideo.value?.pause()
@@ -506,6 +507,7 @@ function setStageTab(tab: StageTab) {
 }
 async function playFullSource() {
   if (!assetId.value) return
+  playingClipKey.value = null
   cleanupPlayback?.(); cleanupPlayback = undefined
   setStageTab('source')
   mediaUrl.value = `/api/v1/assets/${assetId.value}/media`
@@ -526,7 +528,7 @@ async function toggleTranscript() {
   }
   await loadTranscript()
 }
-function stopSourcePlayback() {cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause()}
+function stopSourcePlayback() {playingClipKey.value=null;cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause()}
 async function playSourceRange(sourceAssetId: string, startUs: number, endUs: number) {
   stopSourcePlayback()
   joinedVideo.value?.pause()
@@ -589,10 +591,13 @@ async function playSourceRange(sourceAssetId: string, startUs: number, endUs: nu
 async function playClip(index: number) {
   const clip=selectedPlan.value?.clips[index]
   if(!clip) return
+  const key = clipIdentityKey(clip)
   await playSourceRange(clip.source_asset_id,clip.source_start_us,clip.source_end_us)
+  playingClipKey.value = key
 }
 async function playTranscriptSentence(sentence: TranscriptSentence) {
   if(!activeAsset.value) return
+  playingClipKey.value = null
   await playSourceRange(activeAsset.value.id,sentence.start_us,sentence.end_us)
 }
 
@@ -619,26 +624,6 @@ function clipDialogueText(clip: Clip): string {
   }
   return candidate?.evidence || ''
 }
-function canExpandClip(clip: Clip, direction: 'prev' | 'next'): boolean {
-  if (!latestAnalysis.value) return false
-  if (!transcript.value) return true
-  if (!transcript.value.ready) return false
-  return Boolean(findExpandTargetSentence(transcript.value.sentences, clip, direction))
-}
-async function expandClip(index: number, direction: 'prev' | 'next') {
-  if (busy.value || transcriptLoading.value || !selectedPlan.value?.clips[index]) return
-  if (!transcript.value?.ready) {
-    const ready = await ensureTranscriptLoaded()
-    if (!ready) {
-      if (!session.error) session.message = '全量转写尚未完成，暂时无法按句扩展'
-      return
-    }
-  }
-  const expanded = expandClipBySentence(index, direction)
-  if (!expanded) {
-    session.message = direction === 'prev' ? '已到达首句边界，前面没有可扩句子' : '已到达末句边界，后面没有可扩句子'
-  }
-}
 function isSentenceSelected(sentence: TranscriptSentence): boolean {
   return isTranscriptSentenceSelected(sentence, selectedPlan.value?.clips ?? [])
 }
@@ -656,16 +641,31 @@ const filteredTranscriptSentences = computed(() => {
 const selectedPlanDurationUs = computed(() =>
   selectedPlan.value ? selectedPlan.value.clips.reduce((sum, c) => sum + c.source_end_us - c.source_start_us, 0) : 0,
 )
-function addTranscriptSentence(sentence: TranscriptSentence) {
-  if (busy.value) return
-  if (insertTranscriptSentence(sentence)) {
-    session.message = '已加入入选片段，请点击保存调整'
+const recentlyInsertedKey = ref<string | null>(null)
+let insertHighlightTimer: ReturnType<typeof setTimeout> | undefined
+function markRecentlyInserted(clip: Clip | undefined) {
+  if (!clip) return
+  clearTimeout(insertHighlightTimer)
+  const key = clipIdentityKey(clip)
+  recentlyInsertedKey.value = key
+  insertHighlightTimer = setTimeout(() => {
+    if (recentlyInsertedKey.value === key) recentlyInsertedKey.value = null
+  }, 900)
+}
+function addTranscriptSentence(sentence: TranscriptSentence, atIndex?: number) {
+  if (busy.value || isSentenceSelected(sentence)) return
+  const targetIdx = atIndex ?? (selectedPlan.value?.clips.length ?? 0)
+  if (insertTranscriptSentence(sentence, atIndex)) {
+    markRecentlyInserted(selectedPlan.value?.clips[targetIdx])
+    session.message = '已插入片段（Ctrl+Z 可撤回），请点击保存调整'
   }
 }
 function selectPlan(plan: Plan) {
   if(plan.id===selectedPlan.value?.id) return
   if(planDirty.value&&!window.confirm('当前方案有未保存的片段调整，切换后将丢失这些调整。继续切换吗？')) return
+  closeClipContextMenu()
   selectedPlan.value=JSON.parse(JSON.stringify(plan))
+  clearClipHistory()
   setStageTab('joined')
 }
 function planDeleteTitle(plan: Plan, number: number) {
@@ -676,71 +676,505 @@ function planDeleteMessage(plan: Plan) {
   return `该方案的本地预览和导出文件会一并删除。源视频、ASR 对话及其他方案会保留。${dirty?'当前未保存的片段调整也会丢失。':''}此操作不可撤销。`
 }
 function removeClip(index: number) {
-  if(!selectedPlan.value || selectedPlan.value.clips.length===1) return
-  selectedPlan.value.clips.splice(index,1)
-}
-function clipRemoveMessage(index: number) {
-  return `将从当前方案草稿中移除片段 ${index+1}。这是未保存的调整，保存方案后才会生效。`
-}
-// Reordering is driven by pointer events on a handle: the desktop WebView reserves native
-// drag-and-drop for file drops, so HTML drag events do not arrive there.
-const clipList=ref<HTMLElement|null>(null)
-const clipElements: (HTMLElement|null)[]=[]
-const clipDrag=ref<{from:number;slot:number}|null>(null)
-let dragPointer: number|null=null,dragHandle: HTMLElement|null=null,dragY=0
-let dragScroll: ReturnType<typeof setInterval>|undefined
-// The slot is an insertion point; dropping beside the dragged clip itself changes nothing.
-const dropSlot=computed(()=>clipDrag.value&&clipDrag.value.slot!==clipDrag.value.from&&clipDrag.value.slot!==clipDrag.value.from+1?clipDrag.value.slot:-1)
-function setClipElement(index: number,element: unknown) {clipElements[index]=element as HTMLElement|null}
-function slotAtPointer() {
-  const count=selectedPlan.value?.clips.length??0
-  let slot=0
-  for(let index=0;index<count;index++) {
-    const rect=clipElements[index]?.getBoundingClientRect()
-    if(rect&&dragY>rect.top+rect.height/2) slot=index+1
+  if (busy.value) return
+  const clip = selectedPlan.value?.clips[index]
+  if (clip && playingClipKey.value === clipIdentityKey(clip)) stopSourcePlayback()
+  if (removeClipFromPlan(index)) {
+    session.message = '已移除片段，可点击「撤回」或按 Ctrl+Z 恢复'
   }
-  return slot
 }
-function startClipDrag(index: number,event: PointerEvent) {
-  if(event.button!==0||dragPointer!==null||busy.value||(selectedPlan.value?.clips.length??0)<2) return
-  dragPointer=event.pointerId;dragHandle=event.currentTarget as HTMLElement;dragY=event.clientY
-  // Capture keeps the drag alive outside the handle; a failed capture must not leave a drag half-started.
-  try {dragHandle.setPointerCapture(dragPointer)} catch {dragPointer=null;dragHandle=null;return}
-  clipDrag.value={from:index,slot:index}
-  dragScroll=setInterval(scrollClipListWhileDragging,16)
-  window.addEventListener('keydown',cancelClipDragOnEscape)
-  event.preventDefault()
+function undoClipEdit() {
+  if (busy.value) return
+  closeClipContextMenu()
+  cancelActiveDrag()
+  if (undoClips()) {
+    session.message = '已撤回上一步片段调整'
+  }
 }
-function moveClipDrag(event: PointerEvent) {
-  if(event.pointerId!==dragPointer||!clipDrag.value) return
-  dragY=event.clientY;clipDrag.value.slot=slotAtPointer()
+
+// Right-click context menu for script clip cards.
+const clipContextMenu = ref<{ index: number; x: number; y: number } | null>(null)
+const clipContextMenuRef = ref<HTMLElement | null>(null)
+function closeClipContextMenu() {
+  clipContextMenu.value = null
 }
-function scrollClipListWhileDragging() {
-  const list=clipList.value
-  if(!list||!clipDrag.value) return
-  const rect=list.getBoundingClientRect()
-  const step=dragY<rect.top+48?-12:dragY>rect.bottom-48?12:0
-  if(step) {list.scrollTop+=step;clipDrag.value.slot=slotAtPointer()}
+function openClipContextMenu(index: number, event: MouseEvent) {
+  if (busy.value || activeDrag.value || !selectedPlan.value?.clips[index]) return
+  closeParamPopover()
+  const menuWidth = 156
+  const menuHeight = 92
+  const margin = 8
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const x = Math.max(margin, Math.min(event.clientX, vw - menuWidth - margin))
+  const y = Math.max(margin, Math.min(event.clientY, vh - menuHeight - margin))
+  clipContextMenu.value = { index, x, y }
 }
-function finishClipDrag(commit: boolean) {
-  if(dragPointer===null) return
-  const drag=clipDrag.value,pointer=dragPointer
-  clipDrag.value=null;dragPointer=null
-  clearInterval(dragScroll);dragScroll=undefined
-  window.removeEventListener('keydown',cancelClipDragOnEscape)
-  if(dragHandle?.hasPointerCapture(pointer)) dragHandle.releasePointerCapture(pointer)
-  dragHandle=null
-  if(commit&&drag) moveClipTo(drag.from,drag.slot)
+function playFromContextMenu() {
+  if (!clipContextMenu.value) return
+  const { index } = clipContextMenu.value
+  closeClipContextMenu()
+  void playClip(index)
 }
-function endClipDrag(event: PointerEvent) {if(event.pointerId===dragPointer) finishClipDrag(event.type==='pointerup')}
-function cancelClipDragOnEscape(event: KeyboardEvent) {if(event.key==='Escape') finishClipDrag(false)}
-function moveClipWithKey(index: number,event: KeyboardEvent) {
-  const delta=event.key==='ArrowUp'?-1:event.key==='ArrowDown'?1:0
-  if(!delta) return
-  event.preventDefault();moveClip(index,delta)
+function deleteFromContextMenu() {
+  if (!clipContextMenu.value) return
+  const { index } = clipContextMenu.value
+  closeClipContextMenu()
+  removeClip(index)
 }
-watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();closeParamPopover();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
-watch(()=>selectedPlan.value?.id,(id,prev)=>{finishClipDrag(false);if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
+function onClipMenuGlobalPointerDown(event: PointerEvent) {
+  if (!clipContextMenu.value) return
+  const target = event.target as Node | null
+  if (target && clipContextMenuRef.value?.contains(target)) return
+  closeClipContextMenu()
+}
+function onClipGlobalKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (clipContextMenu.value) {
+      event.preventDefault()
+      closeClipContextMenu()
+      return
+    }
+    if (activeDrag.value) {
+      event.preventDefault()
+      cancelActiveDrag()
+      return
+    }
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
+    const target = event.target as HTMLElement | null
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      return
+    }
+    if (canUndoClips.value && !busy.value && selectedPlan.value && !activeDrag.value) {
+      event.preventDefault()
+      undoClipEdit()
+    }
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', onClipMenuGlobalPointerDown, true)
+  window.addEventListener('keydown', onClipGlobalKeyDown)
+  window.addEventListener('blur', closeClipContextMenu)
+}
+
+// Smooth pointer-based dragging with live FLIP-style displacement and cross-column ASR insert.
+// Uses pointer events so desktop WebView keeps native drag-and-drop reserved for file drops.
+type ReorderDrag = {
+  kind: 'reorder'
+  from: number
+  targetIndex: number
+  pointerX: number
+  pointerY: number
+  offsetX: number
+  offsetY: number
+  originLeft: number
+  width: number
+  height: number
+  step: number
+  gap: number
+  indexLabel: string
+  durationLabel: string
+  text: string
+  settling: boolean
+  settleX: number
+  settleY: number
+}
+type AsrInsertDrag = {
+  kind: 'asr'
+  sentence: TranscriptSentence
+  overList: boolean
+  insertSlot: number
+  pointerX: number
+  pointerY: number
+  offsetX: number
+  offsetY: number
+  width: number
+  height: number
+  gap: number
+  durationLabel: string
+  text: string
+  settling: boolean
+  settleX: number
+  settleY: number
+}
+type ActiveDrag = ReorderDrag | AsrInsertDrag
+type PendingDrag =
+  | { kind: 'reorder'; index: number; pointerId: number; startX: number; startY: number; rect: DOMRect }
+  | { kind: 'asr'; sentence: TranscriptSentence; pointerId: number; startX: number; startY: number; rect: DOMRect }
+
+const DRAG_THRESHOLD_PX = 6
+const INSERT_SLOT_HEIGHT = 46
+const clipList = ref<HTMLElement | null>(null)
+const clipElements: (HTMLElement | null)[] = []
+const activeDrag = ref<ActiveDrag | null>(null)
+const suppressClipTransition = ref(false)
+let pendingDrag: PendingDrag | null = null
+let dragLayout: { top: number; height: number }[] = []
+let dragScrollRaf: number | undefined
+let settleTimer: ReturnType<typeof setTimeout> | undefined
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+function setClipElement(index: number, element: unknown) {
+  clipElements[index] = element as HTMLElement | null
+}
+function measureClipLayout(): { items: { top: number; height: number }[]; gap: number } {
+  const count = selectedPlan.value?.clips.length ?? 0
+  const items: { top: number; height: number }[] = []
+  for (let i = 0; i < count; i++) {
+    const el = clipElements[i]
+    items.push({ top: el?.offsetTop ?? 0, height: el?.offsetHeight ?? 56 })
+  }
+  const gap = items.length >= 2
+    ? Math.max(0, items[1].top - (items[0].top + items[0].height))
+    : 8
+  return { items, gap }
+}
+function computeReorderTarget(drag: ReorderDrag, clientY: number): number {
+  const list = clipList.value
+  if (!list || !dragLayout.length) return drag.from
+  const listRect = list.getBoundingClientRect()
+  const contentY = clientY - listRect.top + list.scrollTop
+  const draggedCenterY = contentY - drag.offsetY + drag.height / 2
+  let target = drag.from
+  while (target > 0 && draggedCenterY < dragLayout[target - 1].top + dragLayout[target - 1].height / 2) {
+    target--
+  }
+  while (target < dragLayout.length - 1 && draggedCenterY > dragLayout[target + 1].top + dragLayout[target + 1].height / 2) {
+    target++
+  }
+  return target
+}
+function computeAsrInsertTarget(clientX: number, clientY: number): { overList: boolean; insertSlot: number } {
+  const list = clipList.value
+  if (!list) return { overList: false, insertSlot: -1 }
+  const rect = list.getBoundingClientRect()
+  const pad = 22
+  if (clientX < rect.left - pad || clientX > rect.right + pad || clientY < rect.top - pad || clientY > rect.bottom + pad) {
+    return { overList: false, insertSlot: -1 }
+  }
+  const contentY = clientY - rect.top + list.scrollTop
+  let slot = 0
+  for (let i = 0; i < dragLayout.length; i++) {
+    if (contentY > dragLayout[i].top + dragLayout[i].height / 2) slot = i + 1
+  }
+  return { overList: true, insertSlot: slot }
+}
+function clipTransformStyle(index: number): Record<string, string> | undefined {
+  const drag = activeDrag.value
+  if (!drag) return undefined
+  if (drag.kind === 'reorder') {
+    if (index === drag.from) return undefined
+    let shift = 0
+    if (drag.from < drag.targetIndex && index > drag.from && index <= drag.targetIndex) {
+      shift = -drag.step
+    } else if (drag.targetIndex < drag.from && index >= drag.targetIndex && index < drag.from) {
+      shift = drag.step
+    }
+    return shift ? { transform: `translate3d(0, ${shift}px, 0)` } : undefined
+  }
+  if (drag.overList && drag.insertSlot >= 0 && index >= drag.insertSlot) {
+    return { transform: `translate3d(0, ${INSERT_SLOT_HEIGHT + drag.gap}px, 0)` }
+  }
+  return undefined
+}
+const asrInsertSlotStyle = computed<Record<string, string> | null>(() => {
+  const drag = activeDrag.value
+  if (!drag || drag.kind !== 'asr' || !drag.overList || drag.insertSlot < 0) return null
+  let top = 6
+  if (dragLayout.length > 0) {
+    if (drag.insertSlot < dragLayout.length) {
+      top = dragLayout[drag.insertSlot].top
+    } else {
+      const last = dragLayout[dragLayout.length - 1]
+      top = last.top + last.height + drag.gap
+    }
+  }
+  return {
+    top: `${top}px`,
+    height: `${INSERT_SLOT_HEIGHT}px`,
+  }
+})
+const dragGhostStyle = computed<Record<string, string> | null>(() => {
+  const drag = activeDrag.value
+  if (!drag) return null
+  const x = drag.settling ? drag.settleX : drag.pointerX - drag.offsetX
+  const y = drag.settling ? drag.settleY : drag.pointerY - drag.offsetY
+  const scale = drag.settling ? 1 : 1.02
+  return {
+    width: `${drag.width}px`,
+    transform: `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) scale(${scale})`,
+  }
+})
+function stopDragScrollLoop() {
+  if (dragScrollRaf !== undefined) {
+    cancelAnimationFrame(dragScrollRaf)
+    dragScrollRaf = undefined
+  }
+}
+function runDragScrollLoop() {
+  dragScrollRaf = undefined
+  const drag = activeDrag.value
+  const list = clipList.value
+  if (!drag || drag.settling || !list) return
+  const shouldScroll = drag.kind === 'reorder' || drag.overList
+  if (shouldScroll) {
+    const rect = list.getBoundingClientRect()
+    const edge = 56
+    let delta = 0
+    if (drag.pointerY < rect.top + edge) {
+      delta = -Math.max(2, Math.round(((rect.top + edge - drag.pointerY) / edge) * 11))
+    } else if (drag.pointerY > rect.bottom - edge) {
+      delta = Math.max(2, Math.round(((drag.pointerY - (rect.bottom - edge)) / edge) * 11))
+    }
+    if (delta !== 0) {
+      const prev = list.scrollTop
+      list.scrollTop += delta
+      if (list.scrollTop !== prev) {
+        if (drag.kind === 'reorder') {
+          drag.targetIndex = computeReorderTarget(drag, drag.pointerY)
+        } else {
+          const hit = computeAsrInsertTarget(drag.pointerX, drag.pointerY)
+          drag.overList = hit.overList
+          drag.insertSlot = hit.insertSlot
+        }
+      }
+    }
+  }
+  dragScrollRaf = requestAnimationFrame(runDragScrollLoop)
+}
+function detachWindowDragListeners() {
+  if (typeof window === 'undefined') return
+  window.removeEventListener('pointermove', onWindowDragMove)
+  window.removeEventListener('pointerup', onWindowDragEnd)
+  window.removeEventListener('pointercancel', onWindowDragEnd)
+}
+function cancelActiveDrag() {
+  clearTimeout(settleTimer)
+  settleTimer = undefined
+  stopDragScrollLoop()
+  detachWindowDragListeners()
+  pendingDrag = null
+  activeDrag.value = null
+  dragLayout = []
+}
+function activatePendingDrag(pending: PendingDrag, event: PointerEvent) {
+  closeClipContextMenu()
+  const { items, gap } = measureClipLayout()
+  dragLayout = items
+  if (pending.kind === 'reorder') {
+    const clip = selectedPlan.value?.clips[pending.index]
+    if (!clip) {
+      cancelActiveDrag()
+      return
+    }
+    const height = items[pending.index]?.height ?? pending.rect.height
+    activeDrag.value = {
+      kind: 'reorder',
+      from: pending.index,
+      targetIndex: pending.index,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      offsetX: pending.startX - pending.rect.left,
+      offsetY: pending.startY - pending.rect.top,
+      originLeft: pending.rect.left,
+      width: pending.rect.width,
+      height,
+      step: height + gap,
+      gap,
+      indexLabel: String(pending.index + 1).padStart(2, '0'),
+      durationLabel: `${seconds(clip.source_end_us - clip.source_start_us)}s`,
+      text: clipDialogueText(clip) || '暂无口播文本',
+      settling: false,
+      settleX: pending.rect.left,
+      settleY: pending.rect.top,
+    }
+    activeDrag.value.targetIndex = computeReorderTarget(activeDrag.value, event.clientY)
+  } else {
+    const listWidth = clipList.value?.clientWidth
+    const ghostWidth = Math.min(Math.max(240, listWidth ? listWidth - 10 : pending.rect.width), 420)
+    const hit = computeAsrInsertTarget(event.clientX, event.clientY)
+    activeDrag.value = {
+      kind: 'asr',
+      sentence: pending.sentence,
+      overList: hit.overList,
+      insertSlot: hit.insertSlot,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      offsetX: Math.min(ghostWidth * 0.45, Math.max(24, pending.startX - pending.rect.left)),
+      offsetY: Math.min(36, Math.max(16, pending.startY - pending.rect.top)),
+      width: ghostWidth,
+      height: INSERT_SLOT_HEIGHT,
+      gap,
+      durationLabel: `${seconds(pending.sentence.end_us - pending.sentence.start_us)}s`,
+      text: pending.sentence.text,
+      settling: false,
+      settleX: event.clientX,
+      settleY: event.clientY,
+    }
+  }
+  dragScrollRaf = requestAnimationFrame(runDragScrollLoop)
+}
+function onClipPointerDown(index: number, event: PointerEvent) {
+  if (event.button !== 0 || busy.value || activeDrag.value || pendingDrag) return
+  if (!selectedPlan.value?.clips[index]) return
+  closeClipContextMenu()
+  const el = event.currentTarget as HTMLElement
+  pendingDrag = {
+    kind: 'reorder',
+    index,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    rect: el.getBoundingClientRect(),
+  }
+  window.addEventListener('pointermove', onWindowDragMove)
+  window.addEventListener('pointerup', onWindowDragEnd)
+  window.addEventListener('pointercancel', onWindowDragEnd)
+}
+function onAsrSentencePointerDown(sentence: TranscriptSentence, event: PointerEvent) {
+  if (event.button !== 0 || busy.value || activeDrag.value || pendingDrag) return
+  if (!selectedPlan.value || isSentenceSelected(sentence)) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button')) return
+  closeClipContextMenu()
+  const el = event.currentTarget as HTMLElement
+  pendingDrag = {
+    kind: 'asr',
+    sentence,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    rect: el.getBoundingClientRect(),
+  }
+  window.addEventListener('pointermove', onWindowDragMove)
+  window.addEventListener('pointerup', onWindowDragEnd)
+  window.addEventListener('pointercancel', onWindowDragEnd)
+}
+function onWindowDragMove(event: PointerEvent) {
+  if (pendingDrag && event.pointerId === pendingDrag.pointerId) {
+    const dist = Math.hypot(event.clientX - pendingDrag.startX, event.clientY - pendingDrag.startY)
+    if (dist < DRAG_THRESHOLD_PX) return
+    if (pendingDrag.kind === 'reorder' && (selectedPlan.value?.clips.length ?? 0) < 2) return
+    const pending = pendingDrag
+    pendingDrag = null
+    activatePendingDrag(pending, event)
+    return
+  }
+  const drag = activeDrag.value
+  if (!drag || drag.settling) return
+  drag.pointerX = event.clientX
+  drag.pointerY = event.clientY
+  if (drag.kind === 'reorder') {
+    drag.targetIndex = computeReorderTarget(drag, event.clientY)
+  } else {
+    const hit = computeAsrInsertTarget(event.clientX, event.clientY)
+    drag.overList = hit.overList
+    drag.insertSlot = hit.insertSlot
+  }
+}
+function commitWithSuppressedTransition(mutate: () => void) {
+  suppressClipTransition.value = true
+  mutate()
+  activeDrag.value = null
+  dragLayout = []
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      suppressClipTransition.value = false
+    })
+  })
+}
+function onWindowDragEnd(event: PointerEvent) {
+  if (pendingDrag && event.pointerId === pendingDrag.pointerId) {
+    const pending = pendingDrag
+    pendingDrag = null
+    detachWindowDragListeners()
+    if (event.type === 'pointerup' && pending.kind === 'reorder') {
+      void playClip(pending.index)
+    }
+    return
+  }
+  const drag = activeDrag.value
+  if (!drag || drag.settling) return
+  stopDragScrollLoop()
+  detachWindowDragListeners()
+  if (event.type !== 'pointerup') {
+    cancelActiveDrag()
+    return
+  }
+  const settleMs = prefersReducedMotion() ? 0 : 155
+  if (drag.kind === 'reorder') {
+    const list = clipList.value
+    const listRect = list?.getBoundingClientRect()
+    let landingTop = dragLayout[drag.from]?.top ?? 0
+    if (drag.targetIndex < drag.from) {
+      landingTop = dragLayout[drag.targetIndex].top
+    } else if (drag.targetIndex > drag.from) {
+      landingTop = dragLayout[drag.targetIndex].top + dragLayout[drag.targetIndex].height - drag.height
+    }
+    const finalize = () => {
+      commitWithSuppressedTransition(() => {
+        if (drag.targetIndex !== drag.from) {
+          const slot = drag.targetIndex > drag.from ? drag.targetIndex + 1 : drag.targetIndex
+          moveClipTo(drag.from, slot)
+        }
+      })
+    }
+    if (!settleMs || !list || !listRect) {
+      finalize()
+      return
+    }
+    drag.settling = true
+    drag.settleX = drag.originLeft
+    drag.settleY = listRect.top + landingTop - list.scrollTop
+    settleTimer = setTimeout(finalize, settleMs)
+    return
+  }
+  if (!drag.overList || drag.insertSlot < 0) {
+    cancelActiveDrag()
+    return
+  }
+  const list = clipList.value
+  const listRect = list?.getBoundingClientRect()
+  const slotStyle = asrInsertSlotStyle.value
+  const finalizeInsert = () => {
+    commitWithSuppressedTransition(() => {
+      addTranscriptSentence(drag.sentence, drag.insertSlot)
+    })
+  }
+  if (!settleMs || !list || !listRect || !slotStyle) {
+    finalizeInsert()
+    return
+  }
+  drag.settling = true
+  drag.settleX = listRect.left + 4
+  drag.settleY = listRect.top + parseFloat(slotStyle.top) - list.scrollTop
+  settleTimer = setTimeout(finalizeInsert, settleMs)
+}
+function onClipCardKeyDown(index: number, event: KeyboardEvent) {
+  if (busy.value) return
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    void playClip(index)
+    return
+  }
+  if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && event.altKey) {
+    event.preventDefault()
+    moveClip(index, event.key === 'ArrowUp' ? -1 : 1)
+    return
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if ((selectedPlan.value?.clips.length ?? 0) > 1) {
+      event.preventDefault()
+      removeClip(index)
+    }
+  }
+}
+watch(assetId,id=>{clearDraftAutoSaveTimer();stopSourcePlayback();closeParamPopover();closeClipContextMenu();cancelActiveDrag();transcriptFilter.value='all';mediaUrl.value=id ? `/api/v1/assets/${id}/media` : '';activeStageTab.value=selectedPlan.value ? 'joined' : 'source'},{immediate:true})
+watch(()=>selectedPlan.value?.id,(id,prev)=>{cancelActiveDrag();closeClipContextMenu();playingClipKey.value=null;if(id&&!prev) activeStageTab.value='joined';else if(!id) activeStageTab.value='source'})
 watch(
   () => {
     const job = latestAnalysis.value
@@ -760,12 +1194,15 @@ watch(
   { immediate: true },
 )
 onUnmounted(()=>{
-  coverDialogVersion++;clearDraftAutoSaveTimer();stopSourcePlayback();finishClipDrag(false);finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
+  coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', onParamGlobalPointerDown, true)
     window.removeEventListener('keydown', onParamGlobalKeyDown)
     window.removeEventListener('resize', onParamViewportChange)
     window.removeEventListener('scroll', onParamViewportChange, true)
+    window.removeEventListener('pointerdown', onClipMenuGlobalPointerDown, true)
+    window.removeEventListener('keydown', onClipGlobalKeyDown)
+    window.removeEventListener('blur', closeClipContextMenu)
   }
 })
 </script>
@@ -1015,23 +1452,37 @@ onUnmounted(()=>{
                     <div
                       v-for="(line,index) in filteredTranscriptSentences"
                       :key="`${line.start_us}-${line.end_us}-${index}`"
-                      class="rounded-field border border-base-300 border-l-4 px-2.5 py-1.5 transition-colors"
-                      :class="isSentenceSelected(line) ? 'border-l-primary bg-primary/10' : 'border-l-transparent bg-base-100/80 hover:bg-base-200/60'"
+                      class="roughcut-asr-item rounded-field border border-base-300 px-2.5 py-1.5 transition-colors"
+                      :class="[
+                        isSentenceSelected(line)
+                          ? 'is-selected border-primary/35 bg-primary/10'
+                          : 'bg-base-100/80 hover:bg-base-200/60',
+                        {
+                          'is-draggable': Boolean(selectedPlan) && !busy && !isSentenceSelected(line),
+                          'is-drag-source': activeDrag?.kind === 'asr' && activeDrag.sentence === line,
+                        },
+                      ]"
+                      :title="selectedPlan && !isSentenceSelected(line) ? '按住拖动到右侧「入选片段」任意位置插入' : undefined"
+                      @pointerdown="onAsrSentencePointerDown(line, $event)"
                     >
                       <div class="flex flex-wrap items-center justify-between gap-1.5">
                         <button
                           type="button"
-                          class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 font-semibold tabular-nums text-base-content"
+                          class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 inline-flex items-center gap-1.5 font-semibold tabular-nums text-base-content asr-play-btn"
                           :disabled="busy || !activeAsset"
                           title="切至原素材播放器试听该句"
                           @click="playTranscriptSentence(line)"
-                        >▶ {{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</button>
+                        >
+                          <svg class="asr-play-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                          <span>{{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</span>
+                        </button>
                         <span v-if="isSentenceSelected(line)" class="badge badge-soft badge-primary badge-xs">已入选</span>
                         <button
                           v-else-if="selectedPlan"
                           type="button"
                           class="btn btn-soft btn-primary btn-xs h-5 min-h-0 px-1.5 text-[11px]!"
                           :disabled="busy"
+                          title="追加到入选片段末尾，或按住整条拖入指定位置"
                           @click="addTranscriptSentence(line)"
                         >+ 加入片段</button>
                       </div>
@@ -1091,35 +1542,85 @@ onUnmounted(()=>{
 
             <section class="panel roughcut-editor-panel">
               <div class="roughcut-editor">
-                <div class="clip-list-heading"><h3>02 / 入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3><span>从上到下依次拼接 · 可拖动排序</span></div>
+                <div class="clip-list-heading">
+                  <h3>02 / 入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3>
+                  <div class="clip-list-heading-right">
+                    <button
+                      v-if="canUndoClips"
+                      type="button"
+                      class="btn btn-soft btn-primary btn-xs h-6 min-h-0 px-2 gap-1 text-xs font-medium"
+                      :disabled="busy"
+                      title="撤回上一步片段调整 (Ctrl+Z)"
+                      @click="undoClipEdit"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
+                      <span>撤回</span>
+                    </button>
+                    <span v-else class="clip-list-heading-hint">拖动排序 · 右键操作</span>
+                  </div>
+                </div>
                 <template v-if="selectedPlan">
-                  <div ref="clipList" class="roughcut-clip-list" :class="{'is-reordering':clipDrag}">
-                    <article v-for="(clip,index) in selectedPlan.clips" :key="`${selectedPlan.id}:${clipIdentityKey(clip)}`" :ref="element => setClipElement(index,element)" class="roughcut-clip" :class="{'is-dragging':clipDrag?.from===index,'drop-before':dropSlot===index,'drop-after':dropSlot===selectedPlan.clips.length&&index===selectedPlan.clips.length-1}">
-                      <div class="clip-heading"><div class="clip-identity"><button type="button" class="clip-drag-handle" :disabled="busy||selectedPlan.clips.length<2" :aria-label="`拖动片段 ${index+1} 调整顺序`" title="拖动调整顺序；聚焦后可用上下方向键移动" @pointerdown="startClipDrag(index,$event)" @pointermove="moveClipDrag" @pointerup="endClipDrag" @pointercancel="endClipDrag" @lostpointercapture="endClipDrag" @keydown="moveClipWithKey(index,$event)"><svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" aria-hidden="true"><path d="M1.2 3a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 3a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M1.2 8a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 8a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M1.2 13a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0M6.2 13a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0"/></svg></button><span class="clip-number">{{ String(index+1).padStart(2,'0') }}</span><div><h3>片段 {{ index+1 }}</h3><span class="clip-source-time">{{ seconds(clip.source_start_us) }}–{{ seconds(clip.source_end_us) }} 秒 <span>· {{ seconds(clip.source_end_us-clip.source_start_us) }} 秒</span></span></div></div><button class="secondary clip-play" @click="playClip(index)">▶ 源片段</button></div>
-                      <details class="clip-dialogue"><summary><span class="clip-dialogue-excerpt">{{ clipDialogueText(clip) || '暂无口播文本' }}</span><span class="clip-dialogue-toggle">展开</span></summary><p class="transcript-evidence">{{ clipDialogueText(clip) || '暂无口播文本' }}</p></details>
-                      <div class="clip-edit-row"><div class="clip-time-fields"><label :for="`clip-start-${clipIdentityKey(clip)}`" title="开始时间，单位：秒">开始<input :id="`clip-start-${clipIdentityKey(clip)}`" :value="clip.source_start_us/1e6" type="number" step="0.1" @change="clip.source_start_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label><label :for="`clip-end-${clipIdentityKey(clip)}`" title="结束时间，单位：秒">结束<input :id="`clip-end-${clipIdentityKey(clip)}`" :value="clip.source_end_us/1e6" type="number" step="0.1" @change="clip.source_end_us=Math.round(Number(($event.target as HTMLInputElement).value)*1e6)"/></label></div><div class="roughcut-clip-actions"><button class="secondary" :disabled="index===0" :aria-label="`上移片段 ${index+1}`" title="上移" @click="moveClip(index,-1)">↑</button><button class="secondary" :disabled="index===selectedPlan.clips.length-1" :aria-label="`下移片段 ${index+1}`" title="下移" @click="moveClip(index,1)">↓</button><ConfirmPopover :title="`移除片段 ${index+1}？`" :message="clipRemoveMessage(index)" confirm-label="确定移除" :confirm-action="() => removeClip(index)" :disabled="busy || selectedPlan.clips.length===1" v-slot="{ open, expanded, popoverId }"><button class="secondary clip-remove" :disabled="busy || selectedPlan.clips.length===1" :aria-label="`移除片段 ${index+1}`" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">移除</button></ConfirmPopover></div></div>
-                      <div v-if="latestAnalysis" class="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            class="btn btn-xs"
-                            :disabled="busy || transcriptLoading || !canExpandClip(clip, 'prev')"
-                            :title="canExpandClip(clip, 'prev') ? '向前扩展一句 ASR 口播' : '已到首句边界，前面没有可扩句子'"
-                            @click="expandClip(index, 'prev')"
-                          >← 前扩一句</button>
-                          <button
-                            type="button"
-                            class="btn btn-xs"
-                            :disabled="busy || transcriptLoading || !canExpandClip(clip, 'next')"
-                            :title="canExpandClip(clip, 'next') ? '向后扩展一句 ASR 口播' : '已到末句边界，后面没有可扩句子'"
-                            @click="expandClip(index, 'next')"
-                          >后扩一句 →</button>
-                        </div>
-                        <span v-if="!clip.candidate_id" class="badge badge-soft badge-primary badge-xs">ASR 新增</span>
+                  <div
+                    ref="clipList"
+                    class="roughcut-clip-list"
+                    :class="{
+                      'is-reordering': activeDrag?.kind === 'reorder',
+                      'is-asr-drop-zone': activeDrag?.kind === 'asr',
+                      'is-asr-drop-active': activeDrag?.kind === 'asr' && activeDrag.overList,
+                      'no-clip-transition': suppressClipTransition,
+                    }"
+                    @scroll="closeClipContextMenu"
+                  >
+                    <div
+                      v-if="asrInsertSlotStyle"
+                      class="roughcut-insert-slot"
+                      :style="asrInsertSlotStyle"
+                      aria-hidden="true"
+                    >
+                      <span>松手插入此处</span>
+                    </div>
+                    <article
+                      v-for="(clip,index) in selectedPlan.clips"
+                      :key="`${selectedPlan.id}:${clipIdentityKey(clip)}`"
+                      :ref="element => setClipElement(index,element)"
+                      class="roughcut-clip"
+                      :class="{
+                        'is-placeholder': activeDrag?.kind === 'reorder' && activeDrag.from === index,
+                        'is-playing': playingClipKey === clipIdentityKey(clip),
+                        'is-context-open': clipContextMenu?.index === index,
+                        'is-just-inserted': recentlyInsertedKey === clipIdentityKey(clip),
+                        'is-manual-clip': !clip.candidate_id,
+                      }"
+                      :style="clipTransformStyle(index)"
+                      tabindex="0"
+                      role="button"
+                      :aria-label="`片段 ${index + 1}，时长 ${seconds(clip.source_end_us - clip.source_start_us)} 秒，单击播放，拖动排序，右键操作`"
+                      @pointerdown="onClipPointerDown(index, $event)"
+                      @contextmenu.prevent="openClipContextMenu(index, $event)"
+                      @keydown="onClipCardKeyDown(index, $event)"
+                    >
+                      <div class="clip-script-meta">
+                        <span class="clip-script-index">{{ String(index + 1).padStart(2, '0') }}</span>
+                        <span v-if="!clip.candidate_id" class="clip-script-new-tag">ASR 新增</span>
+                        <span class="clip-script-duration">
+                          <svg v-if="playingClipKey === clipIdentityKey(clip)" class="clip-playing-dot" viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M7.5 4.8a1.2 1.2 0 0 1 1.8-1.03l10.6 6.2a1.2 1.2 0 0 1 0 2.06l-10.6 6.2A1.2 1.2 0 0 1 7.5 17.2V4.8Z"/></svg>
+                          {{ seconds(clip.source_end_us - clip.source_start_us) }}s
+                        </span>
                       </div>
+                      <p class="clip-script-text">{{ clipDialogueText(clip) || '暂无口播文本' }}</p>
                     </article>
                   </div>
-                  <div class="roughcut-editor-footer"><p class="hint" :class="{'unsaved-hint':planDirty}">{{ planDirty?'有未保存的调整，保存后会重新生成预览；也可恢复到已保存版本。':'可调整切点、顺序，或移除不需要的片段。' }}</p><div class="roughcut-save-actions"><button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button><button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button><button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button><button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog">生成带封面剪映草稿</button></div></div>
+                  <div class="roughcut-editor-footer">
+                    <p class="hint" :class="{'unsaved-hint':planDirty}">
+                      {{ planDirty ? '有未保存的调整，保存后会重新生成预览；支持 Ctrl+Z 撤回或恢复已保存版本。' : '单击片段播放画面，拖动调整顺序，右键删除，或从左侧全量 ASR 拖入未选句子。' }}
+                    </p>
+                    <div class="roughcut-save-actions">
+                      <button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button>
+                      <button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button>
+                      <button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button>
+                      <button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog">生成带封面剪映草稿</button>
+                    </div>
+                  </div>
                 </template>
                 <div v-else class="empty editor-empty">填写商品资料和剪辑要求<br/>分析完成后，入选片段会显示在这里</div>
               </div>
@@ -1211,4 +1712,45 @@ onUnmounted(()=>{
   </div>
   <form method="dialog" class="modal-backdrop" @submit.prevent="closeOriginal"><button>关闭</button></form>
 </dialog>
+<Teleport to="body">
+  <div
+    v-if="activeDrag && dragGhostStyle"
+    class="roughcut-drag-ghost"
+    :class="{ 'is-settling': activeDrag.settling }"
+    :style="dragGhostStyle"
+    aria-hidden="true"
+  >
+    <div class="clip-script-meta">
+      <span class="clip-script-index">{{ activeDrag.kind === 'reorder' ? activeDrag.indexLabel : '+ 插入' }}</span>
+      <span v-if="activeDrag.kind === 'asr'" class="clip-script-new-tag">{{ activeDrag.overList ? '松手插入此处' : '拖至右侧插入' }}</span>
+      <span class="clip-script-duration">{{ activeDrag.durationLabel }}</span>
+    </div>
+    <p class="clip-script-text">{{ activeDrag.text }}</p>
+  </div>
+  <div
+    v-if="clipContextMenu && selectedPlan"
+    ref="clipContextMenuRef"
+    class="clip-context-menu"
+    role="menu"
+    aria-label="片段操作菜单"
+    :style="{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }"
+  >
+    <button type="button" role="menuitem" class="clip-context-menu-item" @click="playFromContextMenu">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+      <span>播放源片段</span>
+    </button>
+    <div class="clip-context-menu-divider" role="separator"></div>
+    <button
+      type="button"
+      role="menuitem"
+      class="clip-context-menu-item is-danger"
+      :disabled="selectedPlan.clips.length <= 1"
+      :title="selectedPlan.clips.length <= 1 ? '至少需要保留 1 个片段' : '从当前方案草稿中移除该片段（支持撤回）'"
+      @click="deleteFromContextMenu"
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M9 6V4h6v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+      <span>删除片段</span>
+    </button>
+  </div>
+</Teleport>
 </template>

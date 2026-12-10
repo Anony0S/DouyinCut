@@ -830,7 +830,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .roughcut-asr-pane { display: flex; flex: 1 1 0; flex-direction: column; min-height: 110px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--app-border); overflow: hidden; }
 .roughcut-asr-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .roughcut-asr-empty { flex: 1; display: grid; place-content: center; padding: 12px; border: 1px dashed var(--app-border); border-radius: 8px; background: var(--surface-soft); text-align: center; }
-.roughcut-asr-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; scrollbar-gutter: stable; }
+.roughcut-asr-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1px 2px 2px 1px; scrollbar-gutter: stable; }
 .roughcut-editor-panel { display: flex; flex-direction: column; overflow: hidden; }
 .asset-task-list { flex: none; margin-top: 6px; padding-top: 0; }
 .task-list-resizer { display: grid; place-items: center; height: 14px; margin: 0 -4px 4px; border-top: 1px solid var(--app-border); border-radius: 6px; cursor: row-resize; touch-action: none; }
@@ -925,41 +925,267 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .saved-plan-delete { flex: 0 0 auto; }
 .saved-plan-list button.saved-plan-selected { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .roughcut-editor { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.clip-list-heading h3 { flex: 0 0 auto; white-space: nowrap; }
 .clip-list-heading h3 span { color: var(--accent); margin-left: 5px; }
-.roughcut-clip-list { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; padding: 6px 4px 6px 1px; }
+.clip-list-heading-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.clip-list-heading-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roughcut-asr-item.is-selected { box-shadow: inset 3px 0 0 0 var(--accent); }
+.roughcut-asr-item.is-draggable { cursor: grab; user-select: none; touch-action: none; }
+.roughcut-asr-item.is-draggable:active { cursor: grabbing; }
+.roughcut-asr-item.is-drag-source { opacity: .4; border-style: dashed; border-color: var(--accent-border); }
+.asr-play-icon { flex: none; color: var(--text-muted); transition: color 140ms ease, transform 140ms ease; }
+.asr-play-btn:hover .asr-play-icon { color: var(--accent); transform: scale(1.08); }
+
+.roughcut-clip-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  padding: 6px 4px 10px 2px;
+  border-radius: 10px;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
 .roughcut-clip-list.is-reordering { cursor: grabbing; user-select: none; }
-.roughcut-clip { position: relative; flex: none; min-width: 0; padding: 10px 12px; border: 1px solid var(--app-border); border-radius: 9px; background: var(--surface-soft); }
-.roughcut-clip.is-dragging { opacity: .45; }
-.roughcut-clip.drop-before::before, .roughcut-clip.drop-after::after { content: ''; position: absolute; right: 0; left: 0; height: 3px; border-radius: 3px; background: var(--accent); pointer-events: none; }
-.roughcut-clip.drop-before::before { top: -7px; }
-.roughcut-clip.drop-after::after { bottom: -7px; }
-.clip-drag-handle { display: grid; flex: none; place-items: center; width: 18px; height: 30px; margin: 0 -3px 0 -4px; padding: 0; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--text-muted); cursor: grab; touch-action: none; }
-.clip-drag-handle:hover:not(:disabled), .clip-drag-handle:focus-visible { background: var(--accent-soft); color: var(--accent); }
-.clip-drag-handle:disabled { cursor: default; opacity: .35; }
-.is-reordering .clip-drag-handle { cursor: grabbing; }
-.clip-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.clip-identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.clip-number { width: 28px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 650; }
-.clip-identity h3 { margin: 0 0 2px; font-size: 14px; }
-.clip-source-time { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.clip-source-time > span { color: var(--text-muted); }
-.clip-play { padding: 6px 9px; font-size: 12px; white-space: nowrap; }
-.clip-dialogue { padding: 6px 9px; border: 1px solid var(--app-border); background: var(--color-base-100); border-radius: 6px; }
-.clip-dialogue summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
-.clip-dialogue summary::-webkit-details-marker { display: none; }
-.clip-dialogue-excerpt { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
-.clip-dialogue-toggle { flex-shrink: 0; font-size: 12px; color: var(--accent); }
-.clip-dialogue[open] .clip-dialogue-excerpt { display: none; }
-.clip-dialogue[open] .clip-dialogue-toggle { font-size: 0; }
-.clip-dialogue[open] .clip-dialogue-toggle::after { content: '收起完整口播'; font-size: 12px; }
-.transcript-evidence { white-space: pre-wrap; color: var(--text-secondary); margin: 8px 0 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
-.clip-edit-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.clip-time-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; flex: 1; min-width: 0; }
-.clip-time-fields label { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; font-size: 12px; white-space: nowrap; }
-.clip-time-fields input { flex: 1; min-width: 0; margin: 0; padding: 6px 8px; font-size: 13px; }
-.roughcut-clip-actions { display: flex; gap: 4px; flex-shrink: 0; }
-.roughcut-clip-actions button { padding: 7px 8px; font-size: 12px; }
-.roughcut-clip-actions .clip-remove { font-size: 12px; color: var(--color-error); }
+.roughcut-clip-list.is-asr-drop-zone {
+  background: color-mix(in oklab, var(--accent) 4%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent) 26%, transparent);
+}
+.roughcut-clip-list.is-asr-drop-active {
+  padding-bottom: 66px;
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent-border);
+}
+
+.roughcut-clip {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  padding: 11px 14px 12px;
+  border: 1px solid color-mix(in oklab, var(--app-border) 88%, transparent);
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--color-base-200) 72%, var(--color-base-100));
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  will-change: transform;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    opacity 160ms ease;
+}
+.roughcut-clip-list.no-clip-transition .roughcut-clip {
+  transition: none !important;
+}
+.roughcut-clip:hover {
+  background: color-mix(in oklab, var(--color-base-200) 92%, var(--color-base-100));
+  border-color: color-mix(in oklab, var(--accent) 28%, var(--app-border));
+}
+.roughcut-clip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.roughcut-clip.is-playing {
+  border-color: var(--accent-border);
+  background: color-mix(in oklab, var(--accent) 9%, var(--color-base-100));
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+.roughcut-clip.is-context-open {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 16%, transparent);
+}
+.roughcut-clip.is-just-inserted {
+  animation: clip-insert-glow 850ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes clip-insert-glow {
+  0% {
+    opacity: .35;
+    transform: scale(0.985);
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 16%, var(--color-base-100));
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.roughcut-clip.is-placeholder {
+  border: 1.5px dashed var(--accent-border);
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+  box-shadow: none;
+}
+.roughcut-clip.is-placeholder > * {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.clip-script-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: .68;
+  transition: opacity 150ms ease;
+}
+.roughcut-clip:hover .clip-script-meta,
+.roughcut-clip.is-playing .clip-script-meta {
+  opacity: 1;
+}
+.clip-script-index {
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.clip-script-new-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+.clip-script-duration {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.clip-playing-dot {
+  color: var(--accent);
+  font-size: 10px;
+}
+.clip-script-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.roughcut-insert-slot {
+  position: absolute;
+  left: 2px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 2;
+  transition: top 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.roughcut-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 950;
+  pointer-events: none;
+  padding: 11px 14px 12px;
+  border: 1.5px solid var(--accent-border);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--color-base-100) 96%, var(--accent) 4%);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, .22), 0 4px 10px rgba(15, 23, 42, .12);
+  opacity: .96;
+  will-change: transform;
+  transform-origin: center center;
+}
+.roughcut-drag-ghost.is-settling {
+  transition: transform 155ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 155ms ease, opacity 155ms ease;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, .1);
+  opacity: 1;
+}
+.roughcut-drag-ghost .clip-script-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.clip-context-menu {
+  position: fixed;
+  z-index: 960;
+  min-width: 152px;
+  padding: 5px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--color-base-100);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, .2), 0 2px 6px rgba(15, 23, 42, .08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: clip-menu-pop 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top left;
+}
+@keyframes clip-menu-pop {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+.clip-context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.clip-context-menu-item:hover:not(:disabled),
+.clip-context-menu-item:focus-visible:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+  outline: none;
+}
+.clip-context-menu-item.is-danger {
+  color: var(--color-error);
+}
+.clip-context-menu-item.is-danger:hover:not(:disabled),
+.clip-context-menu-item.is-danger:focus-visible:not(:disabled) {
+  background: color-mix(in oklab, var(--color-error) 12%, transparent);
+  color: var(--color-error);
+}
+.clip-context-menu-item:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+.clip-context-menu-divider {
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--app-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roughcut-clip,
+  .roughcut-insert-slot,
+  .roughcut-drag-ghost.is-settling,
+  .clip-context-menu {
+    transition: none !important;
+    animation: none !important;
+  }
+}
 .roughcut-editor-footer { flex: none; border-top: 1px solid var(--app-border); margin-top: 12px; padding-top: 10px; }
 .roughcut-editor-footer .hint { margin: 0 0 9px; }
 .unsaved-hint { color: var(--accent); }

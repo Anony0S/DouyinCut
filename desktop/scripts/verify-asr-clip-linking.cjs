@@ -250,8 +250,29 @@ async function verifyStoreWorkflow() {
   assert.equal(store.selectedPlan.clips[0].source_end_us, 14_000_000)
   assert.equal(store.planDirty, true)
 
-  // Insert an unselected ASR sentence from full transcript.
+  // Insert an unselected ASR sentence at a specific index and verify undo stack.
   assert.equal(isTranscriptSentenceSelected(sentences[4], store.selectedPlan.clips), false)
+  assert.equal(store.insertTranscriptSentence(sentences[4], 1), true)
+  assert.equal(store.selectedPlan.clips.length, 3)
+  assert.equal(store.selectedPlan.clips[1].candidate_id, '')
+  assert.equal(store.selectedPlan.clips[1].source_start_us, 20_000_000)
+  assert.equal(store.canUndoClips, true)
+  assert.equal(store.undoClips(), true)
+  assert.equal(store.selectedPlan.clips.length, 2)
+  assert.equal(store.canUndoClips, false)
+
+  // Reorder and remove clip, then undo both steps cleanly.
+  assert.equal(store.moveClipTo(0, 2), true)
+  assert.equal(store.selectedPlan.clips[0].candidate_id, 'cand-2')
+  assert.equal(store.removeClip(0), true)
+  assert.equal(store.selectedPlan.clips.length, 1)
+  assert.equal(store.removeClip(0), false, 'must keep at least 1 clip')
+  assert.equal(store.undoClips(), true)
+  assert.equal(store.selectedPlan.clips.length, 2)
+  assert.equal(store.undoClips(), true)
+  assert.equal(store.selectedPlan.clips[0].candidate_id, 'cand-1')
+
+  // Append an unselected ASR sentence from full transcript for save verification.
   assert.equal(store.insertTranscriptSentence(sentences[4]), true)
   assert.equal(store.selectedPlan.clips.length, 3)
   assert.equal(store.selectedPlan.clips[2].candidate_id, '')
@@ -319,7 +340,7 @@ function verifyWorkspaceTemplate() {
   })
   assert.deepEqual(template.errors, [])
 
-  for (const marker of ['前扩一句', '后扩一句', '已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan', 'transcript.value?.ready', 'asr-ready']) {
+  for (const marker of ['已入选', '+ 加入片段', 'playTranscriptSentence', 'clipDialogueText', 'clipIdentityKey', '恢复已保存', 'restorePlan', 'transcript.value?.ready', 'asr-ready', 'openClipContextMenu', 'undoClipEdit', 'onClipPointerDown', 'onAsrSentencePointerDown', 'roughcut-drag-ghost', 'roughcut-insert-slot']) {
     assert.ok(source.includes(marker), `WorkspaceView.vue should include ${marker}`)
   }
 }

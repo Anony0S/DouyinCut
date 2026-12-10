@@ -76,6 +76,9 @@ let transcriptRequestSeq = 0
 const session=useSessionStore()
 
 const selectedPlan = ref<Plan | null>(null)
+const clipHistory = ref<Clip[][]>([])
+const MAX_CLIP_HISTORY = 50
+const canUndoClips = computed(() => clipHistory.value.length > 0)
 const activeAsset = computed(() => assets.value.find(a => a.id === assetId.value))
 const assetPlans = computed(() => plans.value.filter(p => p.clips.every(c => c.source_asset_id === assetId.value)))
 const previewArtifact = computed(() => selectedPlan.value ? artifacts.value.find(a => a.plan_id === selectedPlan.value!.id && ['preview','mp4'].includes(a.format) && a.revision === selectedPlan.value!.revision) : undefined)
@@ -115,6 +118,19 @@ async function persistDraft() {
   if(assetId.value===id) savedDraft.value=JSON.stringify(normalizeDraft(saved))
 }
 function clonePlan(plan?: Plan): Plan | null { return plan ? JSON.parse(JSON.stringify(plan)) : null }
+function cloneClips(clips: Clip[]): Clip[] { return JSON.parse(JSON.stringify(clips)) }
+function clearClipHistory() { clipHistory.value = [] }
+function pushClipHistory() {
+  if (!selectedPlan.value) return
+  clipHistory.value = [...clipHistory.value.slice(-(MAX_CLIP_HISTORY - 1)), cloneClips(selectedPlan.value.clips)]
+}
+function recalcClipTimeline(clips: Clip[]) {
+  let cursor = 0
+  for (const clip of clips) {
+    clip.timeline_start_us = cursor
+    cursor += Math.max(0, clip.source_end_us - clip.source_start_us)
+  }
+}
 function applyProject(detail: ProjectDetail, opening: boolean) {
   const previousAnalysisId = projectAnalysis.value?.id ?? ''
   assets.value=[detail.asset];candidates.value=detail.candidates;plans.value=detail.plans
@@ -129,7 +145,7 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
     targetSeconds.value=detail.draft.target_duration_us/1e6
     toleranceSeconds.value=detail.draft.duration_tolerance_us/1e6
     savedDraft.value=JSON.stringify(currentDraft())
-    selectedPlan.value=clonePlan(detail.plans[0]);refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
+    selectedPlan.value=clonePlan(detail.plans[0]);clearClipHistory();refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
     transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   } else if ((detail.latest_analysis?.id ?? '') !== previousAnalysisId) {
     transcript.value=null;transcriptVisible.value=false
@@ -138,11 +154,11 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
   if(pendingAnalyzeId.value) {
     const task=detail.jobs.find(job=>job.id===pendingAnalyzeId.value)
     if(task?.state==='succeeded' && typeof task.result?.plan_id==='string') {
-      if(!planDirty.value) selectedPlan.value=clonePlan(detail.plans.find(plan=>plan.id===task.result!.plan_id))
+      if(!planDirty.value) { selectedPlan.value=clonePlan(detail.plans.find(plan=>plan.id===task.result!.plan_id)); clearClipHistory() }
       pendingAnalyzeId.value='';session.message='粗剪方案已生成，正在拼接预览'
     }
   }
-  if(!detail.plans.some(plan => plan.id === selectedPlan.value?.id)) selectedPlan.value=clonePlan(detail.plans[0])
+  if(!detail.plans.some(plan => plan.id === selectedPlan.value?.id)) { selectedPlan.value=clonePlan(detail.plans[0]); clearClipHistory() }
 }
 
 async function load(id: string, canApply: () => boolean = () => true) {
@@ -173,6 +189,7 @@ async function refreshAfterCleanup() {
     artifacts.value = []
     projectAnalysis.value = null
     selectedPlan.value = null
+    clearClipHistory()
     pendingAnalyzeId.value = ''
     transcript.value = null
     transcriptVisible.value = false
@@ -270,23 +287,38 @@ function expandClipBySentence(index: number, direction: 'prev' | 'next'): boolea
   clip.source_end_us = nextEnd
   return true
 }
-function insertTranscriptSentence(sentence: TranscriptSentence): boolean {
+function insertTranscriptSentence(sentence: TranscriptSentence, atIndex?: number): boolean {
   if (!selectedPlan.value || !activeAsset.value) return false
   const startUs = Math.max(0, Math.round(sentence.start_us))
   const endUs = Math.min(activeAsset.value.duration_us, Math.round(sentence.end_us))
   if (endUs <= startUs) return false
-  const timelineStart = selectedPlan.value.clips.reduce(
-    (sum, clip) => sum + Math.max(0, clip.source_end_us - clip.source_start_us),
-    0,
-  )
-  selectedPlan.value.clips.push({
+  pushClipHistory()
+  const clips = selectedPlan.value.clips
+  const targetIndex = atIndex === undefined ? clips.length : Math.max(0, Math.min(clips.length, atIndex))
+  clips.splice(targetIndex, 0, {
     source_asset_id: activeAsset.value.id,
     source_start_us: startUs,
     source_end_us: endUs,
-    timeline_start_us: timelineStart,
+    timeline_start_us: 0,
     candidate_id: '',
     audio_gain_db: 0,
   })
+  recalcClipTimeline(clips)
+  return true
+}
+function removeClip(index: number): boolean {
+  const clips = selectedPlan.value?.clips
+  if (!clips || clips.length <= 1 || index < 0 || index >= clips.length) return false
+  pushClipHistory()
+  clips.splice(index, 1)
+  recalcClipTimeline(clips)
+  return true
+}
+function undoClips(): boolean {
+  if (!selectedPlan.value || !clipHistory.value.length) return false
+  const previous = clipHistory.value[clipHistory.value.length - 1]
+  clipHistory.value = clipHistory.value.slice(0, -1)
+  selectedPlan.value.clips = cloneClips(previous)
   return true
 }
 async function createJianyingDraft(plan: Plan, cover?: JianyingDraftCover) {
@@ -309,6 +341,7 @@ async function savePlan() { await session.act(async()=>{
   if(!previous||JSON.stringify(previous.clips)!==JSON.stringify(plan.clips)) plan.subtitles=[]
   // The API remaps source subtitles when clips change.
   selectedPlan.value=await projectsApi.savePlan(plan)
+  clearClipHistory()
   await refresh(); session.message='修改已保存为新版本'
 }) }
 function restorePlan(): boolean {
@@ -316,6 +349,7 @@ function restorePlan(): boolean {
   const saved=plans.value.find(p=>p.id===selectedPlan.value?.id)
   if(!saved) return false
   selectedPlan.value=clonePlan(saved)
+  clearClipHistory()
   session.message='已恢复到上次保存的片段方案'
   return true
 }
@@ -327,21 +361,25 @@ async function deletePlan(id: string) { await session.act(async()=>{
   plans.value=plans.value.filter(plan=>plan.id!==id)
   artifacts.value=artifacts.value.filter(artifact=>artifact.plan_id!==id)
   candidates.value=candidates.value.filter(candidate=>!candidateIds.has(candidate.id)||plans.value.some(plan=>plan.clips.some(clip=>clip.candidate_id===candidate.id)))
-  if(selectedPlan.value?.id===id) selectedPlan.value=clonePlan(assetPlans.value[0])
+  if(selectedPlan.value?.id===id) { selectedPlan.value=clonePlan(assetPlans.value[0]); clearClipHistory() }
   session.message=result.cleanup_pending.length?'方案记录已删除，部分本地文件暂时无法清理':'粗剪方案及其本地产物已删除；源视频、ASR 对话和 OSS 临时音频已保留'
 }) }
 /** Move a clip to an insertion slot: slot N means "before the clip currently at N", and the clip count means the end. */
-function moveClipTo(from: number, slot: number) {
+function moveClipTo(from: number, slot: number): boolean {
   const clips=selectedPlan.value?.clips
-  if(!clips||from<0||from>=clips.length||slot<0||slot>clips.length||slot===from||slot===from+1) return
+  if(!clips||from<0||from>=clips.length||slot<0||slot>clips.length||slot===from||slot===from+1) return false
+  pushClipHistory()
   const [clip]=clips.splice(from,1)
   clips.splice(slot>from?slot-1:slot,0,clip)
+  recalcClipTimeline(clips)
+  return true
 }
 function moveClip(index: number, delta: number) { moveClipTo(index,delta<0?index+delta:index+delta+1) }
 
 return {projectAnalysis,savedDraft,assets,candidates,plans,jobs,artifacts,assetId,productName,pendingAnalyzeId,
  defaultInstructions,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,transcriptLoading,selectedPlan,
+ canUndoClips,clearClipHistory,
  activeAsset,assetPlans,previewArtifact,planDirty,assetJobs,analyzingAsset,latestAnalysis,
  currentDraft,persistDraft,saveProjectInfo,load,refresh,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
- analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,createJianyingDraft,savePlan,restorePlan,deletePlan,moveClip,moveClipTo}
+ analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,removeClip,undoClips,createJianyingDraft,savePlan,restorePlan,deletePlan,moveClip,moveClipTo}
 })

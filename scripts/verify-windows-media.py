@@ -303,13 +303,16 @@ def main():
             assert "videos" in materials, "No videos in draft materials"
             assert len(materials["videos"]) > 0, "Draft has no video materials"
             
-            # The draft carries both the complete source and the rendered clips.
+            # The draft carries the complete source video and references clips via source_timerange.
             resources = draft_path / "Resources"
-            expected_media = {"DouyinCut_source.mp4"} | {
-                f"DouyinCut_{index:03}.mp4" for index in range(1, len(plan['clips']) + 1)
-            }
-            assert {file.name for file in resources.glob("*.mp4")} == expected_media
+            assert {file.name for file in resources.glob("*.mp4")} == {"DouyinCut_source.mp4"}
             assert hashlib.sha256((resources / "DouyinCut_source.mp4").read_bytes()).hexdigest() == original
+            video_tracks = [track for track in draft_content.get("tracks", []) if track.get("type") == "video"]
+            assert video_tracks and len(video_tracks[0].get("segments", [])) == len(plan['clips'])
+            for segment, clip in zip(video_tracks[0]["segments"], plan['clips']):
+                source_range = segment["source_timerange"]
+                assert source_range["start"] == clip["source_start_us"]
+                assert source_range["duration"] == clip["source_end_us"] - clip["source_start_us"]
             
             report = {'result': 'passed', 'bundled_version': '8.1-full_build-www.gyan.dev',
                       'jianying_draft_generated': True, 'jianying_templates_bundled': True,

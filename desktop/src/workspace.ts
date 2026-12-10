@@ -18,7 +18,7 @@ export function createWorkspace(router: Router) {
   async function goProjects(filter: ProjectFilter = list.filter) {await push({name:'projects',query:filterQuery(filter)})}
   async function openProject(id: string) {await push({name:'workspace',params:{id}})}
   async function goEditor() {if(project.assetId) await openProject(project.assetId)}
-  async function go(name: 'jobs'|'settings'|'local-settings'|'logs'|'live-monitoring'|'publish') {await push({name})}
+  async function go(name: 'settings'|'local-settings'|'logs'|'live-monitoring'|'publish') {await push({name})}
   async function refreshProjects(filter: ProjectFilter) {
     try {
       await session.connect();await list.load(filter)
@@ -45,14 +45,17 @@ export function createWorkspace(router: Router) {
     const route=router.currentRoute.value
     const tasks: Promise<unknown>[]=[session.refreshSummary()]
     if(!session.navigating) {
-      if(route.name==='projects') tasks.push(refreshProjects(projectFilter(route.query)))
+      if(route.name==='projects') {
+        tasks.push(refreshProjects(projectFilter(route.query)))
+        if(jobs.pinned || jobs.drawerOpen) tasks.push(jobs.load())
+        else if(session.liveClipsActive > 0 || session.liveClipsAttention > 0) tasks.push(jobs.refreshLiveClips())
+      }
       if(route.name==='workspace') tasks.push(project.load(String(route.params.id),()=>!session.navigating && router.currentRoute.value.fullPath===route.fullPath))
-      if(route.name==='jobs') tasks.push(jobs.load())
     }
     await Promise.all(tasks)
     await checkImport()
   }
-  async function controlJob(job: Job, action: string) {
+  async function controlJob(job: Pick<Job, 'id' | 'kind'>, action: string) {
     await session.act(async()=>{
       const updated=await jobsApi.control(job.id,action)
       if(['retry','acknowledge_asr_uncertain'].includes(action) && job.kind==='analyze' && updated.payload?.asset_id===project.assetId) {

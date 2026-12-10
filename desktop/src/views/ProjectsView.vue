@@ -1,117 +1,466 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
-import { duration, seconds } from '../api'
+import type { Job, PendingImportJob, ProjectPrimaryJob, VideoProject } from '../api'
 import { useSessionStore } from '../stores/session'
 import { useProjectsStore, projectFilter } from '../stores/projects'
-import { projectStatusLabels, updatedTime } from '../presentation'
+import { useJobsStore } from '../stores/jobs'
+import { PROJECT_PAGE_SIZE } from '../services/projects'
+import { kindLabels, stateLabels, updatedTime } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
-import ConfirmPopover from '../components/ConfirmPopover.vue'
-const session=useSessionStore(), list=useProjectsStore(), route=useRoute(), workspace=useWorkspace()
-const {busy,connected,pendingImportId}=storeToRefs(session)
-const {projectPage,loading:projectLoading,error:projectError}=storeToRefs(list)
-const projectSearch=ref(''),projectStatus=ref('all')
-const appliedSearch=computed(()=>list.filter.search)
-const {chooseNewVideo}=useVideoImport()
-function projectStatusBadgeClass(status: string) {
-  return ({completed:'badge-success',processing:'badge-info',failed:'badge-error',paused:'badge-warning'} as Record<string,string>)[status]||'badge-ghost'
+import ProjectCard from '../components/projects/ProjectCard.vue'
+import ProjectTaskDock from '../components/projects/ProjectTaskDock.vue'
+import JobErrorDetails from '../components/JobErrorDetails.vue'
+import LiveIcon from '../components/live/LiveIcon.vue'
+
+const session = useSessionStore()
+const list = useProjectsStore()
+const jobsStore = useJobsStore()
+const route = useRoute()
+const workspace = useWorkspace()
+
+const { busy, connected, pendingImportId, activeJobs, liveClipsActive, liveClipsAttention } = storeToRefs(session)
+const { projectPage, loading: projectLoading, error: projectError } = storeToRefs(list)
+const { pinned: dockPinned, drawerOpen: dockDrawerOpen, assetId: dockAssetId, liveClipJobs } = storeToRefs(jobsStore)
+
+const projectSearch = ref('')
+const projectStatus = ref('all')
+const highlightedAssetId = ref<string | null>(null)
+const narrowQuery = window.matchMedia('(max-width: 1160px)')
+const narrowViewport = ref(narrowQuery.matches)
+
+const appliedSearch = computed(() => list.filter.search)
+const { chooseNewVideo } = useVideoImport()
+
+const isPinnedEffective = computed(() => dockPinned.value && !narrowViewport.value)
+
+const statusChips = computed(() => {
+  const counts = projectPage.value.status_counts
+  const pendingImportActive = projectPage.value.pending_imports.filter(job =>
+    ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(job.state),
+  ).length
+  const pendingImportAttention = projectPage.value.pending_imports.filter(job =>
+    ['failed', 'paused'].includes(job.state),
+  ).length
+  const base = [
+    { value: 'all', label: '全部', dot: '', count: counts.all + projectPage.value.pending_imports.length },
+    { value: 'processing', label: '进行中', dot: 'info', count: counts.processing + pendingImportActive },
+    { value: 'attention', label: '失败 / 暂停', dot: 'error', count: counts.attention + pendingImportAttention },
+    { value: 'pending', label: '待剪辑', dot: 'muted', count: counts.pending },
+    { value: 'completed', label: '已完成', dot: 'success', count: counts.completed },
+  ]
+  if (counts.cancelled > 0 || projectStatus.value === 'cancelled') {
+    base.push({ value: 'cancelled', label: '已取消', dot: 'muted', count: counts.cancelled })
+  }
+  return base
+})
+
+const visiblePendingImports = computed<PendingImportJob[]>(() => {
+  if (projectPage.value.page !== 1) return []
+  const st = projectStatus.value
+  return projectPage.value.pending_imports.filter(job => {
+    if (st === 'all') return true
+    if (st === 'processing') return ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(job.state)
+    if (st === 'attention') return ['failed', 'paused'].includes(job.state)
+    if (st === 'failed') return job.state === 'failed'
+    if (st === 'paused') return job.state === 'paused'
+    return false
+  })
+})
+
+const showLiveClipStrip = computed(() =>
+  !isPinnedEffective.value && (liveClipsActive.value > 0 || liveClipsAttention.value > 0) && liveClipJobs.value.length > 0,
+)
+
+const primaryLiveClipJob = computed(() => liveClipJobs.value[0] || null)
+
+const progressPercent = (progress: number) => Math.round(Math.max(0, Math.min(1, progress)) * 100)
+
+function onViewportChange(event: MediaQueryListEvent) {
+  narrowViewport.value = event.matches
 }
-async function filterProjects() {await workspace.goProjects({page:1,search:projectSearch.value.trim(),status:projectStatus.value})}
-async function retryProjects() { await workspace.refreshProjects(list.filter) }
-async function changeProjectPage(page: number) {await workspace.goProjects({...list.filter,page})}
-const openProject=workspace.openProject
+
+async function filterProjects() {
+  await workspace.goProjects({ page: 1, search: projectSearch.value.trim(), status: projectStatus.value })
+}
+
+async function selectStatus(nextStatus: string) {
+  projectStatus.value = nextStatus
+  await filterProjects()
+}
+
+async function clearSearch() {
+  if (!projectSearch.value && !appliedSearch.value) return
+  projectSearch.value = ''
+  await filterProjects()
+}
+
+async function retryProjects() {
+  await workspace.refreshProjects(list.filter)
+}
+
+async function changeProjectPage(page: number) {
+  await workspace.goProjects({ ...list.filter, page })
+}
+
+const openProject = workspace.openProject
+
 async function deleteProject(id: string) {
-  await session.act(async()=>{const result=await list.remove(id);session.message=result.cleanup_pending.length?'项目记录已删除，部分本地文件暂时无法清理；OSS 临时音频未删除':'视频项目及其本地产物已删除；OSS 临时音频未删除'})
+  await session.act(async () => {
+    const result = await list.remove(id)
+    if (dockAssetId.value === id) void jobsStore.clearProjectFocus()
+    if (highlightedAssetId.value === id) highlightedAssetId.value = null
+    session.message = result.cleanup_pending.length
+      ? '项目记录已删除，部分本地文件暂时无法清理；OSS 临时音频未删除'
+      : '视频项目及其本地产物已删除；OSS 临时音频未删除'
+  })
 }
-watch(()=>route.query,()=>{
-  const filter=projectFilter(route.query)
-  projectSearch.value=filter.search;projectStatus.value=filter.status
-  void workspace.refreshProjects(filter)
-},{immediate:true})
+
+async function handleControlJob(job: Pick<Job, 'id' | 'kind'> | ProjectPrimaryJob | PendingImportJob, action: string) {
+  await workspace.controlJob(job, action)
+}
+
+function toggleTaskDockButton() {
+  if (isPinnedEffective.value) {
+    void jobsStore.setPinned(false)
+    return
+  }
+  dockDrawerOpen.value = !dockDrawerOpen.value
+}
+
+function inspectProjectTasks(project: VideoProject) {
+  highlightedAssetId.value = project.id
+  if (dockAssetId.value === project.id && (isPinnedEffective.value || dockDrawerOpen.value)) {
+    void jobsStore.clearProjectFocus()
+    return
+  }
+  void jobsStore.focusProject(project.id, project.product_name || project.name)
+}
+
+function openLiveClipTasks() {
+  void jobsStore.setScope('live_clips')
+  if (!isPinnedEffective.value) dockDrawerOpen.value = true
+}
+
+function selectAssetFromDock(assetId: string) {
+  highlightedAssetId.value = assetId
+  const card = document.querySelector<HTMLElement>(`.project-card[data-project-id="${CSS.escape(assetId)}"]`)
+  card?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
+}
+
+watch(
+  () => route.query,
+  () => {
+    const filter = projectFilter(route.query)
+    projectSearch.value = filter.search
+    projectStatus.value = filter.status
+    void workspace.refreshProjects(filter)
+  },
+  { immediate: true },
+)
+
+watch([liveClipsActive, liveClipsAttention, isPinnedEffective], ([active, attention, pinned]) => {
+  if (!pinned && (active > 0 || attention > 0)) {
+    void jobsStore.refreshLiveClips()
+  }
+}, { immediate: true })
+
+onMounted(() => {
+  narrowQuery.addEventListener('change', onViewportChange)
+  void jobsStore.loadLayout()
+})
+
+onUnmounted(() => {
+  narrowQuery.removeEventListener('change', onViewportChange)
+})
 </script>
+
 <template>
-  <section class="card card-border bg-base-100 w-full projects-panel">
-    <div class="card-body">
-      <div class="projects-toolbar">
-        <form class="project-filters" @submit.prevent="filterProjects">
-          <div class="project-search-group">
-            <input v-model="projectSearch" class="input input-md" aria-label="搜索视频或商品名称" placeholder="搜索视频名称、商品名称" maxlength="200"/>
-            <button class="btn btn-soft btn-info" type="submit" :disabled="busy||projectLoading">搜索</button>
-            <button class="btn btn-primary" type="button" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo">
-              {{ pendingImportId?'正在导入…':'＋ 新建视频项目' }}
+  <div class="projects-workspace" :class="{ 'has-pinned-dock': isPinnedEffective }">
+    <section class="card card-border bg-base-100 projects-panel">
+      <div class="card-body">
+        <div class="projects-header">
+          <div class="projects-toolbar-top">
+            <div class="projects-title-group">
+              <h1>视频项目</h1>
+              <span class="projects-subtitle">
+                {{ isPinnedEffective ? '右侧任务栏已固定' : '点击任务流水或卡片任务数展开任务栏' }}
+              </span>
+            </div>
+
+            <form class="project-toolbar-actions" @submit.prevent="filterProjects">
+              <div class="project-search-box">
+                <LiveIcon name="search" />
+                <input
+                  v-model="projectSearch"
+                  class="input input-sm"
+                  aria-label="搜索视频、商品名称或直播间"
+                  placeholder="搜索商品名称、视频文件、直播间…"
+                  maxlength="200"
+                />
+                <button
+                  v-if="projectSearch || appliedSearch"
+                  type="button"
+                  class="project-search-clear"
+                  aria-label="清空搜索"
+                  @click="clearSearch"
+                >
+                  <LiveIcon name="close" />
+                </button>
+              </div>
+              <button class="btn btn-sm btn-soft btn-info" type="submit" :disabled="busy || projectLoading">搜索</button>
+              <button
+                type="button"
+                class="btn btn-sm projects-dock-toggle-btn"
+                :class="{ 'btn-soft btn-primary': isPinnedEffective || dockDrawerOpen }"
+                :aria-expanded="isPinnedEffective || dockDrawerOpen"
+                @click="toggleTaskDockButton"
+              >
+                <LiveIcon :name="isPinnedEffective ? 'pin' : 'clock'" />
+                <span>{{ isPinnedEffective ? '已固定任务栏' : '任务流水' }}</span>
+                <span
+                  v-if="activeJobs > 0"
+                  class="badge badge-info badge-xs"
+                >{{ activeJobs }}</span>
+              </button>
+              <button
+                class="btn btn-sm btn-primary"
+                type="button"
+                :disabled="busy || !connected || Boolean(pendingImportId)"
+                @click="chooseNewVideo"
+              >
+                {{ pendingImportId ? '正在导入…' : '＋ 新建视频项目' }}
+              </button>
+            </form>
+          </div>
+
+          <div class="projects-filter-row">
+            <div class="project-status-chips" role="tablist" aria-label="项目状态筛选">
+              <button
+                v-for="chip in statusChips"
+                :key="chip.value"
+                type="button"
+                role="tab"
+                class="project-status-chip"
+                :class="{ 'is-active': projectStatus === chip.value }"
+                :aria-selected="projectStatus === chip.value"
+                @click="selectStatus(chip.value)"
+              >
+                <span v-if="chip.dot" class="project-chip-dot" :class="`dot-${chip.dot}`" aria-hidden="true"></span>
+                <span>{{ chip.label }}</span>
+                <span class="project-chip-count">{{ chip.count }}</span>
+              </button>
+            </div>
+            <span class="projects-sort-note">最近活动倒序</span>
+          </div>
+        </div>
+
+        <p v-if="pendingImportId" class="hint projects-import-hint" role="status">
+          视频正在导入，完成后会自动进入素材与粗剪。
+        </p>
+
+        <!-- Non-project live clip activity strip (hidden when right dock is pinned to avoid duplicate info) -->
+        <div
+          v-if="showLiveClipStrip && primaryLiveClipJob"
+          class="projects-system-strip"
+          :class="{ 'is-failed': primaryLiveClipJob.state === 'failed', 'is-paused': primaryLiveClipJob.state === 'paused' }"
+          role="status"
+        >
+          <div class="system-strip-main">
+            <span
+              class="badge badge-sm"
+              :class="primaryLiveClipJob.state === 'failed' ? 'badge-error' : primaryLiveClipJob.state === 'paused' ? 'badge-warning' : 'badge-info'"
+            >
+              直播切分
+            </span>
+            <strong class="system-strip-title" :title="primaryLiveClipJob.display_title || '商品片段切分任务'">
+              {{ primaryLiveClipJob.display_title || '商品片段切分任务' }}
+            </strong>
+            <span class="system-strip-meta">
+              {{ stateLabels[primaryLiveClipJob.state] || primaryLiveClipJob.state }}
+              <template v-if="liveClipJobs.length > 1"> · 共 {{ liveClipJobs.length }} 项切分任务</template>
+            </span>
+          </div>
+          <div class="system-strip-controls">
+            <div v-if="['queued', 'running', 'pause_requested'].includes(primaryLiveClipJob.state)" class="system-strip-progress">
+              <span>{{ progressPercent(primaryLiveClipJob.progress) }}%</span>
+              <progress class="progress progress-primary" :value="progressPercent(primaryLiveClipJob.progress)" max="100"></progress>
+            </div>
+            <button
+              v-if="['queued', 'running'].includes(primaryLiveClipJob.state)"
+              type="button"
+              class="btn btn-xs"
+              :disabled="busy"
+              @click="handleControlJob(primaryLiveClipJob, 'pause')"
+            >暂停</button>
+            <button
+              v-else-if="primaryLiveClipJob.state === 'paused'"
+              type="button"
+              class="btn btn-xs btn-soft btn-primary"
+              :disabled="busy"
+              @click="handleControlJob(primaryLiveClipJob, 'resume')"
+            >恢复</button>
+            <button
+              v-else-if="primaryLiveClipJob.state === 'failed'"
+              type="button"
+              class="btn btn-xs btn-primary"
+              :disabled="busy"
+              @click="handleControlJob(primaryLiveClipJob, 'retry')"
+            >重试</button>
+            <button type="button" class="btn btn-xs btn-soft btn-primary" @click="openLiveClipTasks">
+              查看全部
             </button>
           </div>
-          <select v-model="projectStatus" class="select" aria-label="项目状态" @change="filterProjects">
-            <option value="all">全部状态</option>
-            <option v-for="(label,value) in projectStatusLabels" :key="value" :value="value">{{ label }}</option>
-          </select>
-        </form>
-      </div>
-      <p v-if="pendingImportId" class="hint" role="status">视频正在导入，完成后会自动进入素材与粗剪。</p>
-      <div v-if="projectError" class="alert alert-soft alert-error project-load-error" role="alert">
-        <span>{{ projectError }}</span>
-        <button class="btn btn-sm" type="button" :disabled="projectLoading" @click="retryProjects">重试</button>
-      </div>
-      <div class="project-table-scroll" :aria-busy="projectLoading">
-        <table class="table table-pin-rows">
-          <thead>
-            <tr>
-              <th>商品 / 视频</th><th>原视频时长</th><th>处理状态</th><th>成片时长</th><th>最近更新</th><th class="project-actions-heading">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="project in projectPage.items" :key="project.id">
-              <td class="project-name-cell">
-                <strong :title="project.product_name||'尚未填写商品名称'">{{ project.product_name||'尚未填写商品名称' }}</strong>
-                <span :title="project.name">{{ project.name }}</span>
-              </td>
-              <td>{{ duration(project.duration_us) }}</td>
-              <td><span :class="['badge',projectStatusBadgeClass(project.status)]">{{ projectStatusLabels[project.status] }}</span></td>
-              <td>{{ project.output_duration_us===null?'—':`${seconds(project.output_duration_us)} 秒` }}</td>
-              <td>{{ updatedTime(project.updated_at) }}</td>
-              <td class="project-actions">
-                <div class="project-row-actions">
-                  <button class="btn btn-sm" :disabled="busy" @click="openProject(project.id)">查看 / 继续编辑</button>
-                  <ConfirmPopover
-                    :title="`删除项目“${project.name}”？`"
-                    message="将删除本机导入副本、项目资料、ASR 对话、粗剪方案及本地产物；原始视频文件和 OSS 临时 ASR 音频会保留。此操作不可撤销。"
-                    :confirm-action="() => deleteProject(project.id)"
-                    :disabled="busy || projectLoading"
-                    v-slot="{ open, expanded, popoverId }">
-                    <button
-                      class="btn btn-error btn-outline btn-sm"
-                      :disabled="busy || projectLoading"
-                      :aria-expanded="expanded"
-                      :aria-controls="popoverId"
-                      aria-haspopup="dialog"
-                      @click="open">
-                      删除
-                    </button>
-                  </ConfirmPopover>
+        </div>
+
+        <div v-if="projectError" class="alert alert-soft alert-error project-load-error" role="alert">
+          <span>{{ projectError }}</span>
+          <button class="btn btn-sm" type="button" :disabled="projectLoading" @click="retryProjects">重试</button>
+        </div>
+
+        <div class="project-grid-scroll" :aria-busy="projectLoading">
+          <div
+            v-if="visiblePendingImports.length || projectPage.items.length"
+            class="project-card-grid"
+          >
+            <!-- Pending/Failed pre-project import virtual cards -->
+            <article
+              v-for="imp in visiblePendingImports"
+              :key="imp.id"
+              class="project-card is-importing"
+              :class="{ 'is-failed': imp.state === 'failed', 'is-paused': imp.state === 'paused' }"
+            >
+              <div class="project-card-top">
+                <div class="project-card-thumb is-import-thumb">
+                  <span class="project-card-thumb-fallback" aria-hidden="true">
+                    <span v-if="['queued', 'running'].includes(imp.state)" class="loading loading-spinner loading-sm text-primary"></span>
+                    <LiveIcon v-else name="upload" />
+                  </span>
+                  <span class="project-card-thumb-tag">{{ imp.state === 'failed' ? '导入失败' : '导入中' }}</span>
+                  <span class="project-card-thumb-dur">探测中</span>
                 </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-if="!projectPage.items.length" class="project-empty-state">
-          <span v-if="projectLoading" class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
-          <span v-if="projectLoading" role="status">正在加载视频项目…</span>
-          <template v-else-if="!projectError">
-            <strong>{{ appliedSearch||projectStatus!=='all'?'没有符合条件的视频项目':'暂无视频项目' }}</strong>
-            <span>{{ appliedSearch||projectStatus!=='all'?'调整搜索词或状态筛选后再试。':'新建视频项目后会在这里显示。' }}</span>
-          </template>
+
+                <div class="project-card-info">
+                  <div class="project-card-head">
+                    <h3 class="project-card-title" :title="imp.product_name || imp.filename || '正在导入视频'">
+                      {{ imp.product_name || imp.filename || '正在导入视频' }}
+                    </h3>
+                    <span
+                      class="badge badge-sm project-card-status"
+                      :class="imp.state === 'failed' ? 'badge-error' : imp.state === 'paused' ? 'badge-warning' : 'badge-info'"
+                    >
+                      {{ stateLabels[imp.state] || imp.state }}
+                    </span>
+                  </div>
+                  <div class="project-card-filename" :title="imp.filename">{{ imp.filename || `任务 ${imp.id.slice(-8)}` }}</div>
+                  <div class="project-card-metrics">
+                    <span class="project-source-tag">{{ imp.source_monitor_name || '本地导入' }}</span>
+                    <span v-if="imp.auto_roughcut" class="project-output-metric"><strong>完成后自动粗剪</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                class="project-task-slot"
+                :class="{
+                  'slot-running': ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(imp.state),
+                  'slot-paused': imp.state === 'paused',
+                  'slot-failed': imp.state === 'failed',
+                }"
+              >
+                <template v-if="imp.state === 'failed'">
+                  <div class="task-slot-head">
+                    <span class="task-slot-label is-error">
+                      <JobErrorDetails :key="`${imp.id}-${imp.attempts}`" :job-id="imp.id" />
+                      <span class="task-slot-kind">{{ kindLabels[imp.kind] || imp.kind }}失败</span>
+                    </span>
+                    <div class="task-slot-ctrls">
+                      <button type="button" class="btn btn-xs btn-primary" :disabled="busy" @click="handleControlJob(imp, 'retry')">重试</button>
+                    </div>
+                  </div>
+                  <p class="task-slot-error-text" :title="imp.error || '导入失败'">{{ imp.error || '视频导入失败' }}</p>
+                </template>
+                <template v-else>
+                  <div class="task-slot-head">
+                    <span class="task-slot-label">
+                      <span v-if="imp.state !== 'paused'" class="task-pulse-dot" aria-hidden="true"></span>
+                      <span class="task-slot-kind">{{ imp.auto_roughcut ? '素材导入（将自动粗剪）' : '素材导入与探测' }}</span>
+                    </span>
+                    <span class="task-slot-pct" :class="{ 'is-warning': imp.state === 'paused' }">{{ progressPercent(imp.progress) }}%</span>
+                  </div>
+                  <progress
+                    class="progress project-slot-progress"
+                    :class="imp.state === 'paused' ? 'progress-warning' : 'progress-primary'"
+                    :value="progressPercent(imp.progress)"
+                    max="100"
+                  ></progress>
+                  <div class="task-slot-sub">
+                    <span>{{ imp.state === 'paused' ? '导入已暂停' : '完成后自动建档' }}</span>
+                    <div class="task-slot-ctrls">
+                      <button v-if="['queued', 'running'].includes(imp.state)" type="button" class="btn btn-xs" :disabled="busy" @click="handleControlJob(imp, 'pause')">暂停</button>
+                      <button v-if="imp.state === 'paused'" type="button" class="btn btn-xs btn-soft btn-primary" :disabled="busy" @click="handleControlJob(imp, 'resume')">恢复</button>
+                      <button v-if="['queued', 'running', 'paused', 'pause_requested'].includes(imp.state)" type="button" class="btn btn-ghost btn-xs" :disabled="busy" @click="handleControlJob(imp, 'cancel')">取消</button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <div class="project-card-foot">
+                <div class="project-card-foot-meta">
+                  <time :datetime="new Date(imp.created * 1000).toISOString()">{{ updatedTime(imp.created) }}</time>
+                </div>
+                <div class="project-card-foot-actions">
+                  <button type="button" class="btn btn-xs" disabled>等待导入完成</button>
+                </div>
+              </div>
+            </article>
+
+            <!-- Regular Video Project Cards -->
+            <ProjectCard
+              v-for="project in projectPage.items"
+              :key="project.id"
+              :project="project"
+              :busy="busy"
+              :loading="projectLoading"
+              :highlighted="highlightedAssetId === project.id"
+              :task-focused="dockAssetId === project.id && (isPinnedEffective || dockDrawerOpen)"
+              @open="openProject"
+              @delete="deleteProject"
+              @select="highlightedAssetId = $event"
+              @inspect-tasks="inspectProjectTasks"
+              @control-job="handleControlJob"
+            />
+          </div>
+
+          <div v-else class="project-empty-state">
+            <span v-if="projectLoading" class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
+            <span v-if="projectLoading" role="status">正在加载视频项目…</span>
+            <template v-else-if="!projectError">
+              <strong>{{ appliedSearch || projectStatus !== 'all' ? '没有符合条件的视频项目' : '暂无视频项目' }}</strong>
+              <span>{{ appliedSearch || projectStatus !== 'all' ? '调整搜索词或状态筛选后再试。' : '新建视频项目或从直播监控导入商品片段后会在这里显示。' }}</span>
+            </template>
+          </div>
+        </div>
+
+        <div class="project-pagination">
+          <span>共 {{ projectPage.total }} 个项目 · 每页 {{ PROJECT_PAGE_SIZE }} 条</span>
+          <div class="join">
+            <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</button>
+            <button class="btn btn-sm btn-active join-item" aria-current="page" disabled>第 {{ projectPage.page }} / {{ projectPage.pages }} 页</button>
+            <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page >= projectPage.pages" @click="changeProjectPage(projectPage.page + 1)">下一页</button>
+          </div>
         </div>
       </div>
-      <div class="project-pagination">
-        <span>共 {{ projectPage.total }} 条 · 每页 20 条</span>
-        <div class="join">
-          <button class="btn btn-sm join-item" :disabled="busy||projectLoading||projectPage.page<=1" @click="changeProjectPage(projectPage.page-1)">上一页</button>
-          <button class="btn btn-sm btn-active join-item" aria-current="page" disabled>第 {{ projectPage.page }} / {{ projectPage.pages }} 页</button>
-          <button class="btn btn-sm join-item" :disabled="busy||projectLoading||projectPage.page>=projectPage.pages" @click="changeProjectPage(projectPage.page+1)">下一页</button>
-        </div>
-      </div>
-    </div>
-  </section>
+    </section>
+
+    <ProjectTaskDock
+      :narrow-viewport="narrowViewport"
+      :highlighted-asset-id="highlightedAssetId"
+      @control-job="handleControlJob"
+      @select-asset="selectAssetFromDock"
+      @open-asset="openProject"
+    />
+  </div>
 </template>

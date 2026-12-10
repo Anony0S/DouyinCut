@@ -23,6 +23,8 @@ class ProjectDraft(Model):
 class WorkspaceLayout(Model):
     # Left pane width of the roughcut workbench in pixels; None means the default width.
     left_width: float | None = Field(default=None, ge=230, le=10000)
+    # Whether the right-hand task dock on the Projects view is pinned open.
+    projects_tasks_pinned: bool = False
 
 
 def workspace_layout(store):
@@ -33,12 +35,14 @@ def workspace_layout(store):
 
 
 def save_workspace_layout(store, layout):
-    data = {"id": "workspace_layout", "config": layout.model_dump()}
-    # Saved after every drag: keep one row instead of a revision per adjustment.
+    merged = {**workspace_layout(store).model_dump(), **layout.model_dump(exclude_unset=True)}
+    validated = WorkspaceLayout.model_validate(merged)
+    data = {"id": "workspace_layout", "config": validated.model_dump()}
+    # Saved after every drag or pin toggle: keep one row instead of a revision per adjustment.
     with store.connection() as conn:
         conn.execute("INSERT OR REPLACE INTO objects VALUES ('config', ?, 1, ?, ?)",
                      (data["id"], json.dumps(data, ensure_ascii=False), time.time()))
-    return layout
+    return validated
 
 
 def new_project_draft(store, **fields):
@@ -70,11 +74,57 @@ WITH latest AS (
 """
 
 
-def project_list(store, page=1, page_size=20, search="", status="all"):
-    query = LATEST + """, summaries AS (
+def _table_exists(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _summarize_primary_job(job: dict) -> dict:
+    return {
+        "id": job["id"],
+        "kind": job["kind"],
+        "state": job["state"],
+        "progress": job["progress"],
+        "error": job["error"],
+        "attempts": job.get("attempts", 0),
+        "has_error_detail": job.get("has_error_detail", False),
+        "created": job["created"],
+        "updated": job["updated"],
+    }
+
+
+def _pending_import_summary(job: dict, monitor_names: dict[str, str]) -> dict:
+    payload = job.get("payload") or {}
+    raw_name = str(payload.get("name") or "").strip()
+    if not raw_name and payload.get("path"):
+        raw_name = Path(str(payload["path"])).name
+    product_name = str(payload.get("product_name") or "").strip()
+    monitor_id = payload.get("live_monitor_id")
+    return {
+        **_summarize_primary_job(job),
+        "product_name": product_name,
+        "filename": raw_name,
+        "source_monitor_id": monitor_id if isinstance(monitor_id, str) else None,
+        "source_monitor_name": monitor_names.get(monitor_id) if isinstance(monitor_id, str) else None,
+        "auto_roughcut": bool(payload.get("auto_roughcut")),
+    }
+
+
+def project_list(store, page=1, page_size=24, search="", status="all"):
+    search_text = search.strip()
+    with store.connection() as conn:
+        conn.execute("BEGIN")
+        has_monitors = _table_exists(conn, "live_monitors")
+        monitor_join = (
+            "LEFT JOIN live_monitors lm ON lm.id=json_extract(a.body,'$.source_monitor_id')"
+            if has_monitors else ""
+        )
+        monitor_name_col = "lm.name AS source_monitor_name," if has_monitors else "NULL AS source_monitor_name,"
+        query = LATEST + f""", summaries AS (
  SELECT a.id, json_extract(a.body,'$.name') name,
  json_extract(a.body,'$.duration_us') duration_us,
  json_extract(a.body,'$.width') width,json_extract(a.body,'$.height') height,
+ json_extract(a.body,'$.source_monitor_id') source_monitor_id,
+ {monitor_name_col}
  COALESCE(json_extract(d.body,'$.draft.product_name'),
   (SELECT json_extract(payload,'$.product_name') FROM related_jobs WHERE asset_id=a.id AND kind='analyze'
    ORDER BY created DESC,id DESC LIMIT 1),'') product_name,
@@ -83,6 +133,14 @@ def project_list(store, page=1, page_size=20, search="", status="all"):
   COALESCE((SELECT MAX(updated) FROM related_jobs WHERE asset_id=a.id),0)) updated_at,
  (SELECT id FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1) plan_id,
  (SELECT body FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1) plan_body,
+ (SELECT COUNT(*) FROM source_plans WHERE asset_id=a.id) plan_count,
+ (SELECT id FROM related_jobs WHERE asset_id=a.id AND kind='cover' AND state='succeeded'
+  ORDER BY created DESC,id DESC LIMIT 1) latest_cover_id,
+ (SELECT json_extract(result,'$.path') FROM related_jobs WHERE asset_id=a.id AND kind='cover' AND state='succeeded'
+  ORDER BY created DESC,id DESC LIMIT 1) latest_cover_path,
+ EXISTS(SELECT 1 FROM related_jobs WHERE asset_id=a.id AND kind='jianying' AND state='succeeded') has_jianying_draft,
+ ((SELECT COUNT(*) FROM related_jobs WHERE asset_id=a.id) +
+  (SELECT COUNT(*) FROM jobs WHERE kind='import' AND json_extract(result,'$.asset_id')=a.id)) task_count,
  CASE
   WHEN EXISTS(SELECT 1 FROM related_jobs WHERE asset_id=a.id AND state IN
     ('queued','running','pause_requested','cancel_requested')) THEN 'processing'
@@ -93,28 +151,126 @@ def project_list(store, page=1, page_size=20, search="", status="all"):
     AND json_extract(e.body,'$.plan_id')=p.id AND json_extract(e.body,'$.revision')=p.revision
     WHERE p.id=(SELECT id FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1)) THEN 'completed'
   ELSE 'pending' END status
- FROM latest a LEFT JOIN latest d ON d.kind='project' AND d.id=a.id WHERE a.kind='asset'
-), filtered AS (
- SELECT * FROM summaries WHERE (?='' OR instr(lower(name),lower(?))>0 OR instr(lower(product_name),lower(?))>0)
- AND (?='all' OR status=?)
+ FROM latest a LEFT JOIN latest d ON d.kind='project' AND d.id=a.id {monitor_join} WHERE a.kind='asset'
+), searched AS (
+ SELECT * FROM summaries
+ WHERE (?='' OR instr(lower(name),lower(?))>0 OR instr(lower(product_name),lower(?))>0
+        OR instr(lower(COALESCE(source_monitor_name,'')),lower(?))>0)
 )
 """
-    args = (search.strip(), search.strip(), search.strip(), status, status)
-    with store.connection() as conn:
-        conn.execute("BEGIN")
-        total = conn.execute(query + "SELECT COUNT(*) FROM filtered", args).fetchone()[0]
+        filtered_query = query + """, filtered AS (
+ SELECT * FROM searched
+ WHERE (?='all' OR (?='attention' AND status IN ('failed','paused')) OR status=?)
+)
+"""
+        search_args = (search_text, search_text, search_text, search_text)
+        filter_args = (*search_args, status, status, status)
+        count_rows = conn.execute(
+            query + "SELECT status, COUNT(*) count FROM searched GROUP BY status",
+            search_args,
+        ).fetchall()
+        status_counts = {
+            "all": 0,
+            "processing": 0,
+            "attention": 0,
+            "paused": 0,
+            "failed": 0,
+            "pending": 0,
+            "completed": 0,
+            "cancelled": 0,
+        }
+        for crow in count_rows:
+            st = crow["status"]
+            cnt = int(crow["count"])
+            status_counts["all"] += cnt
+            if st in status_counts:
+                status_counts[st] = cnt
+        status_counts["attention"] = status_counts["failed"] + status_counts["paused"]
+
+        total = conn.execute(filtered_query + "SELECT COUNT(*) FROM filtered", filter_args).fetchone()[0]
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
-        rows = conn.execute(query + "SELECT * FROM filtered ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",
-                            (*args, page_size, (page - 1) * page_size)).fetchall()
+        rows = conn.execute(
+            filtered_query + "SELECT * FROM filtered ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",
+            (*filter_args, page_size, (page - 1) * page_size),
+        ).fetchall()
+
+        asset_ids = [row["id"] for row in rows]
+        primary_jobs: dict[str, dict] = {}
+        if asset_ids:
+            placeholders = _ids_sql(asset_ids)
+            job_rows = conn.execute(
+                LATEST + f"""
+                SELECT * FROM related_jobs WHERE asset_id IN ({placeholders})
+                ORDER BY asset_id, updated DESC, id DESC
+                """,
+                asset_ids,
+            ).fetchall()
+            grouped: dict[str, list[dict]] = {}
+            for jrow in job_rows:
+                aid = jrow["asset_id"]
+                decoded = store.decode_job(jrow)
+                decoded.pop("asset_id", None)
+                grouped.setdefault(aid, []).append(decoded)
+            active_set = {"queued", "running", "pause_requested", "cancel_requested"}
+            for aid, jobs_for_asset in grouped.items():
+                chosen = (
+                    next((j for j in jobs_for_asset if j["state"] in active_set), None)
+                    or next((j for j in jobs_for_asset if j["state"] == "paused"), None)
+                    or (jobs_for_asset[0] if jobs_for_asset and jobs_for_asset[0]["state"] == "failed" else None)
+                )
+                if chosen is not None:
+                    primary_jobs[aid] = _summarize_primary_job(chosen)
+
+        import_rows = conn.execute(
+            "SELECT * FROM jobs WHERE kind='import' "
+            "AND state IN ('queued','running','pause_requested','paused','cancel_requested','failed') "
+            "AND (result IS NULL OR json_extract(result,'$.asset_id') IS NULL) "
+            "ORDER BY created DESC, id DESC LIMIT 20"
+        ).fetchall()
+        monitor_names: dict[str, str] = {}
+        if has_monitors and import_rows:
+            for mrow in conn.execute("SELECT id, name FROM live_monitors").fetchall():
+                monitor_names[mrow["id"]] = mrow["name"]
+        pending_imports = []
+        q_lower = search_text.lower()
+        for irow in import_rows:
+            summary = _pending_import_summary(store.decode_job(irow), monitor_names)
+            if q_lower:
+                haystack = f"{summary['product_name']} {summary['filename']} {summary['source_monitor_name'] or ''}".lower()
+                if q_lower not in haystack:
+                    continue
+            pending_imports.append(summary)
+
     items = []
     for row in rows:
         item = dict(row)
         raw = item.pop("plan_body")
-        item["output_duration_us"] = (sum(c["source_end_us"] - c["source_start_us"] for c in json.loads(raw)["clips"])
-                                      if raw else None)
+        cover_path = item.pop("latest_cover_path", None)
+        if item.get("latest_cover_id") and isinstance(cover_path, str) and cover_path:
+            p = Path(cover_path)
+            if p.is_absolute() and not p.is_file():
+                item["latest_cover_id"] = None
+        plan_obj = json.loads(raw) if raw else None
+        item["output_duration_us"] = (
+            sum(c["source_end_us"] - c["source_start_us"] for c in plan_obj["clips"])
+            if plan_obj else None
+        )
+        item["latest_plan_prompt_name"] = str(plan_obj.get("prompt_name") or "").strip() if plan_obj else ""
+        item["has_jianying_draft"] = bool(item["has_jianying_draft"])
+        item["plan_count"] = int(item["plan_count"] or 0)
+        item["task_count"] = int(item["task_count"] or 0)
+        item["primary_job"] = primary_jobs.get(item["id"])
         items.append(item)
-    return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "status_counts": status_counts,
+        "pending_imports": pending_imports,
+    }
 
 
 ACTIVE_PROJECT_TASK_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
@@ -325,6 +481,7 @@ def delete_project(store, asset_id, data_dir):
         paths.append(asset["path"])
         paths.append(str(data_dir / "previews" / "assets" / f"{asset_id}.mp4"))
         paths.append(str(data_dir / "previews" / "clip-cache" / asset_id))
+        paths.append(str(data_dir / "previews" / "thumbnails" / f"{asset_id}.jpg"))
         paths.extend(str(data_dir / "analysis" / job_id) for job_id in job_ids
                      if conn.execute("SELECT 1 FROM jobs WHERE id=? AND kind='analyze'", (job_id,)).fetchone())
         export_rows = conn.execute("SELECT body FROM objects WHERE kind='export' "
@@ -381,9 +538,137 @@ def delete_project(store, asset_id, data_dir):
 
 def job_summary(store):
     with store.connection() as conn:
-        row = conn.execute("SELECT COUNT(*) total,COALESCE(MAX(updated),0) updated_at,"
-                           "COALESCE(SUM(state IN ('queued','running','pause_requested','cancel_requested')),0) active FROM jobs").fetchone()
+        row = conn.execute(
+            "SELECT COUNT(*) total, COALESCE(MAX(updated),0) updated_at,"
+            " COALESCE(SUM(state IN ('queued','running','pause_requested','cancel_requested')),0) active,"
+            " COALESCE(SUM(state IN ('failed','paused')),0) attention,"
+            " COALESCE(SUM(kind='live_product_clips' AND state IN ('queued','running','pause_requested','cancel_requested')),0) live_clips_active,"
+            " COALESCE(SUM(kind='live_product_clips' AND state IN ('failed','paused')),0) live_clips_attention"
+            " FROM jobs"
+        ).fetchone()
     return dict(row)
+
+
+def list_jobs_enriched(
+    store,
+    limit: int = 100,
+    offset: int = 0,
+    before_created: float | None = None,
+    before_id: str | None = None,
+    scope: str = "all",
+    asset_id: str | None = None,
+):
+    clauses: list[str] = []
+    params: list = []
+    if before_created is not None:
+        clauses.append("(j.created, j.id) < (?, ?)")
+        params.extend([before_created, before_id])
+    if scope == "active":
+        clauses.append("j.state IN ('queued','running','pause_requested','cancel_requested')")
+    elif scope == "attention":
+        clauses.append("j.state IN ('failed','paused')")
+    elif scope == "live_clips":
+        clauses.append("j.kind='live_product_clips'")
+    if asset_id:
+        clauses.append("COALESCE(json_extract(j.payload,'$.asset_id'), json_extract(j.result,'$.asset_id'), p.asset_id) = ?")
+        params.append(asset_id)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    sql = LATEST + f"""
+    SELECT j.*,
+           COALESCE(json_extract(j.payload,'$.asset_id'), json_extract(j.result,'$.asset_id'), p.asset_id) AS resolved_asset_id
+    FROM jobs j
+    LEFT JOIN source_plans p ON p.id = json_extract(j.payload,'$.plan_id')
+    {where}
+    ORDER BY j.created DESC, j.id DESC
+    LIMIT ? OFFSET ?
+    """
+    with store.connection() as conn:
+        rows = conn.execute(sql, (*params, limit, offset)).fetchall()
+        decoded_list = []
+        resolved_asset_ids: set[str] = set()
+        for row in rows:
+            resolved_aid = row["resolved_asset_id"]
+            job = store.decode_job(row)
+            job.pop("resolved_asset_id", None)
+            job["asset_id"] = resolved_aid if isinstance(resolved_aid, str) and resolved_aid else None
+            if job["asset_id"]:
+                resolved_asset_ids.add(job["asset_id"])
+            decoded_list.append(job)
+
+        asset_titles: dict[str, str] = {}
+        if resolved_asset_ids:
+            placeholders = _ids_sql(resolved_asset_ids)
+            for trow in conn.execute(
+                LATEST + f"""
+                SELECT a.id,
+                       COALESCE(
+                           NULLIF(trim(COALESCE(json_extract(d.body,'$.draft.product_name'),'')),''),
+                           NULLIF(trim(COALESCE((
+                               SELECT json_extract(payload,'$.product_name') FROM related_jobs
+                               WHERE asset_id=a.id AND kind='analyze' ORDER BY created DESC, id DESC LIMIT 1
+                           ),'')),''),
+                           json_extract(a.body,'$.name')
+                       ) AS title
+                FROM latest a
+                LEFT JOIN latest d ON d.kind='project' AND d.id=a.id
+                WHERE a.kind='asset' AND a.id IN ({placeholders})
+                """,
+                tuple(resolved_asset_ids),
+            ).fetchall():
+                asset_titles[trow["id"]] = str(trow["title"] or "")
+
+        clip_titles: dict[str, str] = {}
+        period_titles: dict[str, str] = {}
+        live_jobs = [j for j in decoded_list if j["kind"] == "live_product_clips"]
+        if live_jobs:
+            if _table_exists(conn, "live_product_clips"):
+                clip_ids = [
+                    cid for j in live_jobs
+                    for cid in (j["payload"].get("product_clip_id"), j["payload"].get("cross_merge_clip_id"))
+                    if isinstance(cid, str) and cid
+                ]
+                if clip_ids:
+                    for crow in conn.execute(
+                        f"SELECT id, product_name FROM live_product_clips WHERE id IN ({_ids_sql(clip_ids)})",
+                        tuple(clip_ids),
+                    ).fetchall():
+                        clip_titles[crow["id"]] = str(crow["product_name"] or "")
+            if _table_exists(conn, "live_product_periods"):
+                period_ids = [
+                    pid for j in live_jobs
+                    for pid in ([j["payload"].get("period_id")] + list(j["payload"].get("period_ids") or []))
+                    if isinstance(pid, str) and pid
+                ]
+                if period_ids:
+                    for prow in conn.execute(
+                        f"SELECT id, product_name FROM live_product_periods WHERE id IN ({_ids_sql(period_ids)})",
+                        tuple(period_ids),
+                    ).fetchall():
+                        period_titles[prow["id"]] = str(prow["product_name"] or "")
+
+    for job in decoded_list:
+        payload = job.get("payload") or {}
+        title = ""
+        if job["asset_id"] and job["asset_id"] in asset_titles:
+            title = asset_titles[job["asset_id"]]
+        if not title and payload.get("product_name"):
+            title = str(payload["product_name"]).strip()
+        if not title and job["kind"] == "import":
+            title = str(payload.get("name") or "").strip() or (
+                Path(str(payload["path"])).name if payload.get("path") else ""
+            )
+        if not title and job["kind"] == "live_product_clips":
+            for cid in (payload.get("product_clip_id"), payload.get("cross_merge_clip_id")):
+                if isinstance(cid, str) and clip_titles.get(cid):
+                    title = clip_titles[cid]
+                    break
+            if not title:
+                for pid in [payload.get("period_id"), *(payload.get("period_ids") or [])]:
+                    if isinstance(pid, str) and period_titles.get(pid):
+                        title = period_titles[pid]
+                        break
+        job["display_title"] = title
+    return decoded_list
 
 
 def job_status_revision(store):

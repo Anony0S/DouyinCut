@@ -1,0 +1,335 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import type { Job } from '../../api'
+import type { JobScope } from '../../services/jobs'
+import { useJobsStore } from '../../stores/jobs'
+import { useSessionStore } from '../../stores/session'
+import { jobStateBadgeClass, kindLabels, stateLabels, updatedTime } from '../../presentation'
+import JobErrorDetails from '../JobErrorDetails.vue'
+import LiveIcon from '../live/LiveIcon.vue'
+
+const props = defineProps<{
+  narrowViewport: boolean
+  highlightedAssetId: string | null
+}>()
+
+const emit = defineEmits<{
+  controlJob: [job: Job, action: string]
+  selectAsset: [assetId: string]
+  openAsset: [assetId: string]
+}>()
+
+const jobsStore = useJobsStore()
+const session = useSessionStore()
+const {
+  jobs, loading, loadingMore, hasMore, initialized, loadError,
+  scope, assetId, assetTitle, drawerOpen, pinned,
+} = storeToRefs(jobsStore)
+const { busy, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention } = storeToRefs(session)
+
+const scrollArea = ref<HTMLElement | null>(null)
+const showBackToTop = ref(false)
+let resizeObserver: ResizeObserver | undefined
+let mounted = true
+
+const isPinnedEffective = computed(() => pinned.value && !props.narrowViewport)
+const isDrawerOpen = computed(() => !isPinnedEffective.value && drawerOpen.value)
+const isVisible = computed(() => isPinnedEffective.value || isDrawerOpen.value)
+
+const tabs: { value: JobScope; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'active', label: '进行中' },
+  { value: 'attention', label: '失败 / 暂停' },
+  { value: 'live_clips', label: '直播切分' },
+]
+
+const progressPercent = (progress: number) => Math.round(Math.max(0, Math.min(1, progress)) * 100)
+
+function tabCount(tab: JobScope): number | null {
+  if (tab === 'active') return activeJobs.value || null
+  if (tab === 'attention') return attentionJobs.value || null
+  if (tab === 'live_clips') return (liveClipsActive.value + liveClipsAttention.value) || null
+  return null
+}
+
+function checkScroll() {
+  const element = scrollArea.value
+  if (!element || !mounted || !isVisible.value) return
+  showBackToTop.value = element.scrollTop > 240
+  if (
+    initialized.value && hasMore.value && !loading.value && !loadingMore.value && !loadError.value &&
+    element.scrollHeight - element.scrollTop - element.clientHeight < 240
+  ) {
+    void jobsStore.loadMore()
+  }
+}
+
+function backToTop() {
+  scrollArea.value?.scrollTo({
+    top: 0,
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  })
+}
+
+function closeDrawer() {
+  jobsStore.drawerOpen = false
+}
+
+async function togglePin() {
+  if (props.narrowViewport) return
+  const next = !pinned.value
+  await jobsStore.setPinned(next)
+  if (next && !initialized.value) void jobsStore.load(true)
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isDrawerOpen.value) {
+    closeDrawer()
+  }
+}
+
+// Keep the visible job row anchored when an SSE event inserts newer jobs above it.
+watch(jobs, async () => {
+  const element = scrollArea.value
+  if (!element || element.scrollTop < 50) return
+  const top = element.getBoundingClientRect().top
+  const anchor = Array.from(element.querySelectorAll<HTMLElement>('[data-job-id]'))
+    .find(row => row.getBoundingClientRect().bottom > top)
+  if (!anchor) return
+  const id = anchor.dataset.jobId
+  const offset = anchor.getBoundingClientRect().top
+  await nextTick()
+  const row = Array.from(element.querySelectorAll<HTMLElement>('[data-job-id]'))
+    .find(row => row.dataset.jobId === id)
+  if (mounted && row) element.scrollTop += row.getBoundingClientRect().top - offset
+})
+
+watch([loading, loadingMore], async () => {
+  await nextTick()
+  checkScroll()
+})
+
+watch(isVisible, visible => {
+  if (visible) {
+    if (!initialized.value && !loading.value) void jobsStore.load()
+    void nextTick().then(checkScroll)
+  }
+}, { immediate: true })
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  resizeObserver = new ResizeObserver(checkScroll)
+  if (scrollArea.value) resizeObserver.observe(scrollArea.value)
+})
+
+onUnmounted(() => {
+  mounted = false
+  window.removeEventListener('keydown', onKeydown)
+  resizeObserver?.disconnect()
+})
+</script>
+
+<template>
+  <Transition name="task-dock-fade">
+    <div
+      v-if="isDrawerOpen"
+      class="task-dock-backdrop"
+      aria-hidden="true"
+      @click="closeDrawer"
+    ></div>
+  </Transition>
+
+  <Transition :name="isPinnedEffective ? 'task-dock-none' : 'task-dock-slide'">
+    <aside
+      v-show="isVisible"
+      class="card card-border bg-base-100 task-dock"
+      :class="{
+        'is-pinned': isPinnedEffective,
+        'is-drawer': !isPinnedEffective,
+        'is-open': isDrawerOpen,
+      }"
+      aria-label="后台任务队列"
+    >
+    <div class="task-dock-head">
+      <div class="task-dock-title">
+        <h2>任务队列</h2>
+        <span class="badge badge-soft badge-sm" :class="activeJobs ? 'badge-info' : 'badge-neutral'">
+          {{ activeJobs }} 进行中
+        </span>
+      </div>
+      <div class="task-dock-head-actions">
+        <button
+          v-if="!narrowViewport"
+          type="button"
+          class="btn btn-xs task-dock-pin-btn"
+          :class="{ 'btn-soft btn-primary': pinned }"
+          :title="pinned ? '取消固定，切回抽屉模式' : '固定到右侧常驻显示'"
+          :aria-pressed="pinned"
+          @click="togglePin"
+        >
+          <LiveIcon name="pin" />
+          <span>{{ pinned ? '已固定' : '固定右侧' }}</span>
+        </button>
+        <button
+          v-if="!isPinnedEffective"
+          type="button"
+          class="btn btn-ghost btn-xs btn-square"
+          aria-label="关闭任务栏"
+          title="关闭任务栏"
+          @click="closeDrawer"
+        >
+          <LiveIcon name="close" />
+        </button>
+      </div>
+    </div>
+
+    <div v-if="assetId" class="task-dock-scope-bar">
+      <span :title="assetTitle || assetId">仅看：{{ assetTitle || assetId }}</span>
+      <button type="button" class="btn btn-xs" @click="jobsStore.clearProjectFocus()">查看全部</button>
+    </div>
+
+    <div v-else class="task-dock-tabs" role="tablist" aria-label="任务筛选">
+      <button
+        v-for="tab in tabs"
+        :key="tab.value"
+        type="button"
+        role="tab"
+        class="task-dock-tab"
+        :class="{ 'is-active': scope === tab.value }"
+        :aria-selected="scope === tab.value"
+        @click="jobsStore.setScope(tab.value)"
+      >
+        <span>{{ tab.label }}</span>
+        <span v-if="tabCount(tab.value)" class="task-dock-tab-count">{{ tabCount(tab.value) }}</span>
+      </button>
+    </div>
+
+    <div
+      ref="scrollArea"
+      class="task-dock-scroll"
+      tabindex="0"
+      aria-label="任务流水列表"
+      :aria-busy="loading || loadingMore"
+      @scroll.passive="checkScroll"
+    >
+      <div v-if="!jobs.length && !loadError" class="task-dock-empty">
+        <span v-if="loading || !initialized" class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+        <span>{{ loading || !initialized ? '正在加载后台任务…' : '当前筛选下暂无任务' }}</span>
+      </div>
+
+      <article
+        v-for="job in jobs"
+        :key="job.id"
+        :data-job-id="job.id"
+        class="task-dock-item"
+        :class="{
+          'is-linked': Boolean(job.asset_id && job.asset_id === highlightedAssetId),
+          'is-failed': job.state === 'failed',
+          'is-paused': job.state === 'paused',
+        }"
+        @click="job.asset_id ? emit('selectAsset', job.asset_id) : undefined"
+      >
+        <div class="task-dock-item-top">
+          <div class="task-dock-item-kind">
+            <strong>{{ kindLabels[job.kind] || job.kind }}</strong>
+            <span class="badge badge-soft badge-xs" :class="jobStateBadgeClass(job.state)">
+              {{ stateLabels[job.state] || job.state }}
+            </span>
+          </div>
+          <span class="task-dock-pct">{{ progressPercent(job.progress) }}%</span>
+        </div>
+
+        <div v-if="job.display_title" class="task-dock-item-proj-row">
+          <span class="task-dock-item-proj" :title="job.display_title">{{ job.display_title }}</span>
+          <button
+            v-if="job.asset_id"
+            type="button"
+            class="task-dock-open-link"
+            :disabled="busy"
+            @click.stop="emit('openAsset', job.asset_id)"
+          >
+            打开
+          </button>
+        </div>
+
+        <progress
+          class="progress task-dock-progress"
+          :class="job.state === 'failed' ? 'progress-error' : job.state === 'paused' ? 'progress-warning' : job.state === 'succeeded' ? 'progress-success' : 'progress-primary'"
+          :value="progressPercent(job.progress)"
+          max="100"
+          :aria-label="`${kindLabels[job.kind] || job.kind}进度`"
+        ></progress>
+
+        <div v-if="job.error" class="task-dock-error-line" @click.stop>
+          <JobErrorDetails :key="`${job.id}-${job.attempts}`" :job-id="job.id" />
+          <p class="error-text">{{ job.error }}</p>
+        </div>
+
+        <div class="task-dock-item-foot" @click.stop>
+          <div class="task-dock-item-meta">
+            <span :title="job.id">{{ job.id.slice(-8) }}</span>
+            <time :datetime="new Date(job.created * 1000).toISOString()">{{ updatedTime(job.created) }}</time>
+          </div>
+          <div class="task-dock-item-actions">
+            <button
+              v-if="['queued', 'running'].includes(job.state)"
+              type="button"
+              class="btn btn-xs"
+              :disabled="busy"
+              @click="emit('controlJob', job, 'pause')"
+            >暂停</button>
+            <button
+              v-if="job.state === 'paused'"
+              type="button"
+              class="btn btn-xs btn-soft btn-primary"
+              :disabled="busy"
+              @click="emit('controlJob', job, 'resume')"
+            >恢复</button>
+            <button
+              v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')"
+              type="button"
+              class="btn btn-xs btn-primary"
+              :disabled="busy"
+              title="确认已核查云端请求记录后，解除防重复提交保护"
+              @click="emit('controlJob', job, 'acknowledge_asr_uncertain')"
+            >已核查重试</button>
+            <button
+              v-else-if="job.state === 'failed'"
+              type="button"
+              class="btn btn-xs btn-primary"
+              :disabled="busy"
+              @click="emit('controlJob', job, 'retry')"
+            >重试</button>
+            <button
+              v-if="['queued', 'running', 'paused', 'pause_requested'].includes(job.state)"
+              type="button"
+              class="btn btn-ghost btn-xs"
+              :disabled="busy"
+              @click="emit('controlJob', job, 'cancel')"
+            >取消</button>
+          </div>
+        </div>
+      </article>
+
+      <div v-if="loadError" class="task-dock-load-state" role="alert">
+        <p>{{ loadError }}</p>
+        <button type="button" class="btn btn-xs" :disabled="loading || loadingMore" @click="jobsStore.retry()">重试加载</button>
+      </div>
+      <div v-else-if="jobs.length" class="task-dock-load-state" role="status" aria-live="polite">
+        <template v-if="loadingMore">
+          <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+          <span>正在加载更多…</span>
+        </template>
+        <button v-else-if="hasMore" type="button" class="btn btn-ghost btn-xs" :disabled="loading" @click="jobsStore.loadMore()">加载更多</button>
+        <span v-else>已加载全部 {{ jobs.length }} 项</span>
+      </div>
+    </div>
+
+    <div class="task-dock-footer">
+      <span>已加载 {{ jobs.length }} 项 · 每次 20 条</span>
+      <button v-if="showBackToTop" type="button" class="btn btn-xs" @click="backToTop">↑ 回到顶部</button>
+    </div>
+    </aside>
+  </Transition>
+</template>

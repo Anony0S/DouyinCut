@@ -43,7 +43,8 @@ class EventAuthTests(unittest.TestCase):
                         self.assertEqual(response.getheader('Cache-Control'), 'no-store')
                         self.assertEqual(response.readline(), b'event: jobs\n')
                         self.assertEqual(json.loads(response.readline().removeprefix(b'data: ')),
-                                         {'total': 0, 'updated_at': 0, 'active': 0})
+                                         {'total': 0, 'updated_at': 0, 'active': 0,
+                                          'attention': 0, 'live_clips_active': 0, 'live_clips_attention': 0})
                         response.close()
                     finally:
                         connection.close()

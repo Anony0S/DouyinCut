@@ -8,6 +8,7 @@ export type CoverPromptDraft = { name: string; prompt: string }
 export type CoverPrompt = CoverPromptDraft & { id: string }
 export type EditingPromptDraft = { name: string; prompt: string; is_default?: boolean }
 export type EditingPrompt = { id: string; name: string; prompt: string; is_default: boolean }
+export const PROJECT_PAGE_SIZE = 24
 export const projectsApi = {
   editingPrompts: () => api<EditingPrompt[]>('/settings/editing-prompts'),
   createEditingPrompt: (draft: EditingPromptDraft) => api<EditingPrompt>('/settings/editing-prompts', 'POST', draft),
@@ -17,7 +18,7 @@ export const projectsApi = {
     api<EditingPrompt[]>(`/settings/editing-prompts/${encodeURIComponent(id)}/default`, 'POST'),
   deleteEditingPrompt: (id: string) =>
     api<{deleted: boolean}>(`/settings/editing-prompts/${encodeURIComponent(id)}`, 'DELETE'),
-  list: (filter: ProjectFilter) => api<ProjectPage>(`/projects?${new URLSearchParams({page:String(filter.page),page_size:'20',search:filter.search,status:filter.status})}`),
+  list: (filter: ProjectFilter) => api<ProjectPage>(`/projects?${new URLSearchParams({page:String(filter.page),page_size:String(PROJECT_PAGE_SIZE),search:filter.search,status:filter.status})}`),
   detail: (id: string) => api<ProjectDetail>(`/projects/${encodeURIComponent(id)}`),
   saveDraft: (id: string, draft: ProjectDraft) => api<ProjectDraft>(`/projects/${encodeURIComponent(id)}`, 'PATCH', draft),
   deleteProject: (id: string) => api<{deleted_asset_id:string;deleted_plans:number;oss_audio_retained:boolean;cleanup_pending:string[]}>(`/projects/${encodeURIComponent(id)}`, 'DELETE'),

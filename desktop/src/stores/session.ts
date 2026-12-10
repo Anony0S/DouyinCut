@@ -5,20 +5,30 @@ import { jobsApi } from '../services/jobs'
 import { errorMessage } from '../error-message'
 
 export const useSessionStore = defineStore('session', () => {
-  const connected=ref(false), busy=ref(false), navigating=ref(false), activeJobs=ref(0)
-  const error=ref(''), errorRevision=ref(0), message=ref(''), pendingImportId=ref('')
+  const connected = ref(false), busy = ref(false), navigating = ref(false)
+  const activeJobs = ref(0), attentionJobs = ref(0), liveClipsActive = ref(0), liveClipsAttention = ref(0)
+  const error = ref(''), errorRevision = ref(0), message = ref(''), pendingImportId = ref('')
   let connecting: Promise<void> | undefined
   async function connect() {
-    if(connected.value) return
-    if(!connecting) connecting=api('/auth','POST').then(()=>{connected.value=true}).finally(()=>{connecting=undefined})
+    if (connected.value) return
+    if (!connecting) connecting = api('/auth', 'POST').then(() => { connected.value = true }).finally(() => { connecting = undefined })
     await connecting
   }
-  function report(cause: unknown) { error.value=errorMessage(cause);errorRevision.value++ }
+  function report(cause: unknown) { error.value = errorMessage(cause); errorRevision.value++ }
   async function act(action: () => Promise<unknown>) {
-    if(busy.value) return
-    busy.value=true;error.value='';message.value=''
-    try { await action() } catch(cause) { report(cause) } finally { busy.value=false }
+    if (busy.value) return
+    busy.value = true; error.value = ''; message.value = ''
+    try { await action() } catch (cause) { report(cause) } finally { busy.value = false }
   }
-  async function refreshSummary() { activeJobs.value=(await jobsApi.summary()).active }
-  return {connected,busy,navigating,activeJobs,error,errorRevision,message,pendingImportId,connect,report,act,refreshSummary}
+  async function refreshSummary() {
+    const summary = await jobsApi.summary()
+    activeJobs.value = summary.active
+    attentionJobs.value = summary.attention ?? 0
+    liveClipsActive.value = summary.live_clips_active ?? 0
+    liveClipsAttention.value = summary.live_clips_attention ?? 0
+  }
+  return {
+    connected, busy, navigating, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention,
+    error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary,
+  }
 })

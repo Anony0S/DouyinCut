@@ -39,7 +39,6 @@ const sidebarItems = [
   { route: 'live-monitoring', label: '直播监控', icon: 'radio', open: () => workspace.go('live-monitoring') },
   { route: 'workspace', label: '素材与粗剪', icon: 'video', open: () => workspace.goEditor() },
   { route: 'projects', label: '视频项目', icon: 'folder', open: () => workspace.goProjects() },
-  { route: 'jobs', label: '后台任务', icon: 'clock', open: () => workspace.go('jobs') },
   { route: 'publish', label: '抖音发布', icon: 'upload', open: () => workspace.go('publish') },
   { route: 'settings', label: '云端设置', icon: 'settings', open: () => workspace.go('settings') },
   { route: 'local-settings', label: '本地设置', icon: 'server', open: () => workspace.go('local-settings') },
@@ -151,7 +150,9 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
             <LiveIcon :name="item.icon" />
             <span class="nav-text">{{ item.label }}</span>
             <span v-if="item.route === 'workspace'" class="nav-badge">01</span>
-            <span v-else-if="item.route === 'jobs'" class="nav-badge">{{ activeJobs }}</span>
+            <span v-else-if="item.route === 'projects' && activeJobs > 0" class="nav-badge nav-badge-live" :title="`${activeJobs} 项后台任务进行中`">
+              <span class="nav-pulse-dot" aria-hidden="true"></span>{{ activeJobs }}
+            </span>
           </button>
         </div>
       </nav>
@@ -174,7 +175,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
       </div>
     </aside>
 
-    <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'jobs-main': route.name==='jobs', 'logs-main': route.name==='logs' }">
+    <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'logs-main': route.name==='logs' }">
       <input ref="fileInput" class="file-input" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
       <RouterView v-slot="{ Component }">
         <KeepAlive include="LiveMonitoringView">

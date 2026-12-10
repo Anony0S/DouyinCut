@@ -38,7 +38,8 @@ from .projects.cover_prompts import CoverPromptDraft, change_cover_prompt, list_
 from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt, list_editing_prompts,
                                        set_default_editing_prompt)
 from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
-                               delete_plan, delete_project, job_summary, job_status_revision, project_detail, project_list, save_draft)
+                               delete_plan, delete_project, job_summary, job_status_revision, list_jobs_enriched,
+                               project_detail, project_list, save_draft)
 from .projects.plan_editing import prepare_plan_for_save
 from .integrations.jianying import (JianyingSubtitleStyle, draft_root, jianying_drafts_status,
                                    jianying_subtitle_style, save_configured_drafts_dir,
@@ -973,9 +974,9 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         return store.list("asset", limit, offset)
 
     @app.get("/api/v1/projects")
-    def projects(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    def projects(page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=100),
                  search: str = Query("", max_length=200),
-                 status: Literal['all', 'pending', 'processing', 'paused', 'failed', 'completed', 'cancelled'] = 'all'):
+                 status: Literal['all', 'pending', 'processing', 'paused', 'failed', 'attention', 'completed', 'cancelled'] = 'all'):
         return project_list(store, page, page_size, search, status)
 
     @app.get("/api/v1/projects/{asset_id}")
@@ -1009,6 +1010,20 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise HTTPException(410, "源素材已移动或删除")
         return FileResponse(asset.path)
 
+    @app.get("/api/v1/assets/{asset_id}/thumbnail")
+    def asset_thumbnail(asset_id: str):
+        asset = Asset.model_validate(store.get("asset", asset_id))
+        source = Path(asset.path)
+        if not source.is_file():
+            raise HTTPException(410, "源素材已移动或删除")
+        cache_path = settings.data_dir / "previews" / "thumbnails" / f"{asset_id}.jpg"
+        second = min(1.0, max(0.0, asset.duration_us / 1_000_000 * 0.1))
+        try:
+            cached = thumbnails.asset_thumbnail(source, cache_path, second=second)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from None
+        return FileResponse(cached, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.get("/api/v1/assets/{asset_id}/batches")
     def asset_batches(asset_id: str):
         asset = Asset.model_validate(store.get("asset", asset_id))
@@ -1041,12 +1056,14 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.get("/api/v1/jobs")
     def jobs(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
              before_created: float | None = Query(None, ge=0, allow_inf_nan=False),
-             before_id: str | None = Query(None, min_length=1, max_length=200)):
+             before_id: str | None = Query(None, min_length=1, max_length=200),
+             scope: Literal['all', 'active', 'attention', 'live_clips'] = 'all',
+             asset_id: str | None = Query(None, min_length=1, max_length=200)):
         if (before_created is None) != (before_id is None):
             raise HTTPException(422, "任务游标必须同时包含创建时间和任务 ID")
         if before_created is not None and offset:
             raise HTTPException(422, "任务游标不能与偏移量同时使用")
-        return store.jobs(limit, offset, before_created, before_id)
+        return list_jobs_enriched(store, limit, offset, before_created, before_id, scope=scope, asset_id=asset_id)
 
     @app.get("/api/v1/jobs/{job_id}")
     def job(job_id: str):

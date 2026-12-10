@@ -1,58 +1,165 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { Job } from '../api'
+import type { EnrichedJob } from '../api'
 import { errorMessage } from '../error-message'
-import { jobsApi, JOB_PAGE_SIZE, type JobCursor } from '../services/jobs'
+import { jobsApi, JOB_PAGE_SIZE, type JobCursor, type JobScope } from '../services/jobs'
+import { workspaceLayoutApi } from '../services/layout'
 
 export const useJobsStore = defineStore('jobs', () => {
-  const jobs=ref<Job[]>([]), loading=ref(false), loadingMore=ref(false)
-  const hasMore=ref(false), initialized=ref(false), loadError=ref('')
-  let refreshing: Promise<void> | undefined, appending: Promise<void> | undefined
+  const jobs = ref<EnrichedJob[]>([])
+  const liveClipJobs = ref<EnrichedJob[]>([])
+  const loading = ref(false)
+  const loadingMore = ref(false)
+  const hasMore = ref(false)
+  const initialized = ref(false)
+  const loadError = ref('')
+  const scope = ref<JobScope>('all')
+  const assetId = ref<string | null>(null)
+  const assetTitle = ref('')
+  const drawerOpen = ref(false)
+  const pinned = ref(false)
+  const layoutLoaded = ref(false)
+
+  let refreshing: Promise<void> | undefined
+  let appending: Promise<void> | undefined
   let failedOperation: 'refresh' | 'more' = 'refresh'
+  let filterRevision = 0
+
+  async function loadLayout() {
+    if (layoutLoaded.value) return
+    try {
+      const layout = await workspaceLayoutApi.get()
+      pinned.value = Boolean(layout.projects_tasks_pinned)
+      layoutLoaded.value = true
+    } catch {
+      // Keep default unpinned state if preferences cannot be read yet.
+    }
+  }
+
+  async function setPinned(next: boolean) {
+    pinned.value = next
+    if (next) drawerOpen.value = false
+    try {
+      await workspaceLayoutApi.saveProjectsTasksPinned(next)
+    } catch {
+      // Still usable for this session even if saving preference fails transiently.
+    }
+  }
+
+  async function refreshLiveClips() {
+    try {
+      const rows = await jobsApi.page(undefined, { scope: 'live_clips' })
+      liveClipJobs.value = rows.filter(job =>
+        ['queued', 'running', 'pause_requested', 'paused', 'cancel_requested', 'failed'].includes(job.state),
+      ).slice(0, 5)
+    } catch {
+      // Non-blocking banner refresh.
+    }
+  }
 
   // Refresh visited pages atomically so status updates never collapse the loaded list.
-  function load(): Promise<void> {
-    if(refreshing) return refreshing
-    refreshing=(async()=>{
-      if(appending) await appending
-      loading.value=true
+  function load(reset = false): Promise<void> {
+    if (refreshing && !reset) return refreshing
+    const rev = filterRevision
+    const options = { scope: assetId.value ? 'all' as JobScope : scope.value, assetId: assetId.value }
+    refreshing = (async () => {
+      if (appending) await appending
+      loading.value = true
       try {
-        const oldest=jobs.value.at(-1), result: Job[]=[]
-        let before: JobCursor | undefined, more=true
-        while(more) {
-          const page=await jobsApi.page(before), items=page.slice(0,JOB_PAGE_SIZE)
+        const oldest = reset ? undefined : jobs.value.at(-1)
+        const result: EnrichedJob[] = []
+        let before: JobCursor | undefined
+        let more = true
+        while (more) {
+          const page = await jobsApi.page(before, options)
+          if (rev !== filterRevision) return
+          const items = page.slice(0, JOB_PAGE_SIZE)
           result.push(...items)
-          more=page.length>JOB_PAGE_SIZE;before=items.at(-1)
-          if(!oldest || !before || before.created<oldest.created ||
-            (before.created===oldest.created && before.id<=oldest.id)) break
+          more = page.length > JOB_PAGE_SIZE
+          before = items.at(-1)
+          if (!oldest || !before || before.created < oldest.created ||
+            (before.created === oldest.created && before.id <= oldest.id)) break
         }
-        jobs.value=result;hasMore.value=more;initialized.value=true;loadError.value=''
-      } catch(cause) {
-        failedOperation='refresh'
-        loadError.value=errorMessage(cause)
-      } finally {loading.value=false}
-    })().finally(()=>{refreshing=undefined})
+        if (rev !== filterRevision) return
+        jobs.value = result
+        hasMore.value = more
+        initialized.value = true
+        loadError.value = ''
+      } catch (cause) {
+        if (rev !== filterRevision) return
+        failedOperation = 'refresh'
+        loadError.value = errorMessage(cause)
+      } finally {
+        if (rev === filterRevision) loading.value = false
+      }
+    })().finally(() => { refreshing = undefined })
     return refreshing
   }
 
   function loadMore(): Promise<void> {
-    if(appending) return appending
-    // A refresh owns the cursor until it finishes; the view rechecks the bottom afterward.
-    if(refreshing || !hasMore.value) return Promise.resolve()
-    loadingMore.value=true
-    const before=jobs.value.at(-1)
-    appending=(async()=>{
+    if (appending) return appending
+    if (refreshing || !hasMore.value) return Promise.resolve()
+    const rev = filterRevision
+    const options = { scope: assetId.value ? 'all' as JobScope : scope.value, assetId: assetId.value }
+    loadingMore.value = true
+    const before = jobs.value.at(-1)
+    appending = (async () => {
       try {
-        const page=await jobsApi.page(before), ids=new Set(jobs.value.map(job=>job.id))
-        jobs.value=[...jobs.value,...page.slice(0,JOB_PAGE_SIZE).filter(job=>!ids.has(job.id))]
-        hasMore.value=page.length>JOB_PAGE_SIZE;loadError.value=''
-      } catch(cause) {
-        failedOperation='more'
-        loadError.value=errorMessage(cause)
-      } finally {loadingMore.value=false}
-    })().finally(()=>{appending=undefined})
+        const page = await jobsApi.page(before, options)
+        if (rev !== filterRevision) return
+        const ids = new Set(jobs.value.map(job => job.id))
+        jobs.value = [...jobs.value, ...page.slice(0, JOB_PAGE_SIZE).filter(job => !ids.has(job.id))]
+        hasMore.value = page.length > JOB_PAGE_SIZE
+        loadError.value = ''
+      } catch (cause) {
+        if (rev !== filterRevision) return
+        failedOperation = 'more'
+        loadError.value = errorMessage(cause)
+      } finally {
+        if (rev === filterRevision) loadingMore.value = false
+      }
+    })().finally(() => { appending = undefined })
     return appending
   }
-  function retry() {return failedOperation==='more' ? loadMore() : load()}
-  return {jobs,loading,loadingMore,hasMore,initialized,loadError,load,loadMore,retry}
+
+  function setScope(nextScope: JobScope) {
+    filterRevision++
+    scope.value = nextScope
+    assetId.value = null
+    assetTitle.value = ''
+    jobs.value = []
+    hasMore.value = false
+    initialized.value = false
+    return load(true)
+  }
+
+  function focusProject(nextAssetId: string, title: string) {
+    filterRevision++
+    assetId.value = nextAssetId
+    assetTitle.value = title
+    jobs.value = []
+    hasMore.value = false
+    initialized.value = false
+    if (!pinned.value) drawerOpen.value = true
+    return load(true)
+  }
+
+  function clearProjectFocus() {
+    if (!assetId.value) return Promise.resolve()
+    filterRevision++
+    assetId.value = null
+    assetTitle.value = ''
+    jobs.value = []
+    hasMore.value = false
+    initialized.value = false
+    return load(true)
+  }
+
+  function retry() { return failedOperation === 'more' ? loadMore() : load() }
+
+  return {
+    jobs, liveClipJobs, loading, loadingMore, hasMore, initialized, loadError,
+    scope, assetId, assetTitle, drawerOpen, pinned, layoutLoaded,
+    loadLayout, setPinned, refreshLiveClips, load, loadMore, setScope, focusProject, clearProjectFocus, retry,
+  }
 })

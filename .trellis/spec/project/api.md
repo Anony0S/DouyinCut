@@ -10,13 +10,13 @@
 | --- | --- |
 | `POST /auth` | 本地会话 Cookie |
 | `GET /health` | 认证的桌面会话就绪检查，返回 status / version；处理时只返回固定状态 |
-| `GET /projects` | page（默认 1）、page_size（默认 20，最大 100）、search、status；返回 items / total / page / page_size / pages |
+| `GET /projects` | page（默认 1）、page_size（默认 24，最大 100）、search（匹配文件名、商品名、来源直播间）、status（`all` / `pending` / `processing` / `paused` / `failed` / `attention` / `completed` / `cancelled`）；返回 items（含来源直播间、最新封面 ID、方案数、草稿标记、任务数与 `primary_job`）/ total / page / page_size / pages / `status_counts` / `pending_imports` |
 | `GET /projects/{asset_id}` | 当前视频、资料草稿、同源方案 / 候选 / 产物 / 相关任务及最新分析。同源方案返回各自最新修订，按首次创建时间和方案 ID 倒序排列 |
 | `PATCH /projects/{asset_id}` | 保存 product_name、prompt_id、prompt_name、instructions、supplement（可选本视频补充要求，最多 1000 字符）、target_duration_us（15000000–120000000，默认 60000000）、duration_tolerance_us（0–30000000，默认 15000000） |
 | `DELETE /projects/{asset_id}` | 删除项目及本地专属数据；活动任务时拒绝，OSS 临时音频保留 |
 | `POST /assets/upload?filename=...` | 认证的原始二进制流，本地复制与排队探测 |
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
-| `GET /assets`、`GET /assets/{id}/media` | 素材查询与原素材范围预览 |
+| `GET /assets`、`GET /assets/{id}/media`、`GET /assets/{id}/thumbnail` | 素材查询、原素材范围预览与项目卡片低清首帧缩略图（磁盘缓存于 `previews/thumbnails/<asset_id>.jpg`，删除项目时一并清理） |
 | `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与模型配置，生成的方案保留 prompt_name |
 | `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览（保存时自动为手动从全量 ASR 插入或按句界扩展的同项目片段生成新候选并重映射字幕）、删除单个方案及其本地产物 |
 | `POST /plans/{id}/approve` | 审核保存版本；当前界面不调用 |
@@ -52,8 +52,8 @@
 | `POST /live/product-clips/batch-import` | body 传 `clip_ids`（1–100 条）与可选 `auto_roughcut`（默认 false），保序去重批量排队导入或导入并按默认模板自动粗剪；`auto_roughcut=true` 时先整体校验云端/OSS 配置（缺失返回 400），单条不符合条件记入 `skipped` 而不阻塞其余片段 |
 | `POST /live/product-clips/{id}/open` | body 的 reveal=true 在资源管理器中选中文件，否则用系统默认播放器打开；仅限直播录制目录内的现有文件 |
 | `DELETE /live/product-clips/{id}` | 删除商品片段记录；未导入时同时删除录制目录内片段文件，已导入时保留项目文件；生成中 / 导入中返回 409 |
-| `GET /jobs`、`GET /jobs/{id}` | 任务状态；列表支持 limit / offset，或配对的 before_created / before_id 创建时间游标（游标不能与非零 offset 混用），按 created DESC、id DESC 排序；任务页请求 21 条，展示 20 条并据额外一条判断后续页 |
-| `GET /jobs-summary` | 全部任务的 total、updated_at、active 汇总，避免通过有限任务列表计算活动数 |
+| `GET /jobs`、`GET /jobs/{id}` | 任务状态；列表支持 limit / offset 或配对的 before_created / before_id 游标、以及可选 `scope`（`all` / `active` / `attention` / `live_clips`）与 `asset_id` 筛选，按 created DESC、id DESC 排序，并附带解析后的 `asset_id` 与 `display_title`；任务栏每次请求 21 条展示 20 条 |
+| `GET /jobs-summary` | 全部任务的 total、updated_at、active、attention、live_clips_active、live_clips_attention 汇总 |
 | `POST /jobs/{id}/pause`、`resume`、`cancel`、`retry` | 任务控制；普通重试不解除 ASR 未确定标记 |
 | `POST /jobs/{id}/acknowledge_asr_uncertain` | 用户核查云端请求记录后，释放当前素材 / 接口 / ASR 模型的未确定标记并重新排队；不删除成功缓存 |
 | `GET /jobs/{id}/transcript` | 查看汇总全量 ASR 对话与源时间戳 |
@@ -88,7 +88,7 @@
 | `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内视频的 `pending` / `published` 状态（记录发布账号、颜色与文件大小/修改时间用于检测重导出），或在 Windows 资源管理器选中 / 打开该视频文件 |
 | Tauri `open_douyin_creator_window`、`reset_douyin_creator_profile`、`pick_publish_folder` | 仅限本机工作台调用：打开或聚焦带左侧发布助手栏的账号独立分栏创作者窗口（可选携带 `videoKey` 定位目标视频）、关闭并清理对应账号登录态目录、或打开 Windows 原生导出目录选择器 |
 | Tauri `creator_assistant_*` | 仅授权给 `publish-assistant-*` 本地助手子视图（不授权给外部创作者网页）：控制分栏折叠（`set_collapsed`）、通知主窗口刷新（`notify_updated`），以及通过 WebView2 CDP 向同窗口右侧创作者页面注入本地视频文件（`inject_video`） |
-| `GET/PUT /settings/workspace-layout` | 素材与粗剪页的布局偏好：left_width 为左侧卡片宽度（像素，230–10000）或 null（默认宽度）；随工作目录保存，只保留最新值 |
+| `GET/PUT /settings/workspace-layout` | 布局偏好：left_width 为素材与粗剪左侧卡片宽度（像素，230–10000 或 null），projects_tasks_pinned 为视频项目右侧任务栏是否固定（默认 false）；PUT 局部合并更新，随工作目录保存 |
 | `GET /settings/storage-overview` | 扫描工作目录总占用、磁盘剩余空间及各业务分类的总占用与超过 `retention_days`（默认 7，0 表示全部）的可清理文件 / 记录统计，返回互斥分类明细、外部登记原视频列表及 `snapshot_id` |
 | `POST /settings/storage-cleanup` | 确认后提交 `retention_days`、`categories`（勾选的分类列表）和 `snapshot_id`。在事务内重新核对快照，变化返回 409，写入冲突返回 423；按所选分类安全清理文件、空目录及记录，返回实际释放空间与保留数量 |
 | `GET /settings/cleanup-unused-files` | 保留的只读统计端点，接受 `clear_expired_data` 和 `retention_days` |
@@ -107,11 +107,10 @@
 | 路径 | 页面 | 说明 |
 | --- | --- | --- |
 | `#/`、未知路径 | 默认入口 | 跳转 `#/live-monitoring`；已知页面直接链接按对应路由打开 |
-| `#/projects` | 视频项目 | 分页列表；`page`、`search`、`status` 作为可分享 / 可恢复的查询参数 |
+| `#/projects` | 视频项目 | 等高卡片网格（含内嵌任务控制）与右侧双态任务栏（抽屉 / 固定分栏）；`page`、`search`、`status` 作为可恢复的查询参数 |
 | `#/projects/{asset_id}/edit` | 素材与粗剪 | 只加载当前源视频及其关联方案、产物、候选和任务 |
 | `#/live-monitoring` | 直播监控 | 管理抖音直播间，查看检测状态、录制场次、商品讲解区间及商品视频片段。切换路由时在应用内保留[直播监控页状态](live-monitoring.md#页面) |
 | `#/publish` | 抖音发布 | 多账号创作者窗口入口、剪映成片导出目录扫描、按草稿名反查商品/主播/封面及发布状态管理 |
-| `#/jobs` | 后台任务 | 全局任务状态和控制 |
 | `#/settings` | 云端设置 | 模型、OSS 存储、直播登录和商品平台独立管理。cloudTab=product-platform 打开平台页，默认星斗，platform=daduoduo 或 platform=xingdongli 定位对应平台 |
 | `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题和窗口偏好 |
 | `#/logs` | 运行日志 | 查看、搜索、跟随和清理应用运行日志、直播录制日志与任务日志 |

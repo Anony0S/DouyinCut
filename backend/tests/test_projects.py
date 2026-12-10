@@ -28,14 +28,14 @@ class ProjectTests(unittest.TestCase):
                                 'duration_us': 180000000, 'width': 1080, 'height': 1920, 'has_audio': True, 'sha256': identifier})
 
     def test_server_pagination_search_sort_and_empty_page(self):
-        for index in range(45):
+        for index in range(55):
             self.asset(f'video-{index:02d}')
         first = project_list(self.store)
         second = project_list(self.store, page=2)
         third = project_list(self.store, page=3)
-        self.assertEqual((first['total'], first['pages']), (45, 3))
-        self.assertEqual([len(p['items']) for p in (first, second, third)], [20, 20, 5])
-        self.assertEqual(len({r['id'] for p in (first, second, third) for r in p['items']}), 45)
+        self.assertEqual((first['total'], first['pages']), (55, 3))
+        self.assertEqual([len(p['items']) for p in (first, second, third)], [24, 24, 7])
+        self.assertEqual(len({r['id'] for p in (first, second, third) for r in p['items']}), 55)
         save_draft(self.store, 'video-00', ProjectDraft(product_name='奶黄千层'))
         self.assertEqual(project_list(self.store)['items'][0]['id'], 'video-00')
         found = project_list(self.store, search='奶黄')
@@ -116,21 +116,93 @@ class ProjectTests(unittest.TestCase):
     def test_workspace_layout_is_saved_with_the_work_directory_and_survives_a_new_app(self):
         url = '/api/v1/settings/workspace-layout'
         self.assertEqual(self.client.put(url, json={'left_width': 420}).status_code, 401)
-        self.assertEqual(self.client.get(url, headers=self.headers).json(), {'left_width': None})
+        self.assertEqual(
+            self.client.get(url, headers=self.headers).json(),
+            {'left_width': None, 'projects_tasks_pinned': False},
+        )
         for width in (420, 512.5):
             saved = self.client.put(url, headers=self.headers, json={'left_width': width})
             self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertEqual(saved.json(), {'left_width': width})
+            self.assertEqual(saved.json(), {'left_width': width, 'projects_tasks_pinned': False})
+        pinned = self.client.put(url, headers=self.headers, json={'projects_tasks_pinned': True})
+        self.assertEqual(pinned.status_code, 200, pinned.text)
+        self.assertEqual(pinned.json(), {'left_width': 512.5, 'projects_tasks_pinned': True})
         with self.store.connection() as conn:
             rows = conn.execute("SELECT COUNT(*) FROM objects WHERE kind='config' AND id='workspace_layout'").fetchone()[0]
-        self.assertEqual(rows, 1, 'repeated adjustments replace the saved width instead of adding revisions')
+        self.assertEqual(rows, 1, 'repeated adjustments replace the saved layout instead of adding revisions')
         for invalid in (100, 20000, 'wide'):
             self.assertEqual(self.client.put(url, headers=self.headers, json={'left_width': invalid}).status_code, 422)
-        # The packaged workbench gets a new loopback port on every launch; the width must not depend on it.
+        # The packaged workbench gets a new loopback port on every launch; layout must not depend on it.
         with TestClient(create_app(Settings(Path(self.temp.name), port=18999), token='test')) as restarted:
-            self.assertEqual(restarted.get(url, headers=self.headers).json(), {'left_width': 512.5})
+            self.assertEqual(
+                restarted.get(url, headers=self.headers).json(),
+                {'left_width': 512.5, 'projects_tasks_pinned': True},
+            )
         cleared = self.client.put(url, headers=self.headers, json={'left_width': None})
-        self.assertEqual(cleared.json(), {'left_width': None})
+        self.assertEqual(cleared.json(), {'left_width': None, 'projects_tasks_pinned': True})
+
+    def test_project_list_card_summary_attention_filter_and_pending_imports(self):
+        self.asset('a')
+        self.asset('b')
+        self.asset('c')
+        save_draft(self.store, 'a', ProjectDraft(product_name='奶黄千层开衫'))
+        save_draft(self.store, 'b', ProjectDraft(product_name='赫本小黑裙'))
+        save_draft(self.store, 'c', ProjectDraft(product_name='冰丝针织衫'))
+
+        # Asset a: succeeded plan + cover + jianying draft + export
+        self.store.put('plan', {
+            'id': 'plan-a', 'revision': 1, 'prompt_name': '通用商品口播',
+            'clips': [{'source_asset_id': 'a', 'source_start_us': 0, 'source_end_us': 60_000_000}],
+        })
+        self.store.put('export', {'id': 'exp-a', 'plan_id': 'plan-a', 'revision': 1, 'format': 'preview', 'path': 'p'})
+        cover_job = self.store.enqueue('cover', {'asset_id': 'a', 'plan_id': 'plan-a', 'revision': 1})
+        self.store.claim('w')
+        self.store.finish(cover_job['id'], 'w', 'succeeded', result={'path': 'c.jpg'})
+        jy_job = self.store.enqueue('jianying', {'plan_id': 'plan-a', 'revision': 1})
+        self.store.claim('w')
+        self.store.finish(jy_job['id'], 'w', 'succeeded', result={'draft_dir': 'd'})
+
+        # Asset b: failed analyze job
+        fail_job = self.store.enqueue('analyze', {'asset_id': 'b', 'product_name': '赫本小黑裙'})
+        self.store.claim('w')
+        self.store.finish(fail_job['id'], 'w', 'failed', error='云端超时')
+
+        # Asset c: paused analyze job
+        pause_job = self.store.enqueue('analyze', {'asset_id': 'c', 'product_name': '冰丝针织衫'})
+        self.store.control(pause_job['id'], 'pause')
+
+        # Pre-project pending import job
+        imp_job = self.store.enqueue('import', {'name': '新录制片段.mp4', 'product_name': '醋酸阔腿裤', 'auto_roughcut': True})
+
+        res = self.client.get('/api/v1/projects', headers=self.headers)
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        self.assertEqual(data['page_size'], 24)
+        self.assertEqual(data['status_counts']['all'], 3)
+        self.assertEqual(data['status_counts']['completed'], 1)
+        self.assertEqual(data['status_counts']['failed'], 1)
+        self.assertEqual(data['status_counts']['paused'], 1)
+        self.assertEqual(data['status_counts']['attention'], 2)
+        self.assertEqual([item['id'] for item in data['pending_imports']], [imp_job['id']])
+        self.assertTrue(data['pending_imports'][0]['auto_roughcut'])
+
+        by_id = {item['id']: item for item in data['items']}
+        self.assertEqual(by_id['a']['latest_cover_id'], cover_job['id'])
+        self.assertTrue(by_id['a']['has_jianying_draft'])
+        self.assertEqual(by_id['a']['latest_plan_prompt_name'], '通用商品口播')
+        self.assertIsNone(by_id['a']['primary_job'])
+        self.assertEqual(by_id['b']['primary_job']['id'], fail_job['id'])
+        self.assertEqual(by_id['c']['primary_job']['id'], pause_job['id'])
+
+        attention = self.client.get('/api/v1/projects?status=attention', headers=self.headers).json()
+        self.assertEqual({item['id'] for item in attention['items']}, {'b', 'c'})
+
+        # Deleting a project also cleans up its cached thumbnail file.
+        thumb = Path(self.temp.name) / 'previews' / 'thumbnails' / 'a.jpg'
+        thumb.parent.mkdir(parents=True, exist_ok=True)
+        thumb.write_bytes(b'\xff\xd8fake')
+        delete_project(self.store, 'a', Path(self.temp.name))
+        self.assertFalse(thumb.exists())
 
     def test_editing_prompt_library_defaults_survive_failure_and_new_app(self):
         from app.ai.roughcut import DEFAULT_INSTRUCTIONS

@@ -5,7 +5,6 @@ import { useProjectStore } from './stores/project'
 import { filterQuery, projectFilter } from './stores/projects'
 import ProjectsView from './views/ProjectsView.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
-import JobsView from './views/JobsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import LocalSettingsView from './views/LocalSettingsView.vue'
 import LogsView from './views/LogsView.vue'
@@ -20,7 +19,6 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
     {path:'/projects/:id/edit',name:'workspace',component:WorkspaceView},
     {path:'/live-monitoring',name:'live-monitoring',component:LiveMonitoringView},
     {path:'/publish',name:'publish',component:DouyinPublishView},
-    {path:'/jobs',name:'jobs',component:JobsView},
     {path:'/settings',name:'settings',component:SettingsView},
     {path:'/local-settings',name:'local-settings',component:LocalSettingsView},
     {path:'/logs',name:'logs',component:LogsView},

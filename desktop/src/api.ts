@@ -4,13 +4,24 @@ export type Candidate = { id: string; source_asset_id: string; product_id: strin
 export type Clip = { source_asset_id: string; source_start_us: number; source_end_us: number; timeline_start_us: number; candidate_id: string; audio_gain_db: number }
 export type Plan = { id: string; revision: number; product_id: string; target_duration_us: number; clips: Clip[]; subtitles: {start_us: number; end_us: number; text: string}[]; canvas: {width: number; height: number; fps: number}; status: string; prompt_name?: string; instructions: string; warnings: string[]; schema_version: '1.0' }
 export type Job = { id: string; kind: string; state: string; progress: number; error: string | null; result: Record<string, unknown> | null; payload?: Record<string, unknown>; attempts?: number; has_error_detail?: boolean; created: number; updated: number }
+export type EnrichedJob = Job & { asset_id: string | null; display_title: string }
+export type ProjectPrimaryJob = { id: string; kind: string; state: string; progress: number; error: string | null; attempts: number; has_error_detail: boolean; created: number; updated: number }
+export type PendingImportJob = ProjectPrimaryJob & { product_name: string; filename: string; source_monitor_id: string | null; source_monitor_name: string | null; auto_roughcut: boolean }
+export type ProjectStatusCounts = { all: number; processing: number; attention: number; paused: number; failed: number; pending: number; completed: number; cancelled: number }
+export type JobSummary = { active: number; total: number; updated_at: number; attention: number; live_clips_active: number; live_clips_attention: number }
 export type JobErrorDetail = { summary?: string | null; error_source?: 'transport' | 'http_response' | 'response_validation'; exception_type?: string; stage?: string; endpoint?: string; model?: string | null; http_status?: number | null; request_id?: string | null; content_type?: string | null; request_method?: string | null; request_headers?: Record<string,string> | null; request_body?: string | null; reason?: string | null; response_body?: string | null }
 export type Artifact = { id: string; plan_id: string; revision: number; format: string; path: string; video_path: string; duration_us: number }
 export type CloudConfig = { region: 'cn'; base_url: string; planner_model: string; image_base_url: string; image_model: string; image_timeout_seconds: number; asr_base_url: string; asr_model: string; asr_timeout_seconds: number; asr_concurrency: number; oss_endpoint: string; oss_bucket: string; chat_timeout_seconds: number }
 
 export type ProjectDraft = { product_name: string; prompt_id?: string | null; prompt_name?: string; instructions: string; supplement?: string; target_duration_us: number; duration_tolerance_us: number }
-export type VideoProject = { id: string; name: string; product_name: string; duration_us: number; width: number; height: number; status: string; updated_at: number; plan_id: string | null; output_duration_us: number | null }
-export type ProjectPage = { items: VideoProject[]; total: number; page: number; page_size: number; pages: number }
+export type VideoProject = {
+  id: string; name: string; product_name: string; duration_us: number; width: number; height: number; status: string; updated_at: number;
+  plan_id: string | null; output_duration_us: number | null;
+  source_monitor_id: string | null; source_monitor_name: string | null;
+  latest_cover_id: string | null; plan_count: number; latest_plan_prompt_name: string;
+  has_jianying_draft: boolean; task_count: number; primary_job: ProjectPrimaryJob | null;
+}
+export type ProjectPage = { items: VideoProject[]; total: number; page: number; page_size: number; pages: number; status_counts: ProjectStatusCounts; pending_imports: PendingImportJob[] }
 export type ProjectDetail = { asset: Asset; draft: ProjectDraft; plans: Plan[]; candidates: Candidate[]; artifacts: Artifact[]; jobs: Job[]; latest_analysis: Job | null }
 
 declare global {

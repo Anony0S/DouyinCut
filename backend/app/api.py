@@ -500,7 +500,9 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         if platform == "daduoduo":
             return catalog.search(body.monitor_id, body.keyword)
         if body.monitor_id is not None and body.keyword:
-            products, scope_name, main_ip_id = app.state.product_platform.search_items(body.keyword)
+            products, scope_name, main_ip_id = app.state.product_platform.search_items(
+                body.keyword, include_promotion_url=True
+            )
             availability.record_search_result(body.monitor_id, "xingdou", main_ip_id, body.keyword, products)
             return {
                 "product": products[0] if products else None,

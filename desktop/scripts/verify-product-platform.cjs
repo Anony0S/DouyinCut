@@ -193,7 +193,7 @@ async function verifySearch() {
   const firstProduct = { title: '测试商品', price: 0, stock: '0', commission_ratio: 0, platform_product_id: 'p1', has_live: false, has_ai_live: false,
     listing_time: '2026-11-16 15:27:24',
     cover: 'javascript:alert(1)' }
-  const xingdouResult = { product: firstProduct, scope_name: '店铺 A', can_add_to_showcase: true }
+  const xingdouResult = { product: { ...firstProduct, promotion_url: null }, scope_name: '店铺 A', can_add_to_showcase: true }
   respond = () => xingdouResult
   const mountSearch = keyword => mount('components/product/ProductSearchDialog.vue', { keyword, monitorId: 'monitor' })
   let mounted = await mountSearch(' 测试商品 ')
@@ -207,6 +207,7 @@ async function verifySearch() {
     assert.ok(text(body).includes('0%'))
     assert.equal(all(body, el => el.type === 'img').length, 0, 'Unsafe image scheme is rejected')
     assert.ok(text(body).includes('仅展示平台返回的第一条'))
+    assert.ok(button(body, '暂无商品链接').props.disabled, 'Xingdou shows disabled button when promotion_url is null')
     assert.ok(button(body, '添加橱窗'))
     await click(button(body, '添加橱窗'))
     assert.ok(text(body).includes('已添加到当前合作范围的橱窗。'))
@@ -214,6 +215,21 @@ async function verifySearch() {
     assert.ok(calls.some(call => call.url.endsWith('/products/add-to-showcase')
       && call.body.platform_product_id === 'p1' && call.body.monitor_id === 'monitor'))
   } finally { mounted.app.unmount() }
+
+  const xingdouPromoUrl = 'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=p1&ins_activity_param=fixture'
+  respond = () => ({ product: { ...firstProduct, has_live: true, promotion_url: xingdouPromoUrl }, scope_name: '店铺 A', can_add_to_showcase: true })
+  mounted = await mountSearch('测试商品')
+  const copiedXingdou = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copiedXingdou.push(value) } })
+  try {
+    await click(button(body, '复制商品链接'))
+    assert.deepEqual(copiedXingdou, [xingdouPromoUrl])
+    assert.ok(button(body, '已复制商品链接'))
+    assert.ok(button(body, '添加橱窗'))
+  } finally {
+    delete navigator.clipboard
+    mounted.app.unmount()
+  }
 
   respond = () => ({ product: { ...firstProduct, yesterday_sales: '31', listing_time: '2026-11-20', last_explained_at: '11/21 21:15' },
     scope_name: '', can_add_to_showcase: false })

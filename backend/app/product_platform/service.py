@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from threading import RLock
 from typing import Any
@@ -7,6 +8,8 @@ from typing import Any
 from ..core.credentials import read_secret, write_secret
 from ..core.storage import Store
 from .client import ProductPlatformClient, ProductPlatformError
+
+logger = logging.getLogger(__name__)
 
 
 TOKEN_KEY = "xingdou_product_platform_token"
@@ -134,7 +137,7 @@ class ProductPlatformService:
             self._save_config({"id": CONFIG_ID, "logged_in": False})
             return self.status()
 
-    def search_items(self, keyword: str) -> tuple[list[dict[str, Any]], str, str]:
+    def search_items(self, keyword: str, *, include_promotion_url: bool = False) -> tuple[list[dict[str, Any]], str, str]:
         with self._lock:
             config = self._config()
             token = read_secret(TOKEN_KEY)
@@ -146,6 +149,22 @@ class ProductPlatformService:
             client = ProductPlatformClient(token)
             try:
                 items = client.search(keyword, main_ip_id)
+                products = [self._product(item) for item in items]
+                if include_promotion_url and products:
+                    first = products[0]
+                    platform_product_id = str(first.get("platform_product_id") or "").strip()
+                    expected_xd_id = str(first.get("id") or "").strip() or None
+                    if platform_product_id and first.get("has_live") is not False:
+                        try:
+                            url = client.product_promotion_url(
+                                platform_product_id,
+                                main_ip_id,
+                                expected_xd_id=expected_xd_id,
+                            )
+                        except ProductPlatformError as exc:
+                            logger.debug("星斗商品推广链接查询失败 (%s): %s", exc.status, exc)
+                            url = None
+                        first["promotion_url"] = (url.strip() or None) if isinstance(url, str) else None
             except ProductPlatformError as exc:
                 if exc.code == "PRODUCT_PLATFORM_AUTH_REQUIRED":
                     # Mark invalid before credential cleanup so a storage failure cannot leave a valid-looking state.
@@ -159,10 +178,10 @@ class ProductPlatformService:
             finally:
                 client.close()
             self._save_config({**config, "last_validated_at": time.time()})
-            return [self._product(item) for item in items], config.get("main_ip_name", ""), main_ip_id
+            return products, config.get("main_ip_name", ""), main_ip_id
 
     def search(self, keyword: str):
-        products, scope_name, _ = self.search_items(keyword)
+        products, scope_name, _ = self.search_items(keyword, include_promotion_url=True)
         return {
             "product": products[0] if products else None,
             "scope_name": scope_name,
@@ -234,4 +253,6 @@ class ProductPlatformService:
             "has_live": "hasLive", "has_ai_live": "hasAiLive",
             "listing_time": "createTime",
         }
-        return {key: item.get(source) for key, source in fields.items()}
+        product = {key: item.get(source) for key, source in fields.items()}
+        product["promotion_url"] = None
+        return product

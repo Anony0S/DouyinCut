@@ -139,6 +139,84 @@ class ClientTests(unittest.TestCase):
         for value in ("13800000000", "123456", "fixture-token"):
             self.assertNotIn(value, str(error.exception))
 
+    def test_product_promotion_url_resolves_detail_url_and_prefers_exact_redu_product(self):
+        requests = []
+        detail_url = (
+            "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html"
+            "?id=3858270307383116234&ins_activity_param=xvlCj90qHkU"
+            "&origin_type=pc_buyin_group&pick_source=v.MgRpWc"
+        )
+
+        def handle(request):
+            requests.append(request)
+            self.assertEqual(request.url.params["access-token"], "fixture-token")
+            self.assertEqual(request.headers["member-token"], "fixture-token")
+            payload = json.loads(request.content)
+            if request.url.path == "/prod/live/live/product/queryByParam":
+                self.assertEqual(payload, {"productId": "3858270307383116234", "start": 0, "length": 5})
+                return httpx.Response(200, json={"success": True, "data": {"total": 2, "data": [
+                    {"id": 1001, "productId": "3858270307383116234", "reduProductId": "9999999999999999999"},
+                    {"id": 5254928, "productId": "3858270307383116234", "reduProductId": "3858270307383116234"},
+                ]}})
+            if request.url.path == "/prod/live/live/segment/getProduct":
+                self.assertEqual(payload, {"liveProductId": 5254928, "ipId": "1215"})
+                return httpx.Response(200, json={"success": True, "data": {
+                    "id": "3226195",
+                    "platformProductId": "3858270307383116234",
+                    "detailUrl": f"  {detail_url}  ",
+                }})
+            raise AssertionError(request.url.path)
+
+        with self.assertLogs("httpx", level="INFO") as logs:
+            resolved = self.client(handle).product_promotion_url("3858270307383116234", "1215", expected_xd_id="3226195")
+        self.assertEqual(resolved, detail_url)
+        self.assertEqual([r.url.path for r in requests], [
+            "/prod/live/live/product/queryByParam",
+            "/prod/live/live/segment/getProduct",
+        ])
+        self.assertNotIn("fixture-token", "\n".join(logs.output))
+
+    def test_product_promotion_url_returns_none_for_missing_mismatched_or_unsafe_results(self):
+        # Empty live product list should not call getProduct (avoiding silent default fallback).
+        called = []
+
+        def empty_live(request):
+            called.append(request.url.path)
+            return httpx.Response(200, json={"success": True, "data": {"total": 0, "data": []}})
+
+        self.assertIsNone(self.client(empty_live).product_promotion_url("3858270307383116234", "1215"))
+        self.assertEqual(called, ["/prod/live/live/product/queryByParam"])
+
+        # Mismatched product returned by getProduct must be rejected.
+        def mismatched(request):
+            if request.url.path.endswith("/queryByParam"):
+                return httpx.Response(200, json={"success": True, "data": {"data": [
+                    {"id": 4950535, "productId": "3854809012482736376", "reduProductId": "3858270307383116234"},
+                ]}})
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "3226195",
+                "platformProductId": "3858270307383116234",
+                "detailUrl": "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3858270307383116234",
+            }})
+
+        self.assertIsNone(
+            self.client(mismatched).product_promotion_url("3854809012482736376", "1215", expected_xd_id="3226192")
+        )
+
+        # Non-HTTPS or blank detailUrl must be rejected.
+        def unsafe_url(request):
+            if request.url.path.endswith("/queryByParam"):
+                return httpx.Response(200, json={"success": True, "data": {"data": [
+                    {"id": 5254928, "productId": "3858270307383116234", "reduProductId": "3858270307383116234"},
+                ]}})
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "3226195",
+                "platformProductId": "3858270307383116234",
+                "detailUrl": "javascript:alert(1)",
+            }})
+
+        self.assertIsNone(self.client(unsafe_url).product_promotion_url("3858270307383116234", "1215"))
+
 
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -221,8 +299,52 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotIn("promotion_end", result["product"])
         self.assertNotIn("unshown", result["product"])
         self.assertEqual(result["scope_name"], "店铺 B")
+        self.assertIsNone(result["product"]["promotion_url"])
+        self.remote.return_value.product_promotion_url.assert_not_called()
         self.remote.return_value.search.return_value = []
         self.assertIsNone(self.post("products/search", {"keyword": "无结果"}).json()["product"])
+
+    def test_search_attaches_promotion_url_and_degrades_gracefully_when_unavailable(self):
+        self.login()
+        promo_url = (
+            "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html"
+            "?id=3858270307383116234&ins_activity_param=xvlCj90qHkU"
+        )
+        self.remote.return_value.search.return_value = [
+            {"id": "3226195", "platformProductId": "3858270307383116234", "title": "测试羽绒服", "hasLive": True},
+        ]
+        self.remote.return_value.product_promotion_url.return_value = promo_url
+        found = self.post("products/search", {"keyword": "测试羽绒服"}).json()
+        self.assertEqual(found["product"]["promotion_url"], promo_url)
+        self.remote.return_value.product_promotion_url.assert_called_once_with(
+            "3858270307383116234", "11", expected_xd_id="3226195",
+        )
+
+        # Products without live records skip the live promotion lookup and return null.
+        self.remote.return_value.product_promotion_url.reset_mock()
+        self.remote.return_value.search.return_value = [
+            {"id": "2532408", "platformProductId": "3842628064458703119", "title": "无直播商品", "hasLive": False},
+        ]
+        no_live = self.post("products/search", {"keyword": "无直播商品"}).json()
+        self.assertIsNone(no_live["product"]["promotion_url"])
+        self.remote.return_value.product_promotion_url.assert_not_called()
+
+        # Failures in the secondary live promotion endpoint do not fail the product search.
+        self.remote.return_value.search.return_value = [
+            {"id": "3226195", "platformProductId": "3858270307383116234", "title": "测试羽绒服", "hasLive": True},
+        ]
+        self.remote.return_value.product_promotion_url.side_effect = ProductPlatformError("live failed", status=502)
+        degraded = self.post("products/search", {"keyword": "测试羽绒服"})
+        self.assertEqual(degraded.status_code, 200, degraded.text)
+        self.assertEqual(degraded.json()["product"]["title"], "测试羽绒服")
+        self.assertIsNone(degraded.json()["product"]["promotion_url"])
+
+        # Batch availability search_items(include_promotion_url=False) skips promotion lookup.
+        self.remote.return_value.product_promotion_url.reset_mock()
+        self.remote.return_value.product_promotion_url.side_effect = None
+        items, _, _ = self.app.state.product_platform.search_items("测试羽绒服")
+        self.assertIsNone(items[0]["promotion_url"])
+        self.remote.return_value.product_promotion_url.assert_not_called()
 
     def test_missing_and_expired_login_have_same_code_and_remove_session(self):
         result = self.post("products/search", {"keyword": "测试"})

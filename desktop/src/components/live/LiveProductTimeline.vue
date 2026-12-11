@@ -92,19 +92,110 @@ const scaleEndLabel = computed(() => {
   }
   return formatOffset(displayEnd.value, props.session.started);
 });
-const splitPeriodIds = computed(() => {
-  const ids = new Set<string>();
-  for (const period of periods.value) {
-    if (period.sources.some(source => ["completed", "importing", "imported"].includes(source.clip_status || ""))) {
-      ids.add(period.id);
+type SplitRange = { start: number; end: number };
+function mergeSplitRanges(ranges: SplitRange[]): SplitRange[] {
+  if (!ranges.length) return [];
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: SplitRange[] = [{ ...sorted[0] }];
+  for (let i = 1; i < sorted.length; i++) {
+    const current = merged[merged.length - 1];
+    const next = sorted[i];
+    if (next.start <= current.end + 0.5) {
+      current.end = Math.max(current.end, next.end);
+    } else {
+      merged.push({ ...next });
     }
   }
+  return merged;
+}
+const splitRangesByPeriod = computed(() => {
+  const periodMap = new Map(periods.value.map(period => [period.id, period]));
+  const rawByPeriod = new Map<string, SplitRange[]>();
+  const periodsWithClipRanges = new Set<string>();
+  const addRange = (periodId: string, start: number, end: number) => {
+    const period = periodMap.get(periodId);
+    if (!period) return;
+    const periodEnd = period.ended ?? displayEnd.value;
+    const clampedStart = Math.max(period.started, start);
+    const clampedEnd = Math.min(periodEnd, end);
+    if (!(clampedEnd > clampedStart)) return;
+    const list = rawByPeriod.get(periodId) ?? [];
+    list.push({ start: clampedStart, end: clampedEnd });
+    rawByPeriod.set(periodId, list);
+  };
+
   for (const clip of props.session.product_clips ?? []) {
     if (clip.status === "failed") continue;
-    if (clip.period_id) ids.add(clip.period_id);
-    for (const source of clip.source_periods ?? []) ids.add(source.id);
+    if (clip.clip_kind === "merged" && clip.source_periods?.length) {
+      for (const source of clip.source_periods) {
+        const period = periodMap.get(source.id);
+        if (!period) continue;
+        addRange(source.id, source.started, source.ended ?? period.ended ?? displayEnd.value);
+        periodsWithClipRanges.add(source.id);
+      }
+      continue;
+    }
+    const targetId = clip.period_id;
+    if (!targetId || !periodMap.has(targetId)) continue;
+    if (typeof clip.start === "number" && Number.isFinite(clip.start)
+      && typeof clip.end === "number" && Number.isFinite(clip.end)
+      && clip.end > clip.start) {
+      addRange(targetId, clip.start, clip.end);
+      periodsWithClipRanges.add(targetId);
+    } else {
+      const period = periodMap.get(targetId)!;
+      const completedSources = period.sources.filter(source => ["completed", "importing", "imported"].includes(source.clip_status || ""));
+      if (completedSources.length) {
+        for (const source of completedSources) addRange(targetId, source.start, source.end);
+      } else {
+        addRange(targetId, period.started, period.ended ?? displayEnd.value);
+      }
+      periodsWithClipRanges.add(targetId);
+    }
   }
-  return ids;
+
+  for (const period of periods.value) {
+    if (periodsWithClipRanges.has(period.id)) continue;
+    for (const source of period.sources) {
+      if (["completed", "importing", "imported"].includes(source.clip_status || "")) {
+        addRange(period.id, source.start, source.end);
+      }
+    }
+  }
+
+  const mergedByPeriod = new Map<string, SplitRange[]>();
+  for (const [periodId, ranges] of rawByPeriod.entries()) {
+    mergedByPeriod.set(periodId, mergeSplitRanges(ranges));
+  }
+  return mergedByPeriod;
+});
+const splitPeriodIds = computed(() => new Set(splitRangesByPeriod.value.keys()));
+function splitMarksForPeriod(period: LiveProductPeriod) {
+  const ranges = splitRangesByPeriod.value.get(period.id);
+  if (!ranges?.length) return [];
+  const periodDuration = Math.max(1, (period.ended ?? now.value) - period.started);
+  return ranges.map(range => {
+    const left = Math.max(0, Math.min(100, (range.start - period.started) / periodDuration * 100));
+    const width = Math.max(0, Math.min(100 - left, (range.end - range.start) / periodDuration * 100));
+    return {
+      key: `${range.start}-${range.end}`,
+      style: { left: `${left}%`, width: `${width}%` },
+    };
+  });
+}
+const focusedSplitMarks = computed(() => {
+  if (!isZoomedEdit.value || !selected.value) return [];
+  const ranges = splitRangesByPeriod.value.get(selected.value.id);
+  if (!ranges?.length) return [];
+  const total = focusedDuration.value;
+  return ranges.map(range => {
+    const left = Math.max(0, Math.min(100, (range.start - selected.value!.started) / total * 100));
+    const width = Math.max(0, Math.min(100 - left, (range.end - range.start) / total * 100));
+    return {
+      key: `${range.start}-${range.end}`,
+      style: { left: `${left}%`, width: `${width}%` },
+    };
+  });
 });
 const sameProductPeriods = computed(() => {
   if (!selected.value) return [];
@@ -534,11 +625,30 @@ async function confirmPartial() {
           :aria-label="'选择商品讲解 ' + (period.product_name || period.promotion_id) + '，' + formatOffset(period.started, session.started) + ' 至 ' + (period.ended === null ? '至今' : formatOffset(period.ended, session.started)) + (splitPeriodIds.has(period.id) ? '，已切分' : '')"
           :aria-pressed="period.id === selectedPeriodId || props.mergePeriodIds.includes(period.id)"
           @click="choose(period, $event)"
-        />
+        >
+          <span v-if="splitMarksForPeriod(period).length" class="live-product-rail-split-marks" aria-hidden="true">
+            <span
+              v-for="mark in splitMarksForPeriod(period)"
+              :key="mark.key"
+              class="live-product-rail-split-mark"
+              :style="mark.style"
+            />
+          </span>
+        </button>
       </template>
-      <div v-else class="live-product-focused-bar" :style="{ '--period-color': selectedColor }" aria-hidden="true">
-        <span class="live-product-focused-sealed" :style="{ width: focusedSealedWidth() }" />
-      </div>
+      <template v-else>
+        <div class="live-product-focused-bar" :style="{ '--period-color': selectedColor }" aria-hidden="true">
+          <span class="live-product-focused-sealed" :style="{ width: focusedSealedWidth() }" />
+        </div>
+        <span v-if="focusedSplitMarks.length" class="live-product-rail-split-marks is-zoomed" aria-hidden="true">
+          <span
+            v-for="mark in focusedSplitMarks"
+            :key="mark.key"
+            class="live-product-rail-split-mark"
+            :style="mark.style"
+          />
+        </span>
+      </template>
       <div v-if="isZoomedEdit && selected" ref="rangeOverlay" class="live-product-range-overlay" :style="rangeStyle()">
         <div class="live-product-range-fill" :style="{ left: (rangeStart / selectionLimit * 100) + '%', width: ((rangeEnd - rangeStart) / selectionLimit * 100) + '%' }" @pointerdown.prevent="startRangeDrag" @pointermove="updateRangeFromPointer" @pointerup="endDrag($event, 'range')" @pointercancel="endDrag($event, 'range')" @lostpointercapture="endDrag($event, 'range')" />
         <button type="button" class="live-product-range-handle" :class="{ 'is-snapped': activeDrag?.edge === 'start' && activeDrag.snapped }" :style="handleStyle('start')" role="slider" tabindex="0" aria-label="切分起点" :aria-valuemin="0" :aria-valuemax="Math.max(0, rangeEnd - 1)" :aria-valuenow="rangeStart" :aria-valuetext="formatOffset(selected.started + rangeStart, session.started)" @pointerdown.prevent="startDrag($event, 'start')" @pointermove="updateFromPointer($event, 'start')" @pointerup="endDrag($event, 'start')" @pointercancel="endDrag($event, 'start')" @lostpointercapture="endDrag($event, 'start')" @keydown="keyHandle($event, 'start')" />

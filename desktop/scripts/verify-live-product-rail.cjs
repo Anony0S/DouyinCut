@@ -441,6 +441,56 @@ async function verify() {
     assert.match(sessionPanel, /onPeriodRowClick/, 'lecture list supports Ctrl+click multi-selection on rows')
   } finally {
     multiApp.unmount()
+  }
+
+  // Verify partial split range indicators (single 20m slice in 2h lecture, multiple slices, overlap merging, failed clip exclusion, zoomed mode).
+  const partialSession = {
+    id: 'partial-session', started: 1000, ended: 1000 + 3 * 3600, status: 'stopped',
+    product_clips: [
+      { id: 'c-1', period_id: 'p-long', promotion_id: 'promo-1', clip_kind: 'single', status: 'completed', start: 2000, end: 3200, source_periods: [] },
+      { id: 'c-2', period_id: 'p-long', promotion_id: 'promo-1', clip_kind: 'single', status: 'imported', start: 5600, end: 6800, source_periods: [] },
+      { id: 'c-3', period_id: 'p-long', promotion_id: 'promo-1', clip_kind: 'single', status: 'completed', start: 6500, end: 7400, source_periods: [] },
+      { id: 'c-failed', period_id: 'p-long', promotion_id: 'promo-1', clip_kind: 'single', status: 'failed', start: 7600, end: 8800, source_periods: [] },
+    ],
+    product_periods: [
+      {
+        id: 'p-first', session_id: 'partial-session', promotion_id: 'promo-0', product_name: '商品0',
+        started: 1000, ended: 2000, mapping_error: '', clip_job: null,
+        sources: [{ segment_id: 's-1', segment_index: 1, state: 'ready', start: 1000, end: 2000 }],
+      },
+      {
+        id: 'p-long', session_id: 'partial-session', promotion_id: 'promo-1', product_name: '长讲解商品',
+        started: 2000, ended: 9200, mapping_error: '', clip_job: null,
+        sources: [{ segment_id: 's-1', segment_index: 1, state: 'ready', start: 2000, end: 9200, clip_status: 'completed' }],
+      },
+    ],
+  }
+  const partialRoot = makeNode('root')
+  const partialApp = renderer.createApp(Component, {
+    ...mergeProps,
+    session: partialSession, selectedPeriodId: 'p-long', busy: false,
+    onSplit: async () => ({ state: 'noop', message: 'done' }),
+  })
+  partialApp.mount(partialRoot)
+  try {
+    await settle()
+    const buttons = all(partialRoot, element => element.props.class?.includes('live-product-rail-period'))
+    assert.equal(all(buttons[0], element => element.props.class === 'live-product-rail-split-mark').length, 0, 'unsplit period renders no green split marks')
+    const marks = all(buttons[1], element => element.props.class === 'live-product-rail-split-mark')
+    assert.equal(marks.length, 2, 'partial slices render exact sub-ranges and merge overlapping clips while ignoring failed clips')
+    assert.ok(Math.abs(parseFloat(marks[0].props.style.left) - 0) < 0.01)
+    assert.ok(Math.abs(parseFloat(marks[0].props.style.width) - (1200 / 7200 * 100)) < 0.05, 'first 20m slice covers only 1/6 of the 2h lecture')
+    assert.ok(Math.abs(parseFloat(marks[1].props.style.left) - (3600 / 7200 * 100)) < 0.05)
+    assert.ok(Math.abs(parseFloat(marks[1].props.style.width) - (1800 / 7200 * 100)) < 0.05, 'overlapping second and third slices merge into one 30m mark')
+
+    const splitBtn = all(partialRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    await splitBtn.props.onClick()
+    await settle()
+    const zoomedMarks = all(partialRoot, element => element.props.class === 'live-product-rail-split-mark')
+    assert.equal(zoomedMarks.length, 2, 'zoomed split editing mode also renders already-split sub-ranges')
+    assert.ok(Math.abs(parseFloat(zoomedMarks[0].props.style.width) - (1200 / 7200 * 100)) < 0.05)
+  } finally {
+    partialApp.unmount()
     assert.ok([...listeners.values()].every(set => set.size === 0), 'unmount removes all window listeners')
     global.setInterval = originalSetInterval
     global.clearInterval = originalClearInterval

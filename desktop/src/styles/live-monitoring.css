@@ -125,8 +125,10 @@
 .live-product-rail-period.is-same-product::after { top: 11px; height: 6px; box-shadow: 0 0 0 2px color-mix(in oklab, var(--period-color) 28%, transparent); }
 .live-product-rail-period.is-merge-selected { z-index: 2; }
 .live-product-rail-period.is-merge-selected::after { top: 9px; right: 0; height: 10px; border: 1.5px solid var(--color-base-100); background: var(--period-color); box-shadow: 0 0 0 2px var(--period-color); }
-.live-product-rail-period.is-split::before { position: absolute; right: 1px; bottom: 2px; left: 0; height: 2px; border-radius: 999px; background: var(--color-success); opacity: .9; content: ""; pointer-events: none; }
-.live-product-rail-period.is-split:last-of-type::before { right: 0; }
+.live-product-rail-split-marks { position: absolute; right: 1px; bottom: 2px; left: 0; height: 2px; pointer-events: none; }
+.live-product-rail-period:last-of-type .live-product-rail-split-marks,
+.live-product-rail-split-marks.is-zoomed { right: 0; }
+.live-product-rail-split-mark { position: absolute; top: 0; height: 100%; min-width: 2px; border-radius: 999px; background: var(--color-success); opacity: .9; pointer-events: none; }
 .live-product-rail-period:hover::after, .live-product-rail-period:focus-visible::after { top: 10px; right: 0; height: 8px; box-shadow: 0 0 0 2px color-mix(in oklab, var(--period-color) 30%, transparent); }
 .live-product-rail-period.is-selected { z-index: 2; }
 .live-product-rail-period.is-selected::after { top: 10px; right: 0; height: 8px; border: 2px solid var(--period-color); background: transparent; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { writeClipboard } from '../clipboard'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
@@ -47,6 +47,62 @@ const currentTitleSuggestions = computed<PublishTitleSuggestion[]>(() => current
 const generatingCurrentTitles = computed(() =>
   Boolean(currentVideo.value && generatingVideoKey.value === currentVideo.value.file_key),
 )
+const attemptedProductLinkKeys = new Set<string>()
+const resolvingProductLinkKey = ref('')
+
+async function ensureProductLink(video: PublishVideo | null) {
+  if (!video?.product_cart) return
+  if (video.product_cart.promotion_url) return
+  if (video.product_cart.platform === 'daduoduo') return
+  const targetKey = video.file_key
+  if (attemptedProductLinkKeys.has(targetKey)) return
+  attemptedProductLinkKeys.add(targetKey)
+  resolvingProductLinkKey.value = targetKey
+  try {
+    const result = await publishApi.resolveProductLink(video.path)
+    const target = videos.value.find(item => item.file_key === targetKey)
+    if (target && result.product_cart) {
+      target.product_cart = result.product_cart
+    }
+  } catch {
+    // Keep product ID display silently when link lookup is unavailable.
+  } finally {
+    if (resolvingProductLinkKey.value === targetKey) {
+      resolvingProductLinkKey.value = ''
+    }
+  }
+}
+
+async function refreshProductLink() {
+  const video = currentVideo.value
+  if (!video?.product_cart || video.product_cart.platform === 'daduoduo') return
+  const targetKey = video.file_key
+  if (resolvingProductLinkKey.value === targetKey) return
+  attemptedProductLinkKeys.add(targetKey)
+  resolvingProductLinkKey.value = targetKey
+  try {
+    const result = await publishApi.resolveProductLink(video.path, true)
+    const target = videos.value.find(item => item.file_key === targetKey)
+    if (target && result.product_cart) {
+      target.product_cart = result.product_cart
+    }
+    if (result.product_cart?.promotion_url) {
+      setFeedback('success', '已刷新商品链接')
+    } else {
+      setFeedback('warning', '未获取到商品链接，继续显示商品 ID')
+    }
+  } catch (cause) {
+    setFeedback('error', cause instanceof Error ? cause.message : '刷新商品链接失败')
+  } finally {
+    if (resolvingProductLinkKey.value === targetKey) {
+      resolvingProductLinkKey.value = ''
+    }
+  }
+}
+
+watch(currentVideo, video => {
+  void ensureProductLink(video)
+}, { immediate: true })
 
 function platformBadgeClass(platform: PublishProductCartPlatform | null): string {
   if (platform === 'xingdongli') return 'badge-primary'
@@ -89,6 +145,7 @@ function chooseDefaultVideo(preferredKey?: string) {
 async function loadOverview(preferredKey?: string) {
   loading.value = true
   loadError.value = ''
+  attemptedProductLinkKeys.clear()
   try {
     const data = await publishApi.overview()
     accounts.value = data.accounts
@@ -345,12 +402,27 @@ onUnmounted(() => {
         <section v-if="currentVideo && currentVideo.product_cart" class="assistant-section" aria-label="挂车商品信息">
           <div class="assistant-section-head">
             <span>挂车商品</span>
-            <span
-              v-if="currentVideo.product_cart.platform_label"
-              class="badge badge-xs badge-soft"
-              :class="platformBadgeClass(currentVideo.product_cart.platform)">
-              {{ currentVideo.product_cart.platform_label }}
-            </span>
+            <div class="flex items-center gap-1.5">
+              <span
+                v-if="currentVideo.product_cart.platform_label"
+                class="badge badge-xs badge-soft"
+                :class="platformBadgeClass(currentVideo.product_cart.platform)">
+                {{ currentVideo.product_cart.platform_label }}
+              </span>
+              <button
+                v-if="currentVideo.product_cart.platform !== 'daduoduo'"
+                type="button"
+                class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0"
+                :disabled="resolvingProductLinkKey === currentVideo.file_key"
+                title="重新获取最新商品链接"
+                aria-label="刷新商品链接"
+                @click="refreshProductLink">
+                <LiveIcon
+                  name="refresh"
+                  class="size-3"
+                  :class="{ 'animate-spin': resolvingProductLinkKey === currentVideo.file_key }" />
+              </button>
+            </div>
           </div>
           <div class="assistant-cart-card">
             <div
@@ -359,32 +431,44 @@ onUnmounted(() => {
               :title="currentVideo.product_cart.matched_title">
               {{ currentVideo.product_cart.matched_title }}
             </div>
-            <div v-if="currentVideo.product_cart.product_id" class="assistant-cart-id-row">
-              <span class="text-[11px] opacity-65 shrink-0">商品 ID</span>
-              <code
-                class="font-mono text-xs truncate flex-1 min-w-0 select-all"
-                :title="currentVideo.product_cart.product_id">
-                {{ currentVideo.product_cart.product_id }}
-              </code>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <button
-                v-if="currentVideo.product_cart.product_id"
-                type="button"
-                class="btn btn-xs btn-outline border-[var(--app-border)]"
-                @click="copyValue(currentVideo.product_cart.product_id, '商品 ID')">
-                <LiveIcon name="copy" class="size-3" />
-                复制商品 ID
-              </button>
-              <button
-                v-if="currentVideo.product_cart.promotion_url"
-                type="button"
-                class="btn btn-xs btn-soft btn-primary"
-                @click="copyValue(currentVideo.product_cart.promotion_url, '推广链接')">
-                <LiveIcon name="copy" class="size-3" />
-                复制推广链接
-              </button>
-            </div>
+            <template v-if="currentVideo.product_cart.promotion_url">
+              <div class="assistant-cart-id-row">
+                <span class="text-[11px] opacity-65 shrink-0">商品链接</span>
+                <code
+                  class="font-mono text-xs truncate flex-1 min-w-0 select-all"
+                  :title="currentVideo.product_cart.promotion_url">
+                  {{ currentVideo.product_cart.promotion_url }}
+                </code>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  class="btn btn-xs btn-soft btn-primary"
+                  @click="copyValue(currentVideo.product_cart.promotion_url, '商品链接')">
+                  <LiveIcon name="copy" class="size-3" />
+                  复制商品链接
+                </button>
+              </div>
+            </template>
+            <template v-else-if="currentVideo.product_cart.product_id">
+              <div class="assistant-cart-id-row">
+                <span class="text-[11px] opacity-65 shrink-0">商品 ID</span>
+                <code
+                  class="font-mono text-xs truncate flex-1 min-w-0 select-all"
+                  :title="currentVideo.product_cart.product_id">
+                  {{ currentVideo.product_cart.product_id }}
+                </code>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  class="btn btn-xs btn-outline border-[var(--app-border)]"
+                  @click="copyValue(currentVideo.product_cart.product_id, '商品 ID')">
+                  <LiveIcon name="copy" class="size-3" />
+                  复制商品 ID
+                </button>
+              </div>
+            </template>
           </div>
         </section>
 

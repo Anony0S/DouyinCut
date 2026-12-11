@@ -203,6 +203,90 @@ function makeOverview() {
         published_at: null,
       },
       {
+        file_key: 'c:\\exports\\dc_ddd_1_r1_1002.mp4',
+        path: 'C:\\Exports\\DC_ddd_1_r1_1002.mp4',
+        filename: 'DC_ddd_1_r1_1002.mp4',
+        relative_path: 'DC_ddd_1_r1_1002.mp4',
+        size_bytes: 8_000_000,
+        modified_at: 1700000800,
+        folder_id: 'dir_1',
+        folder_name: '剪映导出',
+        matched_draft: true,
+        draft_name: 'DC_ddd_1_r1_1002',
+        asset_id: 'asset_ddd',
+        plan_id: 'plan_ddd',
+        revision: 1,
+        product_name: '达多多无链接针织衫',
+        product_cart: {
+          platform: 'daduoduo',
+          platform_label: '达多多',
+          product_id: '9988776655',
+          promotion_url: '',
+          matched_title: '达多多无链接针织衫',
+        },
+        title_suggestions: [],
+        title_suggestions_updated: null,
+        monitor_id: 'mon_1',
+        monitor_name: '小美直播间',
+        cover_id: null,
+        cover_url: null,
+        cover_path: null,
+        draft_duration_us: 15_000_000,
+        matched_account_id: 'acc_main',
+        matched_account_name: '女装主号',
+        matched_account_color: '#3b82f6',
+        candidate_account_ids: ['acc_main'],
+        account_match_source: 'monitor',
+        status: 'pending',
+        reexported_after_publish: false,
+        published_account_id: null,
+        published_account_name: null,
+        published_account_color: null,
+        published_at: null,
+      },
+      {
+        file_key: 'c:\\exports\\dc_xd_1_r1_1003.mp4',
+        path: 'C:\\Exports\\DC_xd_1_r1_1003.mp4',
+        filename: 'DC_xd_1_r1_1003.mp4',
+        relative_path: 'DC_xd_1_r1_1003.mp4',
+        size_bytes: 9_000_000,
+        modified_at: 1700000700,
+        folder_id: 'dir_1',
+        folder_name: '剪映导出',
+        matched_draft: true,
+        draft_name: 'DC_xd_1_r1_1003',
+        asset_id: 'asset_xd',
+        plan_id: 'plan_xd',
+        revision: 1,
+        product_name: '星斗暖绒羽绒服',
+        product_cart: {
+          platform: 'xingdou',
+          platform_label: '星斗',
+          product_id: '3856916484282515765',
+          promotion_url: '',
+          matched_title: '星斗暖绒羽绒服',
+        },
+        title_suggestions: [],
+        title_suggestions_updated: null,
+        monitor_id: 'mon_1',
+        monitor_name: '小美直播间',
+        cover_id: null,
+        cover_url: null,
+        cover_path: null,
+        draft_duration_us: 25_000_000,
+        matched_account_id: 'acc_main',
+        matched_account_name: '女装主号',
+        matched_account_color: '#3b82f6',
+        candidate_account_ids: ['acc_main'],
+        account_match_source: 'monitor',
+        status: 'pending',
+        reexported_after_publish: false,
+        published_account_id: null,
+        published_account_name: null,
+        published_account_color: null,
+        published_at: null,
+      },
+      {
         file_key: 'c:\\exports\\plain.mp4',
         path: 'C:\\Exports\\plain.mp4',
         filename: 'plain.mp4',
@@ -266,8 +350,14 @@ async function verifyAssistantSidebar() {
   })
   const overview = makeOverview()
   let titleResponseQueue = []
+  let linkResponseQueue = []
   respond = (url, options) => {
     if (url.endsWith('/publish/overview')) return overview
+    if (url.endsWith('/publish/videos/product-link') && options.method === 'POST') {
+      const next = linkResponseQueue.shift()
+      assert.ok(next, 'Unexpected product-link call')
+      return typeof next === 'function' ? next(options) : next
+    }
     if (url.endsWith('/publish/videos/title-suggestions') && options.method === 'POST') {
       const next = titleResponseQueue.shift()
       assert.ok(next, 'Unexpected title-suggestions call')
@@ -281,22 +371,35 @@ async function verifyAssistantSidebar() {
     initialVideoKey: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
   })
   try {
-    // 1. Cart info rendering & copy actions
+    // 1. Cart info rendering & copy actions when promotion_url is present
     const cartSection = all(mounted.root, el => el.props['aria-label'] === '挂车商品信息')[0]
     assert.ok(cartSection, 'Cart section should render when product_cart exists')
     assert.ok(text(cartSection).includes('星动力'))
-    assert.ok(text(cartSection).includes('3855794617198969469'))
+    assert.ok(text(cartSection).includes('商品链接'))
+    assert.equal(button(cartSection, '复制商品 ID'), undefined, 'Product ID copy button is replaced by product link copy when promotion_url exists')
 
-    await click(button(cartSection, '复制商品 ID'))
-    assert.equal(copied.at(-1), '3855794617198969469')
-    assert.ok(text(mounted.root).includes('已复制商品 ID'))
-
-    await click(button(cartSection, '复制推广链接'))
+    await click(button(cartSection, '复制商品链接'))
     assert.equal(
       copied.at(-1),
       'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469',
     )
-    assert.ok(text(mounted.root).includes('已复制推广链接'))
+    assert.ok(text(mounted.root).includes('已复制商品链接'))
+
+    // Refresh button forces refresh=true on product-link endpoint
+    const refreshedUrl = 'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469&ins_activity_param=fresh'
+    linkResponseQueue.push({
+      file_key: 'c:\\exports\\dc_a1_p1_r2_1001.mp4',
+      product_cart: {
+        ...overview.videos[0].product_cart,
+        promotion_url: refreshedUrl,
+      },
+      cached: false,
+    })
+    await click(button(cartSection, '刷新商品链接'))
+    const refreshLinkCall = calls.filter(c => c.url.endsWith('/publish/videos/product-link')).at(-1)
+    assert.deepEqual(refreshLinkCall.body, { path: 'C:\\Exports\\DC_a1_p1_r2_1001.mp4', refresh: true })
+    await click(button(cartSection, '复制商品链接'))
+    assert.equal(copied.at(-1), refreshedUrl)
 
     // 2. AI title generation (loading state + render + copy title + copy full text)
     const titleSection = all(mounted.root, el => el.props['aria-label'] === '推荐标题与话题')[0]
@@ -360,8 +463,36 @@ async function verifyAssistantSidebar() {
     await click(button(titleSection, '重新生成'))
     assert.ok(text(mounted.root).includes('前往「云端设置」'))
 
-    // 5. Switching to a video without product_cart hides cart section
+    // 5. Switching to Daduoduo video (no promotion_url) keeps product ID display without calling product-link
     const videoSelect = all(mounted.root, el => el.type === 'select')[0]
+    const linkCallsBeforeDdd = calls.filter(c => c.url.endsWith('/publish/videos/product-link')).length
+    videoSelect.props['onUpdate:modelValue']('c:\\exports\\dc_ddd_1_r1_1002.mp4')
+    await settle()
+    assert.equal(calls.filter(c => c.url.endsWith('/publish/videos/product-link')).length, linkCallsBeforeDdd)
+    const dddCartSection = all(mounted.root, el => el.props['aria-label'] === '挂车商品信息')[0]
+    assert.ok(text(dddCartSection).includes('达多多'))
+    assert.ok(text(dddCartSection).includes('9988776655'))
+    assert.equal(button(dddCartSection, '刷新商品链接'), undefined)
+    await click(button(dddCartSection, '复制商品 ID'))
+    assert.equal(copied.at(-1), '9988776655')
+
+    // 6. Switching to uncached Xingdou video auto-resolves promotion_url and upgrades to 复制商品链接
+    const xdResolvedUrl = 'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3856916484282515765&ins_activity_param=auto'
+    linkResponseQueue.push({
+      file_key: 'c:\\exports\\dc_xd_1_r1_1003.mp4',
+      product_cart: {
+        ...overview.videos[2].product_cart,
+        promotion_url: xdResolvedUrl,
+      },
+      cached: false,
+    })
+    videoSelect.props['onUpdate:modelValue']('c:\\exports\\dc_xd_1_r1_1003.mp4')
+    await settle()
+    const xdCartSection = all(mounted.root, el => el.props['aria-label'] === '挂车商品信息')[0]
+    await click(button(xdCartSection, '复制商品链接'))
+    assert.equal(copied.at(-1), xdResolvedUrl)
+
+    // 7. Switching to a video without product_cart hides cart section
     videoSelect.props['onUpdate:modelValue']('c:\\exports\\plain.mp4')
     await settle()
     assert.equal(all(mounted.root, el => el.props['aria-label'] === '挂车商品信息').length, 0)
@@ -385,14 +516,21 @@ async function verifyMainPublishList() {
   const mounted = await mount('views/DouyinPublishView.vue')
   try {
     const rows = all(mounted.root, el => el.type === 'li' && el.props.class === 'publish-video-row')
-    assert.equal(rows.length, 2)
-    assert.ok(text(rows[0]).includes('3855794617198969469'))
-    assert.ok(!text(rows[1]).includes('商品 ID：'))
+    assert.equal(rows.length, 4)
+    assert.ok(text(rows[0]).includes('商品链接：'))
+    assert.ok(text(rows[1]).includes('9988776655'))
+    assert.ok(!text(rows[3]).includes('商品 ID：'))
 
-    const copyIdBtn = button(rows[0], '复制商品 ID')
-    assert.ok(copyIdBtn, 'Main publish row should have quick copy product ID button')
+    const copyLinkBtn = button(rows[0], '复制商品链接')
+    assert.ok(copyLinkBtn, 'Main publish row with promotion_url should copy product link')
+    await click(copyLinkBtn)
+    assert.equal(copied.at(-1), 'https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3855794617198969469')
+    assert.ok(mounted.session.message.includes('已复制商品链接'))
+
+    const copyIdBtn = button(rows[1], '复制商品 ID')
+    assert.ok(copyIdBtn, 'Main publish row without promotion_url should keep quick copy product ID button')
     await click(copyIdBtn)
-    assert.equal(copied.at(-1), '3855794617198969469')
+    assert.equal(copied.at(-1), '9988776655')
     assert.ok(mounted.session.message.includes('已复制商品 ID'))
   } finally {
     mounted.app.unmount()

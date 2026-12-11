@@ -223,4 +223,9 @@ export const publishApi = {
     api<{ opened: boolean; path: string }>('/publish/videos/open', 'POST', { path, reveal }),
   generateTitleSuggestions: (path: string, refresh = false) =>
     api<PublishTitleSuggestionsResponse>('/publish/videos/title-suggestions', 'POST', { path, refresh }),
+  resolveProductLink: (path: string, refresh = false) =>
+    api<{ file_key: string; product_cart: PublishProductCart | null; cached: boolean }>('/publish/videos/product-link', 'POST', {
+      path,
+      refresh,
+    }),
 }

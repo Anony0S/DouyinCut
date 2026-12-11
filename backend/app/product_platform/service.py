@@ -219,6 +219,27 @@ class ProductPlatformService:
             self._save_config({**config, "last_validated_at": time.time()})
             return {"added": True}
 
+    def product_promotion_url(self, platform_product_id: str, *, expected_xd_id: str | None = None) -> tuple[str | None, str]:
+        target_pid = str(platform_product_id or "").strip()
+        if not target_pid:
+            return None, ""
+        with self._lock:
+            config = self._config()
+            token = read_secret(TOKEN_KEY)
+            main_ip_id = str(config.get("main_ip_id") or "").strip()
+            if not token or not config.get("logged_in") or not main_ip_id:
+                return None, main_ip_id
+            client = ProductPlatformClient(token)
+            try:
+                url = client.product_promotion_url(target_pid, main_ip_id, expected_xd_id=expected_xd_id)
+            except ProductPlatformError as exc:
+                logger.debug("星斗商品推广链接按需查询失败 (%s): %s", exc.status, exc)
+                return None, main_ip_id
+            finally:
+                client.close()
+            cleaned = (url.strip() or None) if isinstance(url, str) else None
+            return cleaned, main_ip_id
+
     def product_images(self, platform_product_id: str):
         with self._lock:
             config = self._config()

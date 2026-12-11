@@ -611,6 +611,128 @@ class DouyinPublishTests(unittest.TestCase):
                 ["#春季新品", "#显瘦穿搭", "#法式连衣裙"],
             )
 
+    def test_resolve_video_product_link_fetches_caches_refreshes_and_skips_daduoduo(self):
+        self._seed_monitor("live_xd_link", "星斗主播")
+        self._seed_monitor("live_ddd_link", "达多多主播")
+        draft_xd = "DC_xdlnk1_111111_r2_4001"
+        draft_ddd = "DC_ddlnk2_222222_r2_4002"
+        self._seed_jianying_project(
+            asset_id="asset_xd_link", monitor_id="live_xd_link", product_name="暖绒小蛮腰羽绒服", draft_name=draft_xd, with_cover=False,
+        )
+        self._seed_jianying_project(
+            asset_id="asset_ddd_link", monitor_id="live_ddd_link", product_name="达多多针织衫", draft_name=draft_ddd, with_cover=False,
+        )
+        now = time.time()
+        with self.store.connection() as conn:
+            conn.execute(
+                "INSERT INTO live_room_platforms (monitor_id, binding_id, body) VALUES (?, ?, ?)",
+                ("live_xd_link", "bind_xd_link", json.dumps({"platform": "xingdou", "ip_id": ""})),
+            )
+            conn.execute(
+                "INSERT INTO live_room_platforms (monitor_id, binding_id, body) VALUES (?, ?, ?)",
+                ("live_ddd_link", "bind_ddd_link", json.dumps({"platform": "daduoduo", "ip_id": "ddd_ip_2"})),
+            )
+            conn.execute(
+                "INSERT INTO live_platform_product_cache "
+                "(monitor_id, platform, scope_key, query_key, state, match_kind, stock, matched_title, "
+                "platform_product_id, error, checked_at) "
+                "VALUES (?, 'xingdou', '1215', ?, 'available', 'exact_title', '300', ?, ?, '', ?)",
+                ("live_xd_link", "暖绒小蛮腰羽绒服", "独束暖绒小蛮腰羽绒服", "3856916484282515765", now),
+            )
+            conn.execute(
+                "INSERT INTO daduoduo_catalogs (binding_id, products, synced_at) VALUES (?, ?, ?)",
+                ("bind_ddd_link", json.dumps([
+                    {"id": "ddd_1", "platform_product_id": "99001122", "title": "达多多针织衫", "stock": 20},
+                ], ensure_ascii=False), now),
+            )
+        self.store.put("config", {
+            "id": "product_platform", "logged_in": True, "main_ip_id": "1215", "main_ip_name": "独束官方旗舰店",
+            "scopes": [{"id": "1215", "name": "独束官方旗舰店"}],
+        })
+
+        export_dir = self.root / "link_exports"
+        export_dir.mkdir()
+        xd_video = export_dir / f"{draft_xd}.mp4"
+        ddd_video = export_dir / f"{draft_ddd}.mp4"
+        xd_video.write_bytes(b"xd-link-video")
+        ddd_video.write_bytes(b"ddd-link-video")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/publish/folders",
+                headers=self.headers,
+                json={"path": str(export_dir), "name": "链接测试目录"},
+            ).status_code,
+            201,
+        )
+
+        # Reject unmanaged path
+        outside = self.root / "outside_link.mp4"
+        outside.write_bytes(b"outside")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/publish/videos/product-link",
+                headers=self.headers,
+                json={"path": str(outside), "refresh": False},
+            ).status_code,
+            400,
+        )
+
+        url_v1 = "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3856916484282515765&ins_activity_param=v1"
+        url_v2 = "https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3856916484282515765&ins_activity_param=v2"
+        with patch.object(
+            self.app.state.product_platform,
+            "product_promotion_url",
+            side_effect=[(url_v1, "1215"), (url_v2, "1215")],
+        ) as mock_fetch:
+            # First call resolves live and persists in platform_product_links
+            first = self.client.post(
+                "/api/v1/publish/videos/product-link",
+                headers=self.headers,
+                json={"path": str(xd_video), "refresh": False},
+            )
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertFalse(first.json()["cached"])
+            self.assertEqual(first.json()["product_cart"]["promotion_url"], url_v1)
+            self.assertEqual(mock_fetch.call_count, 1)
+
+            # Overview now directly includes the cached promotion_url without extra calls
+            overview = self.client.get("/api/v1/publish/overview", headers=self.headers).json()
+            by_name = {item["filename"]: item for item in overview["videos"]}
+            self.assertEqual(by_name[f"{draft_xd}.mp4"]["product_cart"]["promotion_url"], url_v1)
+
+            # Second non-refresh call hits cache
+            second = self.client.post(
+                "/api/v1/publish/videos/product-link",
+                headers=self.headers,
+                json={"path": str(xd_video), "refresh": False},
+            )
+            self.assertEqual(second.status_code, 200)
+            self.assertTrue(second.json()["cached"])
+            self.assertEqual(second.json()["product_cart"]["promotion_url"], url_v1)
+            self.assertEqual(mock_fetch.call_count, 1)
+
+            # Refresh=True forces upstream fetch and updates cache
+            refreshed = self.client.post(
+                "/api/v1/publish/videos/product-link",
+                headers=self.headers,
+                json={"path": str(xd_video), "refresh": True},
+            )
+            self.assertEqual(refreshed.status_code, 200)
+            self.assertFalse(refreshed.json()["cached"])
+            self.assertEqual(refreshed.json()["product_cart"]["promotion_url"], url_v2)
+            self.assertEqual(mock_fetch.call_count, 2)
+
+            # Daduoduo stays untouched with empty promotion_url and zero platform lookups
+            ddd_res = self.client.post(
+                "/api/v1/publish/videos/product-link",
+                headers=self.headers,
+                json={"path": str(ddd_video), "refresh": True},
+            )
+            self.assertEqual(ddd_res.status_code, 200)
+            self.assertEqual(ddd_res.json()["product_cart"]["product_id"], "99001122")
+            self.assertEqual(ddd_res.json()["product_cart"]["promotion_url"], "")
+            self.assertEqual(mock_fetch.call_count, 2)
+
     def test_title_suggestions_transcript_fallback_and_default_cache_schema(self):
         # Default live_platform_product_cache schema (no promotion_url column) + transcript fallback when plan has no subtitles
         self._seed_monitor("live_xd", "星斗主播")

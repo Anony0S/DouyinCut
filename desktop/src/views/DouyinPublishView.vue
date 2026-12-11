@@ -683,14 +683,29 @@ onUnmounted(() => {
                 <div class="publish-video-meta">
                   <span v-if="video.monitor_name">主播：{{ video.monitor_name }}</span>
                   <span
-                    v-if="video.product_cart?.product_id"
+                    v-if="video.product_cart?.promotion_url"
+                    class="publish-cart-id-chip"
+                    :title="`${video.product_cart.platform_label || '挂车'}商品链接：${video.product_cart.promotion_url}`">
+                    <span>商品链接：</span>
+                    <code class="font-mono publish-cart-id-code">{{ video.product_cart.promotion_url }}</code>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0 shrink-0"
+                      title="复制商品链接"
+                      aria-label="复制商品链接"
+                      @click="copyText(video.product_cart.promotion_url, '商品链接')">
+                      <LiveIcon name="copy" class="size-3" />
+                    </button>
+                  </span>
+                  <span
+                    v-else-if="video.product_cart?.product_id"
                     class="publish-cart-id-chip"
                     :title="`${video.product_cart.platform_label || '挂车'}商品 ID：${video.product_cart.product_id}`">
                     <span>商品 ID：</span>
                     <code class="font-mono publish-cart-id-code">{{ video.product_cart.product_id }}</code>
                     <button
                       type="button"
-                      class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0"
+                      class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0 shrink-0"
                       title="复制商品 ID"
                       aria-label="复制商品 ID"
                       @click="copyText(video.product_cart.product_id, '商品 ID')">
@@ -717,8 +732,8 @@ onUnmounted(() => {
                   <button v-if="video.product_name" type="button" class="btn btn-xs btn-ghost" @click="copyText(video.product_name, '商品名称')">
                     <LiveIcon name="copy" class="size-3.5" />复制商品名
                   </button>
-                  <button v-if="video.product_cart?.promotion_url" type="button" class="btn btn-xs btn-ghost" @click="copyText(video.product_cart.promotion_url, '推广链接')">
-                    <LiveIcon name="copy" class="size-3.5" />复制推广链接
+                  <button v-if="video.product_cart?.promotion_url" type="button" class="btn btn-xs btn-ghost" @click="copyText(video.product_cart.promotion_url, '商品链接')">
+                    <LiveIcon name="copy" class="size-3.5" />复制商品链接
                   </button>
                   <button type="button" class="btn btn-xs btn-ghost" @click="copyText(video.path, '视频路径')">
                     <LiveIcon name="copy" class="size-3.5" />复制视频路径

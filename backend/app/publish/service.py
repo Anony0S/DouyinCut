@@ -15,7 +15,13 @@ from pydantic import Field
 from ..ai.providers import CloudConfig, ProviderError, cloud_json, model_api_key
 from ..core.domain import Model
 from ..core.storage import Store
-from ..product_platform.availability import MIN_CONTAINS_MATCH_LEN, current_xingdou_scope, match_platform_product
+from ..product_platform.availability import (
+    MIN_CONTAINS_MATCH_LEN,
+    current_xingdou_scope,
+    match_platform_product,
+    save_platform_product_links,
+)
+from ..product_platform.client import ProductPlatformError
 from ..product_platform.daduoduo import search_text
 
 _VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".m4v"})
@@ -124,6 +130,11 @@ class PublishVideoOpenRequest(Model):
 
 
 class PublishTitleSuggestionsRequest(Model):
+    path: str = Field(min_length=1, max_length=32767)
+    refresh: bool = False
+
+
+class PublishProductLinkRequest(Model):
     path: str = Field(min_length=1, max_length=32767)
     refresh: bool = False
 
@@ -289,6 +300,14 @@ class PublishStore:
                     file_key TEXT PRIMARY KEY,
                     suggestions_json TEXT NOT NULL,
                     updated REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS platform_product_links (
+                    platform TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    platform_product_id TEXT NOT NULL,
+                    promotion_url TEXT NOT NULL,
+                    updated REAL NOT NULL,
+                    PRIMARY KEY(platform, scope_key, platform_product_id)
                 );
             """)
             account_cols = {row["name"] for row in conn.execute("PRAGMA table_info(publish_accounts)").fetchall()}
@@ -749,6 +768,19 @@ class PublishStore:
                     "checked_at": float(row["checked_at"] or 0.0),
                 })
 
+        product_links: dict[tuple[str, str, str], str] = {}
+        for row in self._safe_fetchall(
+            conn,
+            "SELECT platform, scope_key, platform_product_id, promotion_url "
+            "FROM platform_product_links ORDER BY updated DESC",
+        ):
+            plat = str(row["platform"] or "").strip()
+            scope = str(row["scope_key"] or "").strip()
+            pid = str(row["platform_product_id"] or "").strip()
+            url = str(row["promotion_url"] or "").strip()
+            if plat and scope and pid and url.startswith("https://"):
+                product_links.setdefault((plat, scope, pid), url)
+
         try:
             xingdou_scope = current_xingdou_scope(conn)
         except sqlite3.OperationalError:
@@ -789,6 +821,7 @@ class PublishStore:
             "room_platforms": room_platforms,
             "daduoduo_catalogs": daduoduo_catalogs,
             "platform_cache_by_monitor": platform_cache_by_monitor,
+            "product_links": product_links,
             "xingdou_scope": xingdou_scope,
             "monitor_products": monitor_products,
         }
@@ -910,8 +943,15 @@ class PublishStore:
             )
             if matched_row is not None:
                 pid = matched_row["platform_product_id"] or clip_promo_id
-                promo_url = matched_row["promotion_url"]
                 plat = matched_row["platform"] if matched_row["platform"] in _PLATFORM_LABELS else None
+                product_links = cart_ctx.get("product_links") or {}
+                promo_url = matched_row["promotion_url"]
+                if not promo_url and plat and pid:
+                    promo_url = product_links.get((plat, matched_row["scope_key"], pid), "")
+                    if not promo_url and preferred_platform == plat:
+                        p_scope = binding["ip_id"] if plat == "xingdongli" else cart_ctx["xingdou_scope"]
+                        if p_scope:
+                            promo_url = product_links.get((plat, p_scope, pid), "")
                 matched_title = matched_row["matched_title"] or clip_product_name or clean_product_name
                 if pid or promo_url:
                     return {
@@ -923,6 +963,18 @@ class PublishStore:
                     }
 
         if clip_promo_id:
+            if binding and binding["platform"] in ("xingdou", "xingdongli"):
+                b_plat = binding["platform"]
+                b_scope = binding["ip_id"] if b_plat == "xingdongli" else cart_ctx["xingdou_scope"]
+                cached_url = (cart_ctx.get("product_links") or {}).get((b_plat, b_scope, clip_promo_id), "") if b_scope else ""
+                if cached_url:
+                    return {
+                        "platform": b_plat,
+                        "platform_label": _PLATFORM_LABELS[b_plat],
+                        "product_id": clip_promo_id,
+                        "promotion_url": cached_url,
+                        "matched_title": clip_product_name or clean_product_name,
+                    }
             return {
                 "platform": "douyin_live",
                 "platform_label": _PLATFORM_LABELS["douyin_live"],
@@ -1123,6 +1175,118 @@ class PublishStore:
             "updated": now,
             "cached": False,
         }
+
+    def resolve_video_product_link(
+        self,
+        video_path: str,
+        *,
+        product_platform,
+        xingdongli,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        resolved = self._validate_managed_video_path(video_path)
+        file_key = _norm_key(resolved)
+
+        with self.store.connection() as conn:
+            monitors_map = self._monitors_map(conn)
+            draft_index = self._load_draft_index(conn, monitors_map)
+            cart_ctx = self._load_cart_context(conn)
+        folders = self.list_folders()
+
+        matched_folder = None
+        for folder in folders:
+            try:
+                resolved.relative_to(Path(folder["path"]).resolve())
+                matched_folder = folder
+                break
+            except (ValueError, OSError):
+                continue
+
+        draft_match = _DRAFT_NAME_RE.search(resolved.stem)
+        draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else None
+        asset_id = (draft_info or {}).get("asset_id")
+        product_name = (draft_info or {}).get("product_name")
+        monitor_id = (
+            (draft_info or {}).get("source_monitor_id")
+            or (matched_folder["default_monitor_id"] if matched_folder else None)
+        )
+
+        product_cart = self._resolve_product_cart(
+            cart_ctx,
+            asset_id=asset_id,
+            monitor_id=monitor_id,
+            product_name=product_name,
+        )
+        if product_cart is None:
+            return {"file_key": file_key, "product_cart": None, "cached": False}
+        if not refresh and product_cart.get("promotion_url"):
+            return {"file_key": file_key, "product_cart": product_cart, "cached": True}
+
+        clip = cart_ctx["clip_by_asset"].get(asset_id) if asset_id else None
+        eff_monitor_id = monitor_id or (clip["monitor_id"] if clip else "") or None
+        binding = cart_ctx["room_platforms"].get(eff_monitor_id) if eff_monitor_id else None
+        target_platform = (
+            binding["platform"]
+            if binding and binding["platform"] in ("xingdou", "xingdongli")
+            else (product_cart["platform"] if product_cart["platform"] in ("xingdou", "xingdongli") else None)
+        )
+        if target_platform not in ("xingdou", "xingdongli"):
+            return {"file_key": file_key, "product_cart": product_cart, "cached": False}
+
+        pid = str(product_cart.get("product_id") or "").strip()
+        resolved_url = ""
+        resolved_scope = ""
+        resolved_pid = pid
+        resolved_title = str(product_cart.get("matched_title") or product_name or "").strip()
+
+        if target_platform == "xingdou" and product_platform is not None:
+            if pid:
+                url, scope_key = product_platform.product_promotion_url(pid)
+                if url:
+                    resolved_url = url
+                    resolved_scope = scope_key
+        elif target_platform == "xingdongli" and xingdongli is not None and binding and binding.get("ip_id"):
+            ip_id = str(binding["ip_id"]).strip()
+            if ip_id:
+                candidates: list[str] = []
+                for term in (pid, resolved_title, str(product_name or "").strip()):
+                    if term and term not in candidates:
+                        candidates.append(term)
+                for keyword in candidates:
+                    try:
+                        search_res = xingdongli.search(ip_id, keyword, 0)
+                    except ProductPlatformError:
+                        break
+                    products = search_res.get("products") or []
+                    save_platform_product_links(self.store, "xingdongli", ip_id, products)
+                    matched, _ = match_platform_product(
+                        products,
+                        promotion_id=pid,
+                        product_name=resolved_title or str(product_name or ""),
+                    )
+                    if matched and matched.get("promotion_url"):
+                        resolved_url = str(matched["promotion_url"]).strip()
+                        resolved_scope = ip_id
+                        resolved_pid = str(matched.get("platform_product_id") or pid).strip()
+                        resolved_title = str(matched.get("title") or resolved_title).strip()
+                        break
+
+        if resolved_url and resolved_scope and resolved_pid:
+            save_platform_product_links(
+                self.store,
+                target_platform,
+                resolved_scope,
+                [{"platform_product_id": resolved_pid, "promotion_url": resolved_url}],
+            )
+            product_cart = {
+                **product_cart,
+                "platform": target_platform,
+                "platform_label": _PLATFORM_LABELS[target_platform],
+                "product_id": resolved_pid,
+                "promotion_url": resolved_url,
+                "matched_title": resolved_title or product_cart["matched_title"],
+            }
+        return {"file_key": file_key, "product_cart": product_cart, "cached": False}
 
     def _scan_dir_videos(self, root: Path) -> list[Path]:
         found: list[Path] = []

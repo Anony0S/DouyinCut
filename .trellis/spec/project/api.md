@@ -83,6 +83,7 @@
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
 | `GET /publish/overview` | 扫描已配置的剪映成片导出目录并返回账号列表、目录列表（含可访问状态与数量）、可用直播间及视频列表（含草稿反查结果、自动匹配账号、封面地址、纯本地反查的挂车商品信息 `product_cart`、已缓存的推荐标题与话题 `title_suggestions` 与发布状态） |
 | `POST /publish/videos/title-suggestions` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先复用本机缓存，按需基于关联方案字幕 / 转写口播与商品名调用当前已配置文本模型生成最多 3 条抖音标题与 `#` 规范化话题并缓存返回；未配置文本模型返回 400 |
+| `POST /publish/videos/product-link` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先返回本地 `platform_product_links` 缓存的挂车商品链接；缺失或 `refresh=true` 时按直播间绑定对星斗 / 星动力按需实时查询并更新本地缓存（达多多或未绑定直接返回原挂车信息不发外网请求） |
 | `POST /publish/accounts`、`PATCH/DELETE /publish/accounts/{id}` | 新增、修改或删除抖音发布账号（备注名、专属标识颜色 `color` 与关联直播间 `monitor_ids`） |
 | `POST /publish/folders`、`PATCH/DELETE /publish/folders/{id}` | 新增、修改或移除剪映成片导出扫描目录（绝对路径、别名、可选默认主播与默认抖音号；移除不删除磁盘文件） |
 | `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内视频的 `pending` / `published` 状态（记录发布账号、颜色与文件大小/修改时间用于检测重导出），或在 Windows 资源管理器选中 / 打开该视频文件 |

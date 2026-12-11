@@ -268,6 +268,43 @@ def _resolve_cached(
     return result
 
 
+def save_platform_product_links(
+    store,
+    platform: str,
+    scope_key: str,
+    products: list[dict[str, Any]],
+) -> None:
+    if platform not in ("xingdou", "xingdongli") or not scope_key or not products:
+        return
+    rows: list[tuple[str, str, str, str, float]] = []
+    now = time.time()
+    for item in products:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("platform_product_id") or "").strip()
+        url = str(item.get("promotion_url") or "").strip()
+        if pid and url.startswith("https://"):
+            rows.append((platform, scope_key, pid, url, now))
+    if not rows:
+        return
+    with store.connection() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS platform_product_links ("
+            "platform TEXT NOT NULL, scope_key TEXT NOT NULL, "
+            "platform_product_id TEXT NOT NULL, promotion_url TEXT NOT NULL, "
+            "updated REAL NOT NULL, "
+            "PRIMARY KEY(platform, scope_key, platform_product_id))"
+        )
+        conn.executemany(
+            "INSERT INTO platform_product_links "
+            "(platform, scope_key, platform_product_id, promotion_url, updated) "
+            "VALUES (?,?,?,?,?) "
+            "ON CONFLICT(platform, scope_key, platform_product_id) DO UPDATE SET "
+            "promotion_url=excluded.promotion_url, updated=excluded.updated",
+            rows,
+        )
+
+
 def save_availability_cache(
     store,
     monitor_id: str,
@@ -349,6 +386,7 @@ def check_online_product(
         promotion_id=promotion_id,
         product_name=keyword,
     )
+    save_platform_product_links(store, platform, scope_key, products)
     save_availability_cache(store, monitor_id, platform, scope_key, keyword, record)
     return record
 
@@ -481,6 +519,7 @@ class SessionProductAvailabilityChecker:
             promotion_id=promotion_id,
             product_name=keyword.strip(),
         )
+        save_platform_product_links(self.store, platform, scope_key, products)
         save_availability_cache(self.store, monitor_id, platform, scope_key, keyword.strip(), record)
 
     def _binding_still_matches(self, monitor_id: str, platform: str, scope_key: str) -> bool:

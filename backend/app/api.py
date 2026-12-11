@@ -47,7 +47,10 @@ from .integrations.jianying import (JianyingSubtitleStyle, draft_root, jianying_
 from .live_monitoring import (LiveClipOpen, LiveCrossSessionMerge, LivePeriodSplit, LiveProductMerge, LiveMonitorRequest,
                               LiveMonitorSettings, LiveRecordingAction, LiveStore)
 from .product_platform import ProductPlatformService
-from .product_platform.availability import SessionProductAvailabilityChecker
+from .product_platform.availability import (
+    SessionProductAvailabilityChecker,
+    save_platform_product_links,
+)
 from .product_platform.client import ProductPlatformError
 from .product_platform.daduoduo import DaduoduoCatalog
 from .product_platform.xingdongli import PRODUCT_IMAGE_HOSTS as XINGDONGLI_IMAGE_HOSTS, XingdongliService
@@ -473,6 +476,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise HTTPException(422, "商品名称不能为空")
         if platform == "xingdongli":
             result = xingdongli.search(binding["ip_id"], body.keyword, body.start, body.sort_type, body.sort_order)
+            save_platform_product_links(store, "xingdongli", binding["ip_id"], result["products"])
             if body.monitor_id is not None and body.keyword and body.start == 0:
                 availability.record_search_result(
                     body.monitor_id, "xingdongli", binding["ip_id"], body.keyword, result["products"]
@@ -503,13 +507,22 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             products, scope_name, main_ip_id = app.state.product_platform.search_items(
                 body.keyword, include_promotion_url=True
             )
+            save_platform_product_links(store, "xingdou", main_ip_id, products)
             availability.record_search_result(body.monitor_id, "xingdou", main_ip_id, body.keyword, products)
             return {
                 "product": products[0] if products else None,
                 "scope_name": scope_name,
                 "can_add_to_showcase": True,
             }
-        return {**app.state.product_platform.search(body.keyword), "can_add_to_showcase": True}
+        products, scope_name, main_ip_id = app.state.product_platform.search_items(
+            body.keyword, include_promotion_url=True
+        )
+        save_platform_product_links(store, "xingdou", main_ip_id, products)
+        return {
+            "product": products[0] if products else None,
+            "scope_name": scope_name,
+            "can_add_to_showcase": True,
+        }
 
     @app.post("/api/v1/product-platform/products/images")
     def product_platform_product_images(body: ProductImagesRequest):
@@ -1421,12 +1434,24 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
-    from .publish.service import PublishTitleSuggestionsRequest
+    from .publish.service import PublishProductLinkRequest, PublishTitleSuggestionsRequest
 
     @app.post("/api/v1/publish/videos/title-suggestions")
     def generate_publish_title_suggestions(body: PublishTitleSuggestionsRequest):
         try:
             return publish_store.generate_title_suggestions(body.path, refresh=body.refresh)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.post("/api/v1/publish/videos/product-link")
+    def resolve_publish_video_product_link(body: PublishProductLinkRequest):
+        try:
+            return publish_store.resolve_video_product_link(
+                body.path,
+                product_platform=app.state.product_platform,
+                xingdongli=xingdongli,
+                refresh=body.refresh,
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
 

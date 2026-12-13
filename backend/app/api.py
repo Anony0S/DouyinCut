@@ -38,7 +38,7 @@ from .projects.cover_prompts import CoverPromptDraft, change_cover_prompt, list_
 from .projects.editing_prompts import (EditingPromptDraft, change_editing_prompt, list_editing_prompts,
                                        set_default_editing_prompt)
 from .projects.service import (WorkspaceLayout, workspace_layout, save_workspace_layout, ProjectDraft,
-                               delete_plan, delete_project, job_summary, job_status_revision, list_jobs_enriched,
+                               delete_plan, delete_project, job_summary, job_event_snapshot, list_jobs_enriched,
                                project_detail, project_list, save_draft)
 from .projects.plan_editing import prepare_plan_for_save
 from .integrations.jianying import (JianyingSubtitleStyle, draft_root, jianying_drafts_status,
@@ -1466,21 +1466,18 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
                 shutdown_waiters.append((loop, stop_event))
             try:
                 previous = None
-                previous_status_revision = await asyncio.to_thread(job_status_revision, store)
                 while not shutdown_flag.is_set() and not await request.is_disconnected():
                     if await asyncio.to_thread(store.is_shutting_down):
                         break
-                    snapshot = await asyncio.to_thread(job_summary, store)
-                    data = json.dumps(snapshot, ensure_ascii=False)
-                    if data != previous:
-                        yield f"event: jobs\ndata: {data}\n\n"
-                        previous = data
+                    snapshot = await asyncio.to_thread(job_event_snapshot, store, previous)
+                    changes = snapshot.changes_since(previous)
+                    if changes is not None:
+                        yield f"event: jobs\ndata: {json.dumps(changes, ensure_ascii=False)}\n\n"
                     else:
                         yield ": heartbeat\n\n"
-                    status_revision = await asyncio.to_thread(job_status_revision, store)
-                    if status_revision != previous_status_revision:
+                    if previous is not None and snapshot.revision != previous.revision:
                         yield "event: job-status-changed\ndata: {}\n\n"
-                    previous_status_revision = status_revision
+                    previous = snapshot
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=2)
                         break

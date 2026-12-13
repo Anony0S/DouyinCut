@@ -21,6 +21,7 @@ export const useJobsStore = defineStore('jobs', () => {
   const layoutLoaded = ref(false)
 
   let refreshing: Promise<void> | undefined
+  let refreshingClips: Promise<void> | undefined
   let appending: Promise<void> | undefined
   let failedOperation: 'refresh' | 'more' = 'refresh'
   let filterRevision = 0
@@ -46,7 +47,11 @@ export const useJobsStore = defineStore('jobs', () => {
     }
   }
 
-  async function refreshLiveClips() {
+  function refreshLiveClips() {
+    return refreshingClips ??= loadLiveClips().finally(() => { refreshingClips = undefined })
+  }
+
+  async function loadLiveClips() {
     try {
       const rows = await jobsApi.page(undefined, { scope: 'live_clips' })
       liveClipJobs.value = rows.filter(job =>
@@ -92,8 +97,16 @@ export const useJobsStore = defineStore('jobs', () => {
       } finally {
         if (rev === filterRevision) loading.value = false
       }
-    })().finally(() => { refreshing = undefined })
+    })().finally(() => { if (rev === filterRevision) refreshing = undefined })
     return refreshing
+  }
+
+  // An event may arrive while opening the drawer or changing scope. That
+  // request predates the change and cannot satisfy the final notification.
+  async function refreshVisible() {
+    const rev = filterRevision
+    if (refreshing) await refreshing
+    if (rev === filterRevision) await load()
   }
 
   function loadMore(): Promise<void> {
@@ -160,6 +173,6 @@ export const useJobsStore = defineStore('jobs', () => {
   return {
     jobs, liveClipJobs, loading, loadingMore, hasMore, initialized, loadError,
     scope, assetId, assetTitle, drawerOpen, pinned, layoutLoaded,
-    loadLayout, setPinned, refreshLiveClips, load, loadMore, setScope, focusProject, clearProjectFocus, retry,
+    loadLayout, setPinned, refreshLiveClips, refreshVisible, load, loadMore, setScope, focusProject, clearProjectFocus, retry,
   }
 })

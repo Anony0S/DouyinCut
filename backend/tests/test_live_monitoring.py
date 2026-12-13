@@ -1131,6 +1131,27 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertFalse(self.live.period_split_plan(self._period_id(session_id))["mapping_error"])
         self.assertEqual(self.live.request_period_product_clips(self._period_id(session_id), [])["state"], "queued")
 
+    def test_segment_scan_skips_stable_rows_and_preserves_concurrent_changes(self):
+        monitor, session, (first, second) = self._two_segment_session("scan-race")
+        worker = LiveMonitorWorker(self.settings, resolver=object())
+        with patch.object(worker.live, "upsert_segment") as upsert, \
+                patch.object(worker.live, "refresh_sealed_size") as refresh:
+            worker._scan_segments(monitor["id"], session, final=True)
+            upsert.assert_not_called()
+            refresh.assert_not_called()
+
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_segments SET status='importing',size_bytes=1 WHERE session_id=?", (session,))
+        stale = worker.live.session_segment_states(session)
+        self.live.retry_import(first)
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_segments SET status='deleted',size_bytes=0 WHERE id=?", (second,))
+        with patch.object(worker.live, "session_segment_states", return_value=stale):
+            worker._scan_segments(monitor["id"], session, final=True)
+        rows = {r["id"]: r for r in worker.live.session_segment_states(session).values()}
+        self.assertEqual((rows[first]["status"], rows[first]["size_bytes"]), ("completed", len(b"raw-recording")))
+        self.assertEqual((rows[second]["status"], rows[second]["size_bytes"]), ("deleted", 0))
+
     def test_segment_scanner_retries_duration_after_transient_probe_failure(self):
         monitor, session_id, (first, second) = self._two_segment_session("period-probe-retry")
         with self.store.connection() as conn:

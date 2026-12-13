@@ -489,3 +489,123 @@ Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-re
 ### Status
 
 [OK] **Completed**
+
+
+## Session 98: 0.24.0 第一阶段列表、空领取和 SSE 性能优化
+<!-- trellis-session: v=2 fp=20fc10e2d446fb2e -->
+
+**Date**: 2026-12-13
+**Task**: 0.24.0 第一阶段列表、空领取和 SSE 性能优化
+**Branch**: `kettu/douyincut-0240-1-backendappproject`
+
+### Summary
+
+按项目快照建立临时关联，复用搜索后状态计数。领取仍在 BEGIN IMMEDIATE 中执行，按租约、排队时间与未结束尝试查询。SSE 复用摘要，区分进度、状态和续租，合并在途刷新并保留最后一次通知。
+Topics: [.trellis/spec/project/api.md](../../spec/project/api.md), [.trellis/spec/project/tasks-security.md](../../spec/project/tasks-security.md)
+
+### Main Changes
+
+- 项目列表、Store.claim、任务事件与工作台刷新及其回归用例。Vite 代理上游断开时浏览器读取可能挂起，连续 20 秒未收到任何数据后取消读取并退避重连。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 临时 SQLite 每项 1 方案、3 任务，首页 500 项 3354→15 ms，1000 项 13936→25 ms，三万历史任务各槽空领取 133–169→2.7–3.3 ms。160 次差异对照一致，三槽 240 条任务无重复领取。
+- [OK] 相关后端 67 项通过。全量后端 534/536，前端 21/23，原版复现达多多 401、媒体测试临时库占用及 updates、delete-wiring 模拟缺失。Vue 构建和 cargo check 通过，Kettu 浏览器核对分页、草稿、进度、终态和断线重连。未验证真实云端、直播、剪映及原生闪烁。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 交 Kettu 独立审查，保留 Git 未提交变更。
+
+
+## Session 99: 第二阶段后台轮询优化与隔离对照
+<!-- trellis-session: v=2 fp=bc940cc751c23696 -->
+
+**Date**: 2026-12-13
+**Task**: 第二阶段后台轮询优化与隔离对照
+**Branch**: `kettu/douyincut-age`
+
+### Summary
+
+经用户授权在独立分支提交。9a6d0eb 上复现第一阶段 17 文件至 0ec2d0f，补丁 SHA-256 1421a94ebf99d00d5fb44cb17cbd30c678f8c73f99f78498985149d58a372d7a 与主目录前后相同。仅审查 0ec2d0f 之后的增量。
+Topics: [.trellis/spec/project/architecture.md](../../spec/project/architecture.md)
+
+### Main Changes
+
+- 分段按场次读取，封存大小条件更新。导入哈希限频查询控制字段，结束强制检查。封面维护待处理集合并定期重扫。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Windows 同机同脚本、临时 SQLite、合成文件，以下均为第一阶段→第二阶段。1/18/36 段每轮连接、SELECT、UPDATE 原为 2/3/1、36/54/18、72/108/36。静止均降至 1/1/0，七轮中位耗时 5.23→2.83、100.75→8.98、218.77→15.27 ms。尾段每轮增长 1 字节时均为 2/3/1，耗时 21.76→20.52、115.09→30.47、247.13→30.63 ms。
+- [OK] 256 MiB，模拟探测，完整 SHA-256 一致，五次哈希查询 64→3 次，中位总耗时 408.72→181.46 ms。首块检查后立即写入取消，从写入返回到抛出取消的中位数 6.62→92.00 ms，新版范围 80.71–95.88 ms，非硬性上界。
+- [OK] 500/1000 个完成草稿预热后五轮，非重扫轮标记读取 500/1000→0/0，中位耗时 62.58/116.25→2.95/3.15 ms。外部新增 1 个就绪草稿下轮即补图，读取 501/1001→1/1，单轮耗时 65.25/116.01→9.79/15.83 ms。
+- [OK] 相关后端 152 项和 12 子测试通过，随后补充的 2 项也通过。worker.py 索引原为 CRLF，按 git -c core.whitespace=cr-at-eol diff --check 检查。未接真实直播、云端或剪映应用。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 交独立审查，用户手验。
+
+
+## Session 100: 第三阶段长转写和视频耗时
+<!-- trellis-session: v=2 fp=07cafd92708dccc1 -->
+
+**Date**: 2026-12-13
+**Task**: 第三阶段长转写和视频耗时
+**Branch**: `kettu/douyincut-agentsmd`
+
+### Summary
+
+独立工作树复现 223d185，第三阶段保留为未暂存增量。工作台按可变行高渲染，视频任务按阶段汇总并发与缓存。测量方法与结果见验收主题，真实云端和 WebView2 未验。
+Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] pnpm build、roughcut/events/routing/logs 通过。uv pytest 后端 157 项及 58 子测试通过，线程异常按错误处理。Kettu 浏览器三档基准与合成试听通过交互检查。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 101: 长转写锚点和结算心跳竞态回归
+<!-- trellis-session: v=2 fp=2616a8de455d4af1 -->
+
+**Date**: 2026-12-13
+**Task**: 长转写锚点和结算心跳竞态回归
+**Branch**: `kettu/douyincut-agentsmd`
+
+### Summary
+
+二轮按独立审查复现两处竞态。Vue 重入测量使用待写滚动位置累计修正，心跳结束后按已提交结算状态记日志。三档复测与可复现入口见验收记录，未提交，待复审。
+Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Kettu 双向缩放偏移保持 −62 px，30 次向上滚动最大误差 1 px。前端构建和四组回归通过。uv pytest 161 项、58 个子测试通过，含四种结算状态的延迟续租。
+
+### Status
+
+[OK] **Completed**

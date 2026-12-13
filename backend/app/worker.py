@@ -9,11 +9,12 @@ import time
 from pathlib import Path
 
 from .core.config import Settings
+from .core.performance import Performance, attempt, current_performance
 from .core.domain import Asset, Candidate, Plan, Product, Transcript, new_id
 from .media.editing import build_plan, validate_plan
 from .media.exporting import export_plan
 from .media.processing import convert_to_mp4, import_asset
-from .core.storage import DATABASE_BUSY_MESSAGE, SessionStopping, Store, is_database_busy, retry_database_busy
+from .core.storage import DATABASE_BUSY_MESSAGE, LeaseLost, SessionStopping, Store, is_database_busy, retry_database_busy
 
 logger = logging.getLogger("douyincut.worker")
 CLOUD_JOB_KINDS = ("analyze", "cover")
@@ -33,15 +34,39 @@ class Context:
     def __init__(self, store: Store, job: dict, owner: str):
         self.store, self.job, self.owner = store, job, owner
         self.lost = False
+        self._next_hash_poll = 0.0
 
     def checkpoint(self):
         if self.lost:
             raise Cancelled("任务租约失效")
         state = retry_database_busy(self.store.job, self.job["id"])["state"]
+        self._check_state(state)
+
+    @staticmethod
+    def _check_state(state):
         if state == "pause_requested":
             raise Paused()
         if state == "cancel_requested":
             raise Cancelled()
+
+    def _import_control(self):
+        with self.store.connection() as conn:
+            return conn.execute("SELECT state,owner,lease FROM jobs WHERE id=?",
+                                (self.job["id"],)).fetchone()
+
+    def hash_checkpoint(self, *, force=False):
+        if self.lost:
+            raise Cancelled("任务租约失效")
+        now = time.monotonic()
+        if not force and now < self._next_hash_poll:
+            return
+        row = retry_database_busy(self._import_control)
+        if (self.lost or not row or row["owner"] != self.owner or not row["lease"]
+                or row["lease"] < time.time() or row["state"] not in {"running", "pause_requested", "cancel_requested"}):
+            self.lost = True
+            raise Cancelled("任务租约失效")
+        self._check_state(row["state"])
+        self._next_hash_poll = now + 0.1
 
     def progress(self, value):
         retry_database_busy(self.store.progress, self.job["id"], self.owner, value)
@@ -49,6 +74,8 @@ class Context:
 
 class Worker:
     def __init__(self, settings: Settings, *, interruptible_cloud: bool = False):
+        from .integrations.jianying.cover_sync import CoverTracker
+        self.cover_tracker = CoverTracker()
         self.settings = settings
         self.interruptible_cloud = interruptible_cloud
         settings.prepare()
@@ -135,6 +162,7 @@ class Worker:
         store, settings = self.store, self.settings
         key = f"job-result:{job['id']}"
         cached = store.cached(key)
+        current_performance().cache("job", cached is not None)
         if cached is not None:
             if job["kind"] == "import":
                 return self._finalize_live_import(job, cached)
@@ -151,7 +179,8 @@ class Worker:
                 source_path = converted_path
                 if display_name:
                     display_name = f"{Path(display_name).stem}.mp4"
-            asset = import_asset(source_path, settings, ctx.checkpoint)
+            asset = import_asset(source_path, settings, ctx.hash_checkpoint,
+                                 final_checkpoint=lambda: ctx.hash_checkpoint(force=True))
             asset.source_monitor_id = payload.get("source_monitor_id")
             asset.original_path = payload.get("original_path")
             asset.original_file_id = payload.get("original_file_id")
@@ -227,6 +256,8 @@ class Worker:
                                            cover_image_path=Path(payload["cover_path"]) if payload.get("cover_path") else None,
                                            reference_image_paths=tuple(Path(path) for path in payload.get("reference_paths", ())),
                                            store=store)
+            if payload.get("cover_path"):
+                self.cover_tracker.created.put(Path(result["draft_path"]))
         elif job["kind"] == "analyze":
             from .ai.providers import CloudConfig, transcribe
             from .ai.roughcut import (RoughcutRequest, TimeSelection, candidates_from_intervals,
@@ -255,6 +286,7 @@ class Worker:
             ctx.checkpoint()
             selection_key = f"roughcut-timestamps-v1:{job['id']}"
             selected = store.cached(selection_key)
+            current_performance().cache("decision", selected is not None)
             if selected is None:
                 operation = (store, job["id"], ctx.checkpoint) if self.interruptible_cloud else None
                 selected = select_intervals(transcripts, request, config, asset.duration_us,
@@ -341,15 +373,30 @@ class Worker:
 
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
+        metrics = Performance()
+        token = attempt.set(metrics)
+        outcome = None
+
+        def finish(state, **kwargs):
+            nonlocal outcome
+            try:
+                outcome = retry_database_busy(self.store.finish, job["id"], slot_owner, state, **kwargs)
+            except LeaseLost:
+                ctx.lost = True
+                return False
+            return True
+
         try:
             ctx.checkpoint()
             result = self.execute(job, ctx)
-            retry_database_busy(self.store.finish, job["id"], slot_owner, "succeeded", result=result)
+            if not finish("succeeded", result=result):
+                return True
         except Paused:
-            retry_database_busy(self.store.finish, job["id"], slot_owner, "paused")
+            finish("paused")
         except Cancelled:
             if not ctx.lost:
-                retry_database_busy(self.store.finish, job["id"], slot_owner, "cancelled")
+                if not finish("cancelled"):
+                    return True
                 if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                     from .live_monitoring import LiveStore
                     LiveStore(self.store).retry_import(job["payload"]["live_segment_id"])
@@ -371,7 +418,7 @@ class Worker:
             # A cloud reply that already failed is a real failure, even if exit was confirmed meanwhile.
             if (not isinstance(exc, ProviderError) and retry_database_busy(self.store.is_shutting_down)
                     and retry_database_busy(self.store.job, job["id"])["state"] == "pause_requested"):
-                retry_database_busy(self.store.finish, job["id"], slot_owner, "paused")
+                finish("paused")
                 return True
             # Expected errors are sanitized by providers and media handlers.
             message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else f"任务失败（{type(exc).__name__}）"
@@ -380,8 +427,8 @@ class Worker:
             if isinstance(exc, OSError) and job['kind'] in {'export', 'preview'}:
                 output_root = self.settings.data_dir / ('previews' if job['kind'] == 'preview' else 'exports')
                 message = f'媒体输出写入失败：{output_root}；请检查权限、磁盘空间或文件占用（{type(exc).__name__}）'
-            retry_database_busy(self.store.finish, job["id"], slot_owner, "failed", error=message[:1000],
-                                error_detail=getattr(exc, "details", None))
+            if not finish("failed", error=message[:1000], error_detail=getattr(exc, "details", None)):
+                return True
             if job["kind"] == "import" and job["payload"].get("live_segment_id"):
                 from .live_monitoring import LiveStore
                 LiveStore(self.store).retry_import(job["payload"]["live_segment_id"])
@@ -400,6 +447,10 @@ class Worker:
         finally:
             stop.set()
             thread.join(timeout=2)
+            attempt.reset(token)
+            if job["kind"] in {"analyze", "export", "preview"}:
+                # A renewal after commit sees owner=NULL. The committed state wins.
+                metrics.log(job, outcome or ("lease_lost" if ctx.lost else "failed"))
         return True
 
     def _notify_live_product_split(self, payload):
@@ -462,10 +513,9 @@ class Worker:
     def run(self, stop=None):
         stop = stop if stop is not None else threading.Event()
         def sync_covers():
-            from .integrations.jianying.cover_sync import sync_pending_covers
             while not stop.wait(2):
                 try:
-                    sync_pending_covers(self.store)
+                    self.cover_tracker.sync_pending_covers(self.store)
                 except Exception:
                     logger.exception("Failed to synchronize Jianying cover thumbnails")
 

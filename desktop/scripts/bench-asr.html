@@ -1,0 +1,128 @@
+<!doctype html>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ws://127.0.0.1:*; media-src 'none'">
+<title>ASR 本地基准</title>
+<main class="workspace-main"></main>
+<script type="module">
+import { createApp, h, nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia } from 'pinia'
+import Workspace from '../src/views/WorkspaceView.vue'
+import { useProjectStore } from '../src/stores/project'
+import { provideWorkspace } from '../src/workspace'
+import { provideVideoImport } from '../src/composables/useVideoImport'
+import '../src/style.css'
+
+const query = new URLSearchParams(location.search)
+const n = Number(query.get('n')) || 500
+const sentences = Array.from({length:n}, (_,i)=>({
+  start_us:i*1e6, end_us:(i+1)*1e6,
+  text: '#' + i + ' 本地合成样本 ' + '长句换行测试。'.repeat([1,4,10,25,2][i%5])
+}))
+const candidates = Array.from({length:20}, (_,i)=>{
+  const row = sentences[Math.floor(n*(i+1)/21)]
+  return {...row,id:String(i),evidence:row.text}
+})
+const plan = {id:'bench', revision:1, warnings:[], clips:candidates.map((c,i)=>({
+  source_asset_id:'bench',candidate_id:c.id,source_start_us:c.start_us,
+  source_end_us:c.end_us,timeline_start_us:i*1e6,audio_gain_db:0
+}))}
+const router = createRouter({history:createMemoryHistory(), routes:[{path:'/:id',component:Workspace}]})
+await router.push('/bench')
+const pinia = createPinia()
+const app = createApp({setup(){
+  provideWorkspace({})
+  provideVideoImport({})
+  return ()=>h(Workspace)
+}})
+app.use(pinia).use(router)
+const project = useProjectStore()
+project.$patch({
+  assets:[{id:'bench',name:'隔离基准.mp4',duration_us:n*1e6,width:320,height:180}],
+  assetId:'bench', plans:[plan], selectedPlan:structuredClone(plan), candidates,
+  projectAnalysis:{id:'local',state:'succeeded'}, transcript:{ready:true,sentences}
+})
+app.mount('main')
+const el = selector=>document.querySelector(selector)
+const frame = ()=>new Promise(resolve=>requestAnimationFrame(resolve))
+const settle = async()=>{await nextTick();await frame();await frame()}
+const results = window.results = {n,width:innerWidth,height:innerHeight}
+async function measure(key,action){
+  const start = performance.now()
+  action()
+  await settle()
+  results[key] = Math.round(performance.now()-start)
+}
+async function checkAnchors(box) {
+  const rows = ()=>[...box.querySelectorAll('.roughcut-asr-item')]
+  const offset = row=>row.getBoundingClientRect().top-box.getBoundingClientRect().top
+  const id = row=>row.lastElementChild.textContent.split(' ')[0]
+  const first = ()=>rows().find(row=>offset(row)+row.getBoundingClientRect().height>0)
+  const anchor = ()=>({id:id(first()), y:Math.round(offset(first()))})
+  const size = async(width,height)=>{
+    Object.assign(box.style, {flex:'none', width:width+'px', height:height+'px'})
+    await settle()
+    await settle()
+  }
+  const jump = async y=>{box.scrollTop=y;await settle()}
+  if(!query.has('resize')) await size(254,230)
+  await jump(225000)
+  for(let i=0;i<15;i++) await jump(box.scrollTop+200)
+  // Use a long sentence with enough room to remain visible at both widths.
+  const long = rows().find(row=>offset(row)>=0 && row.offsetHeight>130)
+  await jump(box.scrollTop+offset(long)+62)
+  results.narrow = anchor()
+  if(query.has('resize')) return
+  await size(394,569)
+  results.wide = anchor()
+  await size(254,230)
+  results.restored = anchor()
+  await size(394,569)
+  await jump(360000)
+  results.maxError = 0
+  for(let i=0;i<30;i++){
+    const before = anchor()
+    await jump(box.scrollTop-200)
+    const row = rows().find(r=>id(r)===before.id)
+    if(!row) throw Error('lost row '+before.id)
+    results.maxError = Math.max(results.maxError, Math.abs(Math.round(offset(row))-before.y-200))
+  }
+  for(const view of [results.wide,results.restored]){
+    if(view.id!==results.narrow.id || Math.abs(view.y-results.narrow.y)>1) throw Error('resize drift')
+  }
+  if(results.maxError>1) throw Error('scroll drift')
+  results.done = true
+}
+async function run(){
+  await settle()
+  await measure('open',()=>el('.roughcut-asr-header [aria-expanded]').click())
+  const box = el('.roughcut-asr-scroll')
+  results.rows = box.querySelectorAll('.roughcut-asr-item').length
+  results.nodes = box.querySelectorAll('*').length
+  results.viewport = box.clientHeight
+  if(query.has('anchors')) return checkAnchors(box)
+  if(query.has('manual')) return
+  await measure('scroll',()=>{box.scrollTop=box.scrollHeight/2})
+  await measure('filter',()=>el('[aria-label="口播筛选"] button:last-child').click())
+  el('[aria-label="口播筛选"] button:first-child').click()
+  await settle()
+  await measure('locate',()=>el('.roughcut-clip').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'})))
+  await new Promise(resolve=>setTimeout(resolve,700))
+  const top = box.getBoundingClientRect().top
+  const visible = node=>node.getBoundingClientRect().bottom>top && node.getBoundingClientRect().top<top+box.clientHeight
+  results.linked = [...box.querySelectorAll('.is-linked-active')].some(visible)
+  const source = [...box.querySelectorAll('.is-draggable')].find(visible)
+  const target = el('.roughcut-clip-list').getBoundingClientRect()
+  const pointer = (node,type,x,y)=>node.dispatchEvent(new PointerEvent(type,{pointerId:1,clientX:x,clientY:y,bubbles:true}))
+  await measure('drag',()=>{
+    const rect = source.getBoundingClientRect()
+    pointer(source,'pointerdown',rect.left+20,rect.top+20)
+    pointer(window,'pointermove',target.left+40,target.top+50)
+  })
+  await measure('drop',()=>pointer(window,'pointerup',target.left+40,target.top+50))
+  await new Promise(resolve=>setTimeout(resolve,350))
+  results.inserted = project.planDirty && project.selectedPlan.clips.length===21
+  results.done = true
+}
+run().catch(e=>results.error=String(e))
+</script>

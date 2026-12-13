@@ -159,7 +159,8 @@ def probe_stream_bounds(path: Path, settings: Settings, *, timeout: int = 60) ->
     }
 
 
-def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = None) -> Asset:
+def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = None, *,
+                 final_checkpoint: Callable | None = None) -> Asset:
     path = path.expanduser().resolve(strict=True)
     if not path.is_file():
         raise MediaError("请选择视频文件")
@@ -171,6 +172,8 @@ def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = N
             digest.update(block)
             if checkpoint:
                 checkpoint()
+    if final_checkpoint:
+        final_checkpoint()
     current = path.stat()
     if initial.st_size != current.st_size or initial.st_mtime_ns != current.st_mtime_ns:
         raise MediaError("文件仍在写入，请等待录制结束后导入")

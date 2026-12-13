@@ -33,15 +33,118 @@ const api=async(url,method='GET',body)=>{
   }
   throw new Error(`Unexpected request ${method} ${url}`)
 }
-function environment() {
+function environment(request=api, subscribeJobEvents=()=>()=>{}) {
   const pinia=createPinia();setActivePinia(pinia)
-  const loaded=modules({[path.resolve(__dirname,'../src/api.ts')]:{api},
-    [path.resolve(__dirname,'../src/events.ts')]:{subscribeJobEvents:()=>()=>{}}})
+  const loaded=modules({[path.resolve(__dirname,'../src/api.ts')]:{api:request},
+    [path.resolve(__dirname,'../src/events.ts')]:{subscribeJobEvents}})
   const router=loaded.load('router.ts').createAppRouter(pinia,createMemoryHistory())
   return {pinia,router,loaded,session:loaded.load('stores/session.ts').useSessionStore(pinia),
     project:loaded.load('stores/project.ts').useProjectStore(pinia),
     list:loaded.load('stores/projects.ts').useProjectsStore(pinia),
     workspace:loaded.load('workspace.ts').createWorkspace(router)}
+}
+async function verifyEvents() {
+  let events, release, releaseSummary, detailReads=0, listReads=0, summaryReads=0, flashes=0
+  let state='running', hold=false
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  const summary={total:1,active:1,updated_at:1,attention:0,live_clips_active:0,live_clips_attention:0}
+  const changed=(id,kind='analyze')=>({...summary,progress_jobs:[{id,kind}]})
+  const env=environment(async(url,...args)=>{
+    if(url==='/jobs-summary') {
+      summaryReads++
+      await new Promise(resolve=>{releaseSummary=resolve})
+      return summary
+    }
+    if(url==='/jobs/imported') return {state:'succeeded',result:{asset_id:'a'}}
+    if(url.startsWith('/projects?')) {
+      listReads++
+      if (hold) await new Promise(resolve=>{release=resolve})
+    }
+    const result=await api(url,...args)
+    if(url==='/projects/a' && args[0]!=='PATCH') {
+      detailReads++
+      result.jobs=[{id:'mine',kind:'analyze',state,payload:{asset_id:'a'}}]
+      result.latest_analysis=result.jobs[0]
+      if(hold) await new Promise(resolve=>{release=resolve})
+    }
+    return result
+  }, handlers=>{events=handlers;return ()=>{}})
+  const {router,workspace,project,session}=env
+  await router.push('/projects/a/edit')
+  await workspace.start()
+  project.productName='编辑中'
+  project.selectedPlan.clips[0].source_end_us=1234
+  events.onJobs(summary)
+  await settle()
+  assert.equal(summaryReads,0,'The first SSE snapshot supplies the summary')
+  assert.equal(session.activeJobs,1)
+  assert.equal(detailReads,2)
+  events.onJobs(changed('other'))
+  events.onJobs(changed('clip','live_product_clips'))
+  await settle()
+  assert.equal(detailReads,2,'Other projects and live progress cannot reload the editor')
+  hold=true
+  events.onJobs(changed('mine'))
+  await settle()
+  assert.equal(detailReads,3)
+  state='succeeded'
+  for(let i=0;i<8;i++) events.onJobs(changed('mine'))
+  events.onJobs({...summary,active:0})
+  const previousWindow=global.window
+  try {
+    global.window={__TAURI_INTERNALS__:{invoke:async command=>{
+      assert.equal(command,'flash_taskbar_for_job_status_change');flashes++
+    }}}
+    events.onStatusChanged()
+    assert.equal(flashes,1)
+  } finally { global.window=previousWindow }
+  await settle()
+  assert.equal(detailReads,3,'Only one detail fetch may be in flight')
+  hold=false;release();await settle()
+  assert.equal(detailReads,4,'Burst requires one trailing refresh')
+  assert.equal(project.jobs[0].state,'succeeded')
+  assert.equal(session.activeJobs,0)
+  assert.equal(project.productName,'编辑中')
+  assert.equal(project.selectedPlan.clips[0].source_end_us,1234)
+  await workspace.goProjects()
+  events.onJobs(changed('clip','live_product_clips'))
+  await settle()
+  assert.equal(listReads,0,'Live progress does not invalidate project cards')
+  events.onError('任务连接中断，正在尝试重连')
+  events.onOpen()
+  events.onJobs({...summary,active:0})
+  await settle()
+  assert.equal(session.error,'')
+  assert.equal(listReads,1,'Reconnect resynchronizes even if counts match')
+  events.onJobs()
+  await settle()
+  assert.equal(summaryReads,1)
+  events.onJobs({...summary,active:0,attention:1})
+  releaseSummary();await settle()
+  assert.equal(session.attentionJobs,1,'A delayed HTTP fallback must not overwrite SSE')
+  const before=listReads
+  hold=true
+  const first=workspace.refreshProjects(env.list.filter)
+  const duplicate=workspace.refreshProjects({...env.list.filter})
+  await settle()
+  assert.equal(listReads,before+1,'Duplicate route requests share one page load')
+  events.onJobs({...summary,active:0})
+  await settle()
+  assert.equal(listReads,before+1,'A completion cannot start a concurrent request for the same page')
+  hold=false;release()
+  await Promise.all([first,duplicate]);await settle()
+  assert.equal(listReads,before+2,'A later completion still invalidates the old page')
+  session.busy=true
+  session.pendingImportId='imported'
+  events.onJobs({...summary,active:0})
+  await settle()
+  assert.equal(router.currentRoute.value.name,'projects')
+  session.busy=false
+  await settle()
+  assert.equal(router.currentRoute.value.name,'workspace')
+  assert.equal(session.pendingImportId,'')
+  workspace.stop()
+  console.log('SSE checks passed: coalescing, taskbar, progress scope, final results, imports and draft retention.')
 }
 async function travel(router,delta) {
   await new Promise((resolve,reject)=>{
@@ -65,16 +168,16 @@ async function verify() {
   project.instructions='离开自动保存';project.toleranceSeconds=7
   project.selectedPlan.clips[0].source_end_us=2e6
   assert.equal(project.planDirty,true)
-  await workspace.go('jobs')
+  await workspace.goProjects()
   assert.equal(drafts.a.instructions,'离开自动保存')
   await travel(router,-1)
   assert.equal(router.currentRoute.value.fullPath,'/projects/a/edit')
   assert.equal(project.planDirty,true,'Returning with browser Back preserves the session draft')
   await travel(router,1)
-  assert.equal(router.currentRoute.value.name,'jobs')
+  assert.equal(router.currentRoute.value.name,'projects')
   const rejected=await router.push('/projects/b/edit')
   assert.ok(isNavigationFailure(rejected,NavigationFailureType.aborted))
-  assert.equal(router.currentRoute.value.name,'jobs')
+  assert.equal(router.currentRoute.value.name,'projects')
   assert.equal(project.assetId,'a');assert.ok(session.error.includes('未保存调整'))
   await workspace.goProjects()
   assert.equal(decodeURI(router.currentRoute.value.fullPath),decodeURI(listUrl))
@@ -89,7 +192,7 @@ async function verify() {
   assert.equal(session.error,'资料保存失败')
   saveFailure=false
   session.busy=true
-  await workspace.go('jobs')
+  await workspace.goProjects()
   assert.equal(router.currentRoute.value.name,'workspace','An in-flight mutation cannot navigate into another project')
   session.busy=false
   await workspace.go('settings')
@@ -105,9 +208,9 @@ async function verify() {
   for(let n=0;n<30 && !releaseB;n++) await Promise.resolve()
   assert.equal(typeof releaseB,'function')
   await workspace.refresh()
-  await router.push('/jobs')
+  await router.push('/projects')
   releaseB();await pending;holdB=false
-  assert.equal(router.currentRoute.value.name,'jobs')
+  assert.equal(router.currentRoute.value.name,'projects')
   assert.equal(project.assetId,'a','Cancelled project loads cannot commit stale state')
   await router.push('/projects/b/edit')
   assert.equal(project.assetId,'b');assert.equal(project.selectedPlan,null)
@@ -134,4 +237,4 @@ async function verify() {
   assert.ok(!requests.some(r=>['/assets','/plans','/candidates','/exports'].includes(r.url)))
   console.log('Router/Pinia checks passed: deep links, query/history restore, draft/save guards, cancellation, isolation and no cloud submission.')
 }
-verify().catch(error=>{console.error(error);process.exitCode=1})
+verify().then(verifyEvents).catch(error=>{console.error(error);process.exitCode=1})

@@ -62,6 +62,10 @@ def retry_database_busy(operation, /, *args, **kwargs):
     return operation(*args, **kwargs)
 
 
+class LeaseLost(RuntimeError):
+    pass
+
+
 class SessionStopping(RuntimeError):
     """Raised when a new operation arrives after desktop shutdown begins."""
 
@@ -123,6 +127,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS jobs_plan ON jobs(json_extract(payload,'$.plan_id'),updated);
                 CREATE INDEX IF NOT EXISTS jobs_updated ON jobs(updated);
                 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created DESC,id DESC);
+                CREATE INDEX IF NOT EXISTS jobs_state_lease ON jobs(state,lease);
+                CREATE INDEX IF NOT EXISTS jobs_queued_created ON jobs(created) WHERE state='queued';
+                CREATE INDEX IF NOT EXISTS attempts_open ON attempts(job_id) WHERE ended IS NULL;
             """)
 
     @contextmanager
@@ -391,15 +398,17 @@ class Store:
                 clauses.append(f"kind NOT IN ({placeholders})")
                 params.extend(exclude_kinds)
             where = " AND ".join(clauses)
-            order_by = "created"
+            # SQLite otherwise prefers the lease index and sorts all queued rows.
+            # Both probes run under the same write lock as recovery and ownership.
+            queue = f"SELECT * FROM jobs INDEXED BY jobs_queued_created WHERE {where}"
+            oldest = " ORDER BY created LIMIT 1"
+            row = None
             if prioritize_kinds:
                 placeholders = ",".join("?" for _ in prioritize_kinds)
-                order_by = f"CASE WHEN kind IN ({placeholders}) THEN 0 ELSE 1 END, created"
-                params.extend(prioritize_kinds)
-            row = conn.execute(
-                f"SELECT * FROM jobs WHERE {where} ORDER BY {order_by} LIMIT 1",
-                params,
-            ).fetchone()
+                row = conn.execute(queue + f" AND kind IN ({placeholders})" + oldest,
+                                   (*params, *prioritize_kinds)).fetchone()
+            if row is None:
+                row = conn.execute(queue + oldest, params).fetchone()
             if row is None:
                 return None
             conn.execute("UPDATE jobs SET state='running',owner=?,lease=?,attempts=attempts+1,error=NULL,error_detail=NULL,updated=? WHERE id=?",
@@ -425,7 +434,7 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT state, attempts FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
             if row is None:
-                raise RuntimeError("任务租约已失效")
+                raise LeaseLost("任务租约已失效")
             if state == "succeeded" and row["state"] == "cancel_requested":
                 state = "cancelled"
             encoded_detail = json.dumps(error_detail, ensure_ascii=False) if error_detail is not None else None
@@ -434,6 +443,7 @@ class Store:
                           encoded_detail, now, state, job_id))
             conn.execute("UPDATE attempts SET ended=?,state=?,error=?,error_detail=? WHERE job_id=? AND attempt=?",
                          (now, state, error, encoded_detail, job_id, row["attempts"]))
+        return state
 
     def pause_for_shutdown(self):
         """Persist queued work as paused and ask current owners to stop at a checkpoint."""

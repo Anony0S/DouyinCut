@@ -250,8 +250,10 @@ class PlannerExitRecoveryTests(PlannerRecoveryFixture, unittest.TestCase):
         fresh = self.store.job(job["id"])
         self.assertEqual(fresh["state"], "succeeded", fresh.get("error"))
         PlannerHandler.content = json.dumps({"clips": [{"start_index": 0, "end_index": 0}]})
-        PlannerHandler.release.set()
-        thread.join(10)
+        with self.assertLogs("douyincut.performance", level="INFO") as captured:
+            PlannerHandler.release.set()
+            thread.join(10)
+        self.assertTrue(any("state=lease_lost" in line for line in captured.output))
 
         self.assertEqual(self.store.cached(f"roughcut-timestamps-v1:{job['id']}"), SELECTION)
         self.assertEqual(self.store.job(job["id"])["result"], fresh["result"])

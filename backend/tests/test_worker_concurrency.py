@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import sqlite3
 import tempfile
@@ -9,13 +10,16 @@ from unittest.mock import patch
 
 from app.core import storage as storage_module
 from app.core.config import Settings
+from app.media.processing import MediaError
 from app.core.storage import (
     DATABASE_BUSY_RETRY_DELAYS,
     SLOW_TRANSACTION_SECONDS,
     Store,
     retry_database_busy,
 )
-from app.worker import CLOUD_JOB_KINDS, FAST_LOCAL_PRIORITY_KINDS, LIVE_CLIP_JOB_KINDS, Worker
+from app.worker import (
+    CLOUD_JOB_KINDS, FAST_LOCAL_PRIORITY_KINDS, LIVE_CLIP_JOB_KINDS, Cancelled, Context, Paused, Worker,
+)
 
 
 def make_busy_error(code: int = sqlite3.SQLITE_BUSY, name: str = "SQLITE_BUSY") -> sqlite3.OperationalError:
@@ -196,6 +200,78 @@ class WorkerDualSlotTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def _hash_context(self):
+        path = Path(self.temp.name) / "test.mp4"
+        path.write_bytes(b"abcd" * (3 * 1024 * 1024) + b"tail")
+        store = self.worker.store
+        store.enqueue("import", {"path": str(path)})
+        job = store.claim("local")
+        return path, Context(store, job, "local")
+
+    def test_hash_polls_only_first_and_final_on_fast_import(self):
+        path, ctx = self._hash_context()
+        info = dict(duration_us=1, width=1, height=1, has_audio=True)
+        with (patch("app.media.processing.probe", return_value=info),
+              patch("app.worker.time.monotonic", return_value=10),
+              patch.object(ctx, "_import_control", wraps=ctx._import_control) as poll,
+              patch.object(ctx.store, "job", side_effect=AssertionError)):
+            result = self.worker.execute(ctx.job, ctx)
+        self.assertEqual(poll.call_count, 2)
+        asset = ctx.store.get("asset", result["asset_id"])
+        self.assertEqual(asset["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_hash_rechecks_cancellation_before_publication(self):
+        _, ctx = self._hash_context()
+        info = dict(duration_us=1, width=1, height=1, has_audio=True)
+        original = ctx.hash_checkpoint
+
+        def cancel_after_poll(*, force=False):
+            original(force=force)
+            if not force and cancel.call_count == 1:
+                ctx.store.control(ctx.job["id"], "cancel")
+
+        with (patch("app.media.processing.probe", return_value=info),
+              patch("app.worker.time.monotonic", return_value=10),
+              patch.object(ctx, "hash_checkpoint", side_effect=cancel_after_poll) as cancel):
+            with self.assertRaises(Cancelled):
+                self.worker.execute(ctx.job, ctx)
+        self.assertIsNone(ctx.store.cached(f"job-result:{ctx.job['id']}"))
+
+    def test_hash_rechecks_source_change_before_publication(self):
+        path, ctx = self._hash_context()
+        info = dict(duration_us=1, width=1, height=1, has_audio=True)
+
+        def change_source(*, force=False):
+            if force:
+                path.write_bytes(b"replacement")
+
+        with (patch("app.media.processing.probe", return_value=info),
+              patch.object(ctx, "hash_checkpoint", side_effect=change_source)):
+            with self.assertRaisesRegex(MediaError, "文件仍在写入"):
+                self.worker.execute(ctx.job, ctx)
+
+    def test_hash_checkpoint_pause_cancel_and_lease_loss(self):
+        _, ctx = self._hash_context()
+        with patch("app.worker.time.monotonic", return_value=10) as clock:
+            ctx.hash_checkpoint()
+            ctx.store.control(ctx.job["id"], "pause")
+            ctx.hash_checkpoint()
+            clock.return_value = 10.11
+            with self.assertRaises(Paused):
+                ctx.hash_checkpoint()
+            ctx.store.control(ctx.job["id"], "cancel")
+            with self.assertRaises(Cancelled):
+                ctx.hash_checkpoint(force=True)
+            self.assertFalse(ctx.lost)
+            with ctx.store.connection() as conn:
+                conn.execute("UPDATE jobs SET owner='other'")
+            with self.assertRaisesRegex(Cancelled, "租约"):
+                ctx.hash_checkpoint(force=True)
+            self.assertTrue(ctx.lost)
+            clock.return_value = 10
+            with self.assertRaisesRegex(Cancelled, "租约"):
+                ctx.hash_checkpoint()
+
     def test_cloud_and_local_jobs_execute_concurrently_while_same_slot_jobs_stay_serial(self):
         cloud_1 = self.worker.store.enqueue("analyze", {"seq": 1})
         local_1 = self.worker.store.enqueue("import", {"seq": 1})
@@ -238,7 +314,7 @@ class WorkerDualSlotTests(unittest.TestCase):
         stop = threading.Event()
         with (
             patch.object(self.worker, "execute", side_effect=fake_execute),
-            patch("app.integrations.jianying.cover_sync.sync_pending_covers"),
+            patch.object(self.worker.cover_tracker, "sync_pending_covers"),
         ):
             runner = threading.Thread(target=self.worker.run, args=(stop,), daemon=True)
             runner.start()
@@ -288,7 +364,7 @@ class WorkerDualSlotTests(unittest.TestCase):
         with (
             patch.object(self.worker.store, "claim", side_effect=flaky_claim),
             patch.object(self.worker, "execute", side_effect=fake_execute),
-            patch("app.integrations.jianying.cover_sync.sync_pending_covers"),
+            patch.object(self.worker.cover_tracker, "sync_pending_covers"),
             self.assertLogs("douyincut.worker", level="WARNING") as logs,
         ):
             runner = threading.Thread(target=self.worker.run, args=(stop,), daemon=True)
@@ -360,7 +436,7 @@ class WorkerDualSlotTests(unittest.TestCase):
         stop = threading.Event()
         with (
             patch.object(self.worker, "execute", side_effect=fake_execute),
-            patch("app.integrations.jianying.cover_sync.sync_pending_covers"),
+            patch.object(self.worker.cover_tracker, "sync_pending_covers"),
             patch.object(self.worker, "_notify_live_product_split"),
         ):
             runner = threading.Thread(target=self.worker.run, args=(stop,), daemon=True)

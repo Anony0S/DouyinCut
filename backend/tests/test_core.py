@@ -201,6 +201,18 @@ class StoreTests(unittest.TestCase):
         self.store.finish(job["id"],"new","succeeded",result={"ok":True})
         self.assertEqual(self.store.job(job["id"])["state"],"succeeded")
 
+    def test_idle_claim_recovers_expired_control_requests_across_slots(self):
+        for action, state in (('pause', 'paused'), ('cancel', 'cancelled')):
+            job = self.store.enqueue('preview', {})
+            self.store.claim('local', lease_seconds=-1)
+            self.store.control(job['id'], action)
+            self.assertIsNone(self.store.claim('cloud', kinds=('analyze', 'cover')))
+            self.assertEqual(self.store.job(job['id'])['state'], state)
+            with self.store.connection() as conn:
+                attempt = conn.execute('SELECT ended,state FROM attempts WHERE job_id=?', (job['id'],)).fetchone()
+            self.assertIsNotNone(attempt['ended'])
+            self.assertEqual(attempt['state'], 'interrupted')
+
     def test_pause_cancel_retry_and_restart(self):
         job=self.store.enqueue("export",{})
         self.store.control(job["id"],"pause")

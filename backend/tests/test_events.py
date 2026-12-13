@@ -7,8 +7,49 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 AVAILABLE = all(importlib.util.find_spec(name) is not None for name in ['uvicorn', 'fastapi'])
+
+
+class EventSnapshotTests(unittest.TestCase):
+    def test_lease_progress_status_and_delete_have_distinct_notifications(self):
+        from app.core.storage import Store
+        from app.projects.service import job_event_snapshot
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'events.db')
+            job = store.enqueue('analyze', {'asset_id': 'a', 'product_name': 'private'})
+            store.claim('w')
+            initial = job_event_snapshot(store, None)
+            self.assertEqual(initial.changes_since(None), initial.summary)
+            with patch('app.projects.service._job_summary', side_effect=AssertionError('history rescan')):
+                self.assertTrue(store.heartbeat(job['id'], 'w'))
+                heartbeat = job_event_snapshot(store, initial)
+                self.assertIsNone(heartbeat.changes_since(initial))
+                store.progress(job['id'], 'w', 0.7)
+                progress = job_event_snapshot(store, heartbeat)
+                self.assertEqual(progress.revision, initial.revision)
+                self.assertEqual(progress.changes_since(heartbeat), {
+                    **progress.summary, 'progress_jobs': [{'id': job['id'], 'kind': 'analyze'}],
+                })
+                store.progress(job['id'], 'w', 0.7)
+                self.assertIsNone(job_event_snapshot(store, progress).changes_since(progress))
+            # Even with identical counts and timestamps a transition must reach the UI.
+            with store.connection() as conn:
+                conn.execute("UPDATE jobs SET state='cancel_requested'")
+                conn.execute("UPDATE jobs SET updated=?", (progress.summary['updated_at'],))
+            requested = job_event_snapshot(store, progress)
+            self.assertEqual(requested.summary, progress.summary)
+            self.assertNotEqual(requested.revision, progress.revision)
+            self.assertEqual(requested.changes_since(progress), requested.summary)
+            store.finish(job['id'], 'w', 'succeeded')
+            final = job_event_snapshot(store, requested)
+            self.assertEqual(final.changes_since(requested)['active'], 0)
+            with store.connection() as conn:
+                conn.execute('DELETE FROM jobs')
+            deleted = job_event_snapshot(store, final)
+            self.assertEqual(deleted.revision, final.revision)
+            self.assertEqual(deleted.changes_since(final)['total'], 0)
 
 
 @unittest.skipUnless(AVAILABLE, 'FastAPI/uvicorn dependencies unavailable')

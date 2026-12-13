@@ -1,6 +1,7 @@
 import json
 import shutil
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field
@@ -119,56 +120,89 @@ def project_list(store, page=1, page_size=24, search="", status="all"):
             if has_monitors else ""
         )
         monitor_name_col = "lm.name AS source_monitor_name," if has_monitors else "NULL AS source_monitor_name,"
-        query = LATEST + f""", summaries AS (
- SELECT a.id, json_extract(a.body,'$.name') name,
- json_extract(a.body,'$.duration_us') duration_us,
- json_extract(a.body,'$.width') width,json_extract(a.body,'$.height') height,
- json_extract(a.body,'$.source_monitor_id') source_monitor_id,
- {monitor_name_col}
- COALESCE(json_extract(d.body,'$.draft.product_name'),
-  (SELECT json_extract(payload,'$.product_name') FROM related_jobs WHERE asset_id=a.id AND kind='analyze'
-   ORDER BY created DESC,id DESC LIMIT 1),'') product_name,
- MAX(a.created,COALESCE(d.created,0),
-  COALESCE((SELECT MAX(created) FROM source_plans WHERE asset_id=a.id),0),
-  COALESCE((SELECT MAX(updated) FROM related_jobs WHERE asset_id=a.id),0)) updated_at,
- (SELECT id FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1) plan_id,
- (SELECT body FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1) plan_body,
- (SELECT COUNT(*) FROM source_plans WHERE asset_id=a.id) plan_count,
- (SELECT id FROM related_jobs WHERE asset_id=a.id AND kind='cover' AND state='succeeded'
-  ORDER BY created DESC,id DESC LIMIT 1) latest_cover_id,
- (SELECT json_extract(result,'$.path') FROM related_jobs WHERE asset_id=a.id AND kind='cover' AND state='succeeded'
-  ORDER BY created DESC,id DESC LIMIT 1) latest_cover_path,
- EXISTS(SELECT 1 FROM related_jobs WHERE asset_id=a.id AND kind='jianying' AND state='succeeded') has_jianying_draft,
- ((SELECT COUNT(*) FROM related_jobs WHERE asset_id=a.id) +
-  (SELECT COUNT(*) FROM jobs WHERE kind='import' AND json_extract(result,'$.asset_id')=a.id)) task_count,
- CASE
-  WHEN EXISTS(SELECT 1 FROM related_jobs WHERE asset_id=a.id AND state IN
-    ('queued','running','pause_requested','cancel_requested')) THEN 'processing'
-  WHEN EXISTS(SELECT 1 FROM related_jobs WHERE asset_id=a.id AND state='paused') THEN 'paused'
-  WHEN (SELECT state FROM related_jobs WHERE asset_id=a.id ORDER BY updated DESC,id DESC LIMIT 1)='failed' THEN 'failed'
-  WHEN (SELECT state FROM related_jobs WHERE asset_id=a.id ORDER BY updated DESC,id DESC LIMIT 1)='cancelled' THEN 'cancelled'
-  WHEN EXISTS(SELECT 1 FROM source_plans p JOIN latest e ON e.kind='export'
-    AND json_extract(e.body,'$.plan_id')=p.id AND json_extract(e.body,'$.revision')=p.revision
-    WHERE p.id=(SELECT id FROM source_plans WHERE asset_id=a.id ORDER BY created DESC,id DESC LIMIT 1)) THEN 'completed'
-  ELSE 'pending' END status
- FROM latest a LEFT JOIN latest d ON d.kind='project' AND d.id=a.id {monitor_join} WHERE a.kind='asset'
-), searched AS (
- SELECT * FROM summaries
- WHERE (?='' OR instr(lower(name),lower(?))>0 OR instr(lower(product_name),lower(?))>0
-        OR instr(lower(COALESCE(source_monitor_name,'')),lower(?))>0)
-)
-"""
-        filtered_query = query + """, filtered AS (
- SELECT * FROM searched
- WHERE (?='all' OR (?='attention' AND status IN ('failed','paused')) OR status=?)
-)
-"""
-        search_args = (search_text, search_text, search_text, search_text)
-        filter_args = (*search_args, status, status, status)
-        count_rows = conn.execute(
-            query + "SELECT status, COUNT(*) count FROM searched GROUP BY status",
-            search_args,
-        ).fetchall()
+        # Keep connection-local tables in this read transaction. Rank narrow
+        # rows, then fetch the selected plan bodies and primary jobs for one page.
+        conn.execute("""
+            CREATE TEMP TABLE list_plans AS
+            SELECT p.id,p.revision,p.created,json_extract(p.body,'$.clips[0].source_asset_id') asset_id
+            FROM objects p JOIN (
+                SELECT id,MAX(revision) revision FROM objects WHERE kind='plan' GROUP BY id
+            ) r USING(id,revision) WHERE p.kind='plan'
+        """)
+        conn.execute("CREATE UNIQUE INDEX temp.list_plan_id ON list_plans(id)")
+        conn.execute("""
+            CREATE TEMP TABLE list_jobs AS
+            SELECT j.id,j.kind,j.state,j.created,j.updated,
+                   COALESCE(json_extract(j.payload,'$.asset_id'),p.asset_id) asset_id
+            FROM jobs j LEFT JOIN list_plans p ON p.id=json_extract(j.payload,'$.plan_id')
+            WHERE j.kind IN ('analyze','preview','export','jianying','cover')
+        """)
+        conn.execute("CREATE INDEX temp.list_job_asset ON list_jobs(asset_id,created DESC,id DESC)")
+        conn.execute(f"""
+            CREATE TEMP TABLE searched AS
+            WITH latest AS (
+                SELECT kind,id,MAX(revision) revision FROM objects
+                WHERE kind IN ('asset','project','export') GROUP BY kind,id
+            ), plans AS (
+                SELECT *,COUNT(*) OVER (PARTITION BY asset_id) plan_count,
+                       ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY created DESC,id DESC) rn
+                FROM list_plans
+            ), exports AS (
+                SELECT DISTINCT CAST(json_extract(body,'$.plan_id') AS TEXT) plan_id,
+                                json_extract(body,'$.revision') revision
+                FROM latest JOIN objects USING(kind,id,revision) WHERE kind='export'
+            ), ranked AS (
+                SELECT *,ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY
+                    CASE WHEN state IN ('queued','running','pause_requested','cancel_requested') THEN 0
+                         WHEN state='paused' THEN 1 ELSE 2 END,updated DESC,id DESC) rn
+                FROM list_jobs
+            ), tasks AS (
+                SELECT asset_id,COUNT(*) task_count,MAX(updated) updated,
+                       MAX(CASE WHEN rn=1 THEN state END) state,
+                       MAX(CASE WHEN rn=1 THEN id END) primary_id,
+                       MAX(kind='jianying' AND state='succeeded') has_draft
+                FROM ranked GROUP BY asset_id
+            ), analyses AS (
+                SELECT asset_id,id,ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY created DESC,id DESC) rn
+                FROM list_jobs WHERE kind='analyze'
+            ), covers AS (
+                SELECT asset_id,id,ROW_NUMBER() OVER (PARTITION BY asset_id ORDER BY created DESC,id DESC) rn
+                FROM list_jobs WHERE kind='cover' AND state='succeeded'
+            ), imports AS (
+                SELECT CAST(json_extract(result,'$.asset_id') AS TEXT) asset_id,COUNT(*) n
+                FROM jobs WHERE kind='import' GROUP BY asset_id
+            ), summaries AS (
+                SELECT a.id,json_extract(a.body,'$.name') name,
+                       json_extract(a.body,'$.duration_us') duration_us,
+                       json_extract(a.body,'$.width') width,json_extract(a.body,'$.height') height,
+                       json_extract(a.body,'$.source_monitor_id') source_monitor_id,
+                       {monitor_name_col}
+                       COALESCE(json_extract(d.body,'$.draft.product_name'),
+                                json_extract(analysis.payload,'$.product_name'),'') product_name,
+                       MAX(a.created,COALESCE(d.created,0),COALESCE(p.created,0),COALESCE(t.updated,0)) updated_at,
+                       p.id plan_id,p.revision plan_revision,p.plan_count,c.id latest_cover_id,
+                       t.has_draft has_jianying_draft,COALESCE(t.task_count,0)+COALESCE(i.n,0) task_count,
+                       t.primary_id,
+                       CASE WHEN t.state IN ('queued','running','pause_requested','cancel_requested') THEN 'processing'
+                            WHEN t.state IN ('paused','failed','cancelled') THEN t.state
+                            WHEN e.plan_id IS NOT NULL THEN 'completed' ELSE 'pending' END status
+                FROM latest r JOIN objects a USING(kind,id,revision)
+                LEFT JOIN latest dr ON dr.kind='project' AND dr.id=a.id
+                LEFT JOIN objects d ON d.kind='project' AND d.id=a.id AND d.revision=dr.revision
+                LEFT JOIN plans p ON p.asset_id=a.id AND p.rn=1
+                LEFT JOIN exports e ON e.plan_id=p.id AND e.revision=p.revision
+                LEFT JOIN tasks t ON t.asset_id=a.id
+                LEFT JOIN analyses x ON x.asset_id=a.id AND x.rn=1
+                LEFT JOIN jobs analysis ON analysis.id=x.id
+                LEFT JOIN covers c ON c.asset_id=a.id AND c.rn=1
+                LEFT JOIN imports i ON i.asset_id=a.id
+                {monitor_join}
+                WHERE r.kind='asset'
+            )
+            SELECT * FROM summaries WHERE :q='' OR instr(lower(name),lower(:q))>0
+                OR instr(lower(product_name),lower(:q))>0 OR instr(lower(COALESCE(source_monitor_name,'')),lower(:q))>0
+        """, {"q": search_text})
+        count_rows = conn.execute("SELECT status, COUNT(*) count FROM searched GROUP BY status")
         status_counts = {
             "all": 0,
             "processing": 0,
@@ -187,40 +221,25 @@ def project_list(store, page=1, page_size=24, search="", status="all"):
                 status_counts[st] = cnt
         status_counts["attention"] = status_counts["failed"] + status_counts["paused"]
 
-        total = conn.execute(filtered_query + "SELECT COUNT(*) FROM filtered", filter_args).fetchone()[0]
+        total = status_counts[status]
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
-        rows = conn.execute(
-            filtered_query + "SELECT * FROM filtered ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",
-            (*filter_args, page_size, (page - 1) * page_size),
-        ).fetchall()
-
-        asset_ids = [row["id"] for row in rows]
-        primary_jobs: dict[str, dict] = {}
-        if asset_ids:
-            placeholders = _ids_sql(asset_ids)
-            job_rows = conn.execute(
-                LATEST + f"""
-                SELECT * FROM related_jobs WHERE asset_id IN ({placeholders})
-                ORDER BY asset_id, updated DESC, id DESC
-                """,
-                asset_ids,
-            ).fetchall()
-            grouped: dict[str, list[dict]] = {}
-            for jrow in job_rows:
-                aid = jrow["asset_id"]
-                decoded = store.decode_job(jrow)
-                decoded.pop("asset_id", None)
-                grouped.setdefault(aid, []).append(decoded)
-            active_set = {"queued", "running", "pause_requested", "cancel_requested"}
-            for aid, jobs_for_asset in grouped.items():
-                chosen = (
-                    next((j for j in jobs_for_asset if j["state"] in active_set), None)
-                    or next((j for j in jobs_for_asset if j["state"] == "paused"), None)
-                    or (jobs_for_asset[0] if jobs_for_asset and jobs_for_asset[0]["state"] == "failed" else None)
-                )
-                if chosen is not None:
-                    primary_jobs[aid] = _summarize_primary_job(chosen)
+        rows = conn.execute("""
+            WITH page AS MATERIALIZED (
+                SELECT * FROM searched
+                WHERE :status='all' OR (:status='attention' AND status IN ('failed','paused')) OR status=:status
+                ORDER BY updated_at DESC,id DESC LIMIT :size OFFSET :offset
+            )
+            SELECT page.*,p.body plan_body,json_extract(c.result,'$.path') latest_cover_path
+            FROM page LEFT JOIN objects p ON p.kind='plan' AND p.id=page.plan_id AND p.revision=page.plan_revision
+            LEFT JOIN jobs c ON c.id=page.latest_cover_id
+            ORDER BY page.updated_at DESC,page.id DESC
+        """, {"status": status, "size": page_size, "offset": (page - 1) * page_size}).fetchall()
+        primary_ids = [r["primary_id"] for r in rows if r["status"] in ("processing", "paused", "failed")]
+        primary_jobs = {}
+        if primary_ids:
+            for job in conn.execute(f"SELECT * FROM jobs WHERE id IN ({_ids_sql(primary_ids)})", primary_ids):
+                primary_jobs[job["id"]] = _summarize_primary_job(store.decode_job(job))
 
         import_rows = conn.execute(
             "SELECT * FROM jobs WHERE kind='import' "
@@ -260,7 +279,8 @@ def project_list(store, page=1, page_size=24, search="", status="all"):
         item["has_jianying_draft"] = bool(item["has_jianying_draft"])
         item["plan_count"] = int(item["plan_count"] or 0)
         item["task_count"] = int(item["task_count"] or 0)
-        item["primary_job"] = primary_jobs.get(item["id"])
+        item["primary_job"] = primary_jobs.get(item.pop("primary_id"))
+        item.pop("plan_revision")
         items.append(item)
     return {
         "items": items,
@@ -538,14 +558,18 @@ def delete_project(store, asset_id, data_dir):
 
 def job_summary(store):
     with store.connection() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) total, COALESCE(MAX(updated),0) updated_at,"
-            " COALESCE(SUM(state IN ('queued','running','pause_requested','cancel_requested')),0) active,"
-            " COALESCE(SUM(state IN ('failed','paused')),0) attention,"
-            " COALESCE(SUM(kind='live_product_clips' AND state IN ('queued','running','pause_requested','cancel_requested')),0) live_clips_active,"
-            " COALESCE(SUM(kind='live_product_clips' AND state IN ('failed','paused')),0) live_clips_attention"
-            " FROM jobs"
-        ).fetchone()
+        return _job_summary(conn)
+
+
+def _job_summary(conn):
+    row = conn.execute(
+        "SELECT COUNT(*) total, COALESCE(MAX(updated),0) updated_at,"
+        " COALESCE(SUM(state IN ('queued','running','pause_requested','cancel_requested')),0) active,"
+        " COALESCE(SUM(state IN ('failed','paused')),0) attention,"
+        " COALESCE(SUM(kind='live_product_clips' AND state IN ('queued','running','pause_requested','cancel_requested')),0) live_clips_active,"
+        " COALESCE(SUM(kind='live_product_clips' AND state IN ('failed','paused')),0) live_clips_attention"
+        " FROM jobs"
+    ).fetchone()
     return dict(row)
 
 
@@ -671,7 +695,37 @@ def list_jobs_enriched(
     return decoded_list
 
 
-def job_status_revision(store):
+@dataclass
+class JobEventSnapshot:
+    revision: int
+    summary: dict
+    running: dict[str, tuple[str, float]]
+
+    def changes_since(self, previous):
+        # A status transition can leave every aggregate (even MAX(updated))
+        # unchanged. Always invalidate on revision change, including on reconnect.
+        if previous is None or self.revision != previous.revision or self.summary["total"] != previous.summary["total"]:
+            return self.summary
+        changed = [{"id": key, "kind": value[0]} for key, value in self.running.items()
+                   if previous.running.get(key) != value]
+        return {**self.summary, "progress_jobs": changed} if changed else None
+
+
+def job_event_snapshot(store, previous: JobEventSnapshot | None):
     with store.connection() as conn:
-        row = conn.execute("SELECT revision FROM job_status_revision WHERE singleton=1").fetchone()
-    return row["revision"]
+        conn.execute("BEGIN")
+        revision = conn.execute("SELECT revision FROM job_status_revision WHERE singleton=1").fetchone()[0]
+        running = {row["id"]: (row["kind"], row["progress"]) for row in conn.execute(
+            "SELECT id,kind,progress FROM jobs WHERE state IN ('running','pause_requested','cancel_requested')"
+        )}
+        # Inserts and state changes advance the revision. Deletions only affect
+        # the total. Lease renewals need neither a history aggregate nor an event.
+        if (previous is not None and revision == previous.revision
+                and conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == previous.summary["total"]):
+            summary = previous.summary
+            if running != previous.running:
+                updated = conn.execute("SELECT COALESCE(MAX(updated),0) FROM jobs").fetchone()[0]
+                summary = {**summary, "updated_at": updated}
+        else:
+            summary = _job_summary(conn)
+    return JobEventSnapshot(revision, summary, running)

@@ -1159,6 +1159,20 @@ class LiveStore:
                          now, now if status != "recording" else None, size_bytes, duration_us))
             return segment_id
 
+    def session_segment_states(self, session_id: str):
+        with self.store.connection() as conn:
+            rows = conn.execute(
+                "SELECT id,path,status,size_bytes,duration_us FROM live_segments WHERE session_id=?",
+                (session_id,)).fetchall()
+        return {row["path"]: row for row in rows}
+
+    def refresh_sealed_size(self, segment_id: str, previous: int, size: int):
+        # Import may have finished or rolled back since the scan. Never replay its status.
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_segments SET size_bytes=? WHERE id=? AND size_bytes=? "
+                         "AND status IN ('completed','importing','imported','failed')",
+                         (size, segment_id, previous))
+
     def segment_status(self, path: Path):
         with self.store.connection() as conn:
             row = conn.execute("SELECT status,duration_us FROM live_segments WHERE path=?",
@@ -2721,19 +2735,28 @@ class LiveMonitorWorker:
         directory = self.settings.data_dir / "recordings" / "live" / monitor_id / session_id
         files = sorted(path for path in directory.glob("*.ts")
                        if not path.name.startswith("商品片段_"))
+        if not files:
+            return
+        states = self.live.session_segment_states(session_id)
         for file_index, path in enumerate(files):
             active = not final and file_index == len(files) - 1
             index = int(path.stem.rsplit("-", 1)[-1])
-            size = path.stat().st_size
-            known = self.live.segment_status(path)
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                # A sealed segment can be deleted after directory enumeration.
+                continue
+            known = states.get(str(path.resolve()))
             if known and known["status"] == "deleted":
                 continue
             if (not active and known and known["duration_us"] is not None
                     and known["status"] in {"completed", "importing", "imported", "failed"}):
-                self.live.upsert_segment(session_id, path, index + 1, known["status"], size,
-                                         known["duration_us"])
+                if size != known["size_bytes"]:
+                    self.live.refresh_sealed_size(known["id"], known["size_bytes"], size)
                 continue
             if active:
+                if known and known["status"] == "recording" and known["size_bytes"] == size:
+                    continue
                 self.live.upsert_segment(session_id, path, index + 1, "recording", size)
             else:
                 self._probe_sealed_segment(session_id, path, index + 1, size, force=final)

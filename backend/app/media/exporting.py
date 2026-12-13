@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..core.config import Settings
+from ..core.performance import current_performance
 from ..core.domain import Asset, Canvas, Clip, Plan, new_id
 from .editing import srt_text
 from .encoding import CLIP_CPU_ENCODER, H264Encoder, cpu_threads, select_h264_encoder, video_options
@@ -285,6 +286,7 @@ def render_plan_clips(
     missing_source_message: Callable[[int, Clip, Asset], str] | None = None,
 ) -> list[dict]:
     """Render all clips in a plan with content-addressed clip caching, deduplicated ffprobe, and bounded parallelism."""
+    metrics = current_performance()
     total_clips = len(plan.clips)
     denom = progress_total if progress_total is not None else total_clips
     results: list[dict | None] = [None] * total_clips
@@ -312,9 +314,11 @@ def render_plan_clips(
         if cache_pair is not None:
             cached_media = _read_cached_clip(cache_pair[0], cache_pair[1], outputs[index])
             if cached_media is not None:
+                metrics.cache("clip", True)
                 results[index] = cached_media
                 report_progress()
                 continue
+        metrics.cache("clip", False)
         uncached.append(index)
 
     if not uncached:
@@ -336,20 +340,21 @@ def render_plan_clips(
         asset = assets[clip.source_asset_id]
         source = sources[index]
         output = outputs[index]
-        media = render_clip(
-            source,
-            output,
-            clip=clip,
-            has_audio=asset.has_audio,
-            canvas=plan.canvas,
-            settings=settings,
-            checkpoint=clip_checkpoint,
-            log_path=log_paths[index],
-            clip_index=index,
-            stream_timing=timing_by_source[source.resolve()],
-            encoder=resolved_encoder,
-            video_threads=threads,
-        )
+        with metrics.measure("render"):
+            media = render_clip(
+                source,
+                output,
+                clip=clip,
+                has_audio=asset.has_audio,
+                canvas=plan.canvas,
+                settings=settings,
+                checkpoint=clip_checkpoint,
+                log_path=log_paths[index],
+                clip_index=index,
+                stream_timing=timing_by_source[source.resolve()],
+                encoder=resolved_encoder,
+                video_threads=threads,
+            )
         cache_pair = cache_entries[index]
         if cache_pair is not None:
             _write_cached_clip(cache_pair[0], cache_pair[1], output, media)
@@ -457,7 +462,9 @@ def export_plan(plan: Plan, assets: dict[str, Asset], settings: Settings, job_id
         if manifest["plan_id"] != plan.id or manifest["revision"] != plan.revision:
             raise MediaError("导出任务与已有产物不一致")
         probe(final / "video.mp4", settings)
+        current_performance().cache("artifact", True)
         return manifest["artifact"]
+    current_performance().cache("artifact", False)
     stage = root / f".{export_id}-{new_id('attempt')}.partial"
     stage.mkdir(parents=True)
     clip_dir = stage / "clips"
@@ -481,15 +488,16 @@ def export_plan(plan: Plan, assets: dict[str, Asset], settings: Settings, job_id
         concat = stage / "concat.txt"
         concat.write_text("".join(f"file 'clips/{i + 1:03}.mp4'\n" for i in range(len(plan.clips))), encoding="utf-8")
         concat_encoder = _resolve_clip_encoder(None, settings, checkpoint)
-        _run_video_encode(
-            [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
-             "-f", "concat", "-safe", "1", "-i", str(concat)],
-            ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-fps_mode", "cfr", "-movflags", "+faststart"],
-            stage / "video.mp4",
-            concat_encoder,
-            checkpoint=checkpoint,
-            log_path=settings.data_dir / "logs" / f"{job_id}-concat.log",
-        )
+        with current_performance().measure("concat"):
+            _run_video_encode(
+                [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
+                 "-f", "concat", "-safe", "1", "-i", str(concat)],
+                ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-fps_mode", "cfr", "-movflags", "+faststart"],
+                stage / "video.mp4",
+                concat_encoder,
+                checkpoint=checkpoint,
+                log_path=settings.data_dir / "logs" / f"{job_id}-concat.log",
+            )
         rendered = probe(stage / "video.mp4", settings)
         tolerance = max(200_000, len(plan.clips) * 2_000_000 // plan.canvas.fps)
         if abs(rendered["duration_us"] - plan.duration_us) > tolerance:

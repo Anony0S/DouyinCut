@@ -47,6 +47,36 @@ class ProjectTests(unittest.TestCase):
         empty = project_list(self.store, page=99, search='不存在')
         self.assertEqual((empty['page'], empty['pages'], empty['total']), (1, 1, 0))
 
+    def test_list_ranks_active_before_paused_and_uses_one_snapshot(self):
+        self.asset('a')
+        self.asset('b')
+        self.store.put('plan', {'id': 'p', 'clips': [
+            {'source_asset_id': 'a', 'source_start_us': 0, 'source_end_us': 42}]})
+        active = self.store.enqueue('preview', {'plan_id': 'p'})
+        paused = self.store.enqueue('cover', {'asset_id': 'b', 'plan_id': 'p'})
+        self.store.control(paused['id'], 'pause')
+        with self.store.connection() as conn:
+            conn.execute("""INSERT INTO jobs(id,kind,payload,state,created,updated,result)
+                VALUES ('import','import','{}','succeeded',1,1,'{"asset_id":"a"}'),
+                       ('paused','export','{"plan_id":"p"}','paused',2,2,NULL),
+                       ('failed','export','{"plan_id":"p"}','failed',3,3,NULL)""")
+
+        def change_after_snapshot(conn, name):
+            conn.execute("SELECT COUNT(*) FROM jobs").fetchone()
+            self.store.control(active['id'], 'cancel')
+            return False
+
+        with patch('app.projects.service._table_exists', side_effect=change_after_snapshot):
+            page = project_list(self.store, status='processing')
+        self.assertEqual(page['total'], 1)
+        self.assertEqual(page['status_counts']['attention'], 1)
+        row, = page['items']
+        self.assertEqual((row['id'], row['task_count'], row['primary_job']['id']), ('a', 4, active['id']))
+        after = project_list(self.store, status='attention')
+        self.assertEqual(after['total'], 2)
+        self.assertEqual({r['id']: r['primary_job']['id'] for r in after['items']},
+                         {'a': 'paused', 'b': paused['id']})
+
     def test_status_tracks_analysis_preview_failures_and_current_plan_revision(self):
         self.asset('a')
         task = self.store.enqueue('analyze', {'asset_id': 'a', 'product_name': '针织开衫'})

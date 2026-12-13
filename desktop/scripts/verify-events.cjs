@@ -57,20 +57,27 @@ async function main() {
     assert.match(errors[0], /本地会话已失效/)
   }
 
-  let requests = 0, jobs = 0, errors = [], stop
+  let requests = 0, jobs = 0, errors = [], stop, statuses = 0
+  const received = []
   const events = load('events', { './api': { apiRequest: async (url, options) => {
     requests++
     assert.equal(url, '/events')
     assert.equal(options.headers.Accept, 'text/event-stream')
-    return streamResponse(': heartbeat\r\nevent: jobs\r\ndata: {"text":"中文"}\r\n\r\nevent: ignored\ndata: {}\n\nevent: jobs\ndata: []\n\n', true)
+    return streamResponse(': heartbeat\r\n\r\nevent: jobs\r\ndata: {"total":2,"active":1,"attention":0,\r\n' +
+      'data: "updated_at":3,"live_clips_active":0,"live_clips_attention":0,"progress_jobs":[{"id":"中文","kind":"analyze"}]}\r\n\r\n' +
+      'event: ignored\ndata: {}\n\nevent: job-status-changed\ndata: {}\n\nevent: jobs\ndata: []\n\n', true)
   } } })
   await new Promise(resolve => {
     stop = events.subscribeJobEvents({
-      onJobs: () => { if (++jobs === 2) { stop(); resolve() } },
+      onJobs: event => { received.push(event); if (++jobs === 2) { stop(); resolve() } },
+      onStatusChanged: () => { statuses++ },
       onError: message => errors.push(message),
     })
   })
   assert.equal(jobs, 2, 'Fragmented UTF-8/CRLF and multiple events must parse correctly')
+  assert.deepEqual(received[0].progress_jobs, [{ id: '中文', kind: 'analyze' }])
+  assert.equal(received[1], undefined, 'Invalid summaries require a fallback refresh')
+  assert.equal(statuses, 1, 'Taskbar notices are independent of summary parsing')
   assert.equal(requests, 1)
   assert.deepEqual(errors, [])
 
@@ -89,6 +96,30 @@ async function main() {
   assert.equal(retries, 2, 'Network failure reconnects')
   assert.equal(retryErrors, 1)
   assert.equal(retrySignal.aborted, true, 'Unmount/stop aborts current connection')
+
+  // A disconnected upstream may leave an open, silent downstream body.
+  const originalTimeout = global.setTimeout
+  let silentStop, silentCancelled = false, sawHeartbeat = false
+  try {
+    global.setTimeout = (fn, ms, ...args) => originalTimeout(fn, ms === 20_000 ? 15 : ms, ...args)
+    const silent = load('events', { './api': { apiRequest: async () =>
+      new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(': heartbeat\n\n'))
+          sawHeartbeat = true
+        },
+        cancel() { silentCancelled = true },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }),
+    } })
+    await new Promise((resolve, reject) => {
+      const deadline = originalTimeout(() => reject(Error('Silent stream never retired')), 500)
+      silentStop = silent.subscribeJobEvents({
+        onJobs: () => reject(Error('Heartbeat triggered refresh')),
+        onError: () => { clearTimeout(deadline); silentStop(); resolve() },
+      })
+    })
+    assert.ok(sawHeartbeat && silentCancelled)
+  } finally { silentStop?.(); global.setTimeout = originalTimeout }
 
   let cancelRequests = 0, cancelStop
   const cancelled = load('events', { './api': { apiRequest: async () => {

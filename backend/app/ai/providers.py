@@ -15,6 +15,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from ..core.credentials import read_secret
+from ..core.performance import current_performance
 from ..core.domain import Model, Transcript
 from ..media.processing import extract_audio, probe_stream_timing
 
@@ -700,6 +701,7 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                refresh_scope: str | None = None, job_id: str | None = None,
                max_concurrency: int | None = None):
     key = asr_api_key(config)
+    metrics = current_performance()
     configured_concurrency = getattr(config, "asr_concurrency", ASR_CHUNK_CONCURRENCY)
     worker_limit = max(1, int(configured_concurrency if max_concurrency is None else max_concurrency))
     audio_start_us = (probe_stream_timing(Path(asset.path), settings)["audio_start_us"]
@@ -782,6 +784,7 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                          "text": "\n".join(t.text for t in chunk_segments)}
                 cached_write(cache_key, state)
             validate_chunk_segments(chunk_segments, state, cache_key)
+            metrics.cache("asr", True)
             results[index] = chunk_segments
             has_verified_chunk = True
             report_progress()
@@ -790,6 +793,7 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
             checkpoint()
             raise ProviderError(f"Qwen 语音片段 {index + 1} 的请求结果不确定，停止自动重提以避免重复计费；请核查该模型请求记录",
                                 state.get("error_detail"))
+        metrics.cache("asr", False)
         pending.append((index, start, end, base_key, cache_key))
 
     def process_chunk(
@@ -824,11 +828,12 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                 if abort_event.is_set():
                     raise _ChunkAborted()
                 audio = workdir / f"audio-{index:04d}-{start}-{end}.wav"
-                if audio_start_us:
-                    extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end,
-                                  audio_start_us=audio_start_us)
-                else:
-                    extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end)
+                with metrics.measure("extract"):
+                    if audio_start_us:
+                        extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end,
+                                      audio_start_us=audio_start_us)
+                    else:
+                        extract_audio(asset, audio, settings, chunk_checkpoint, start_us=start, end_us=end)
             finally:
                 if acquired and extract_semaphore is not None:
                     extract_semaphore.release()
@@ -837,8 +842,9 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
             if abort_event.is_set():
                 raise _ChunkAborted()
             operation = (store, job_id, chunk_checkpoint) if job_id else None
-            file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
-                                    operation=operation)
+            with metrics.measure("upload"):
+                file_url = upload_audio(audio, config, f"{asset.sha256}-qwen-audio-v1-{start}-{end}",
+                                        operation=operation)
 
             chunk_checkpoint()
             if abort_event.is_set():
@@ -862,15 +868,16 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
 
             try:
                 args = ("POST", config.asr_url, qwen_audio_payload(config.asr_model, file_url), key)
-                if operation_id:
-                    response = interruptible_network_call(
-                        "asr", args, store=store, operation_id=operation_id, cache_key=cache_key,
-                        checkpoint=asr_checkpoint,
-                        kwargs={"sse": False, "operation": "asr",
-                                "timeout_seconds": config.asr_timeout_seconds})
-                else:
-                    response = cloud_json(*args, sse=False, operation="asr",
-                                          timeout_seconds=config.asr_timeout_seconds)
+                with metrics.measure("asr_wait"):
+                    if operation_id:
+                        response = interruptible_network_call(
+                            "asr", args, store=store, operation_id=operation_id, cache_key=cache_key,
+                            checkpoint=asr_checkpoint,
+                            kwargs={"sse": False, "operation": "asr",
+                                    "timeout_seconds": config.asr_timeout_seconds})
+                    else:
+                        response = cloud_json(*args, sse=False, operation="asr",
+                                              timeout_seconds=config.asr_timeout_seconds)
             except ProviderHTTPError as exc:
                 if exc.status_code in ASR_REJECTED_HTTP_STATUSES:
                     rejection = {"status": "rejected", "http_status": exc.status_code}

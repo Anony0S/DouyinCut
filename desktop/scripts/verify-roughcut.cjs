@@ -144,6 +144,30 @@ const pinia=createPinia();setActivePinia(pinia)
 const {createAppRouter}=loaded.load('router.ts')
 const router=createAppRouter(pinia,createMemoryHistory())
 const project=loaded.load('stores/project.ts').useProjectStore(pinia)
+// Cross-check the reactive index against the original strict overlap predicate.
+{
+  const { transcriptSelection, isTranscriptSentenceSelected } = loaded.load('stores/project.ts')
+  const lines = vue.ref(Array.from({length:5000}, (_,i)=>({start_us:i,end_us:i+1,text:String(i)})))
+  const span = (source_start_us,source_end_us)=>({source_start_us,source_end_us})
+  const plan = vue.ref({clips:[span(42,80),span(1,20),span(6,9),span(79,100)]})
+  const rows = vue.computed(()=>transcriptSelection(lines.value,plan.value?.clips ?? []))
+  function verifySelection() {
+    assert.deepEqual(rows.value.map(row=>row.selected),
+      lines.value.map(line=>isTranscriptSentenceSelected(line,plan.value?.clips ?? [])))
+  }
+  verifySelection()
+  plan.value.clips[0].source_start_us = 71
+  verifySelection()
+  plan.value.clips.splice(0,2,span(4500,5000))
+  verifySelection()
+  plan.value = {clips:[span(0,1)]}
+  verifySelection()
+  lines.value[0].start_us = 1
+  lines.value = [{start_us:0,end_us:1,text:'replacement'}, ...lines.value.slice(1,10)]
+  verifySelection()
+  plan.value = null
+  verifySelection()
+}
 const session=loaded.load('stores/session.ts').useSessionStore(pinia)
 const workspace=loaded.load('workspace.ts').createWorkspace(router)
 const {provideVideoImport}=loaded.load('composables/useVideoImport.ts')
@@ -302,7 +326,7 @@ async function verifyEditingControls() {
       if (name === 'vue') return { ...vue, vModelText: {}, vModelSelect: {}, vModelCheckbox: {} }
       if (name.startsWith('../services/')) return loaded.load(name.slice(3) + '.ts')
       if (name.startsWith('../stores/')) return loaded.load(name.slice(3) + '.ts')
-      if (name.startsWith('../utils/')) return loaded.load(name.slice(3) + '.ts')
+      if (name.startsWith('../utils/') || name.startsWith('../composables/')) return loaded.load(name.slice(3) + '.ts')
       return require(name)
     }, mod, mod.exports)
     return mod.exports

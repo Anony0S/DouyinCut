@@ -4,6 +4,7 @@ from unicodedata import category
 
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
+from ..core.performance import current_performance
 from ..core.domain import Candidate, Model, Transcript
 from .providers import (ProviderError, interruptible_network_call, aggregate_transcript, cloud_json, model_api_key,
                         parsed_response_details)
@@ -260,13 +261,15 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
                  "temperature": 0.1, "stream": False, "max_tokens": PLANNER_MAX_TOKENS}, key)
         # Transport failures keep their original semantics.
         if operation is None:
-            response = cloud_json(*args, **kwargs)
+            with current_performance().measure("decision_wait"):
+                response = cloud_json(*args, **kwargs)
         else:
             store, job_id, checkpoint = operation
             checkpoint()
             operation_id = store.begin_cloud_operation(job_id, "planner", config.model_dump())
-            response = interruptible_network_call("planner", args, store=store, operation_id=operation_id,
-                                                   checkpoint=checkpoint, kwargs=kwargs)
+            with current_performance().measure("decision_wait"):
+                response = interruptible_network_call("planner", args, store=store, operation_id=operation_id,
+                                                       checkpoint=checkpoint, kwargs=kwargs)
         try:
             choice = response["choices"][0]
             raw = (choice["message"].get("content") or "").strip()

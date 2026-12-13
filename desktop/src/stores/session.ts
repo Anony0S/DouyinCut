@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import { api } from '../api'
+import { api, type JobSummary } from '../api'
 import { jobsApi } from '../services/jobs'
 import { errorMessage } from '../error-message'
 
@@ -20,15 +20,21 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true; error.value = ''; message.value = ''
     try { await action() } catch (cause) { report(cause) } finally { busy.value = false }
   }
-  async function refreshSummary() {
-    const summary = await jobsApi.summary()
+  let summaryRevision = 0
+  function applySummary(summary: JobSummary) {
+    summaryRevision++
     activeJobs.value = summary.active
     attentionJobs.value = summary.attention ?? 0
     liveClipsActive.value = summary.live_clips_active ?? 0
     liveClipsAttention.value = summary.live_clips_attention ?? 0
   }
+  async function refreshSummary() {
+    const current = ++summaryRevision
+    const summary = await jobsApi.summary()
+    if (current === summaryRevision) applySummary(summary)
+  }
   return {
     connected, busy, navigating, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention,
-    error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary,
+    error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary, applySummary,
   }
 })

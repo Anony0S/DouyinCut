@@ -1,7 +1,7 @@
-import { inject, provide, type InjectionKey } from 'vue'
+import { inject, provide, watch, type InjectionKey } from 'vue'
 import type { Router } from 'vue-router'
 import type { Job, CloudConfig } from './api'
-import { subscribeJobEvents } from './events'
+import { subscribeJobEvents, type ProgressJob } from './events'
 import { jobsApi } from './services/jobs'
 import { useSessionStore } from './stores/session'
 import { useProjectStore } from './stores/project'
@@ -12,6 +12,7 @@ import { useJobsStore } from './stores/jobs'
 export function createWorkspace(router: Router) {
   const session=useSessionStore(),project=useProjectStore(),list=useProjectsStore(),jobs=useJobsStore()
   let stopEvents: (()=>void) | undefined, disposed=false, checkingImport=false
+  let stopNavigation: (() => void) | undefined, stopBusy: (() => void) | undefined
   async function push(destination: Parameters<Router['push']>[0]) {
     try {await router.push(destination)} catch(cause) {session.report(cause)}
   }
@@ -19,14 +20,29 @@ export function createWorkspace(router: Router) {
   async function openProject(id: string) {await push({name:'workspace',params:{id}})}
   async function goEditor() {if(project.assetId) await openProject(project.assetId)}
   async function go(name: 'settings'|'local-settings'|'logs'|'live-monitoring'|'publish') {await push({name})}
-  async function refreshProjects(filter: ProjectFilter) {
-    try {
-      await session.connect();await list.load(filter)
-      const route=router.currentRoute.value
-      if(route.name==='projects' && JSON.stringify(projectFilter(route.query))===JSON.stringify(filter) && list.projectPage.page!==filter.page) {
+  let pageRequest: { key: string; promise: Promise<void> } | undefined
+  function refreshProjects(filter: ProjectFilter, invalidated = false) {
+    const key = JSON.stringify(filter)
+    const pending = pageRequest?.key === key ? pageRequest.promise : undefined
+    if (pending && !invalidated) return pending
+    const request = (async () => {
+      // A route load already in progress may predate a completion event.
+      if (pending) await pending
+      await session.connect()
+      const onPage = () => {
+        const route = router.currentRoute.value
+        return route.name === 'projects' && JSON.stringify(projectFilter(route.query)) === key
+      }
+      if (disposed || (invalidated && !onPage())) return
+      await list.load(filter)
+      if (onPage() && list.projectPage.page !== filter.page) {
         await router.replace({name:'projects',query:filterQuery({...filter,page:list.projectPage.page})})
       }
-    } catch(cause) {session.report(cause)}
+    })().catch(session.report).finally(() => {
+      if (pageRequest?.promise === request) pageRequest = undefined
+    })
+    pageRequest = { key, promise: request }
+    return request
   }
   async function checkImport() {
     if(!session.pendingImportId || checkingImport || session.navigating || session.busy) return
@@ -34,27 +50,75 @@ export function createWorkspace(router: Router) {
     const id=session.pendingImportId
     try {
       const job=await jobsApi.get(id)
+      if (disposed || session.pendingImportId !== id) return
       if(job.state==='succeeded' && typeof job.result?.asset_id==='string') {
         await openProject(job.result.asset_id)
         if(router.currentRoute.value.name==='workspace' && project.assetId===job.result.asset_id) session.pendingImportId=''
       } else if(['failed','cancelled'].includes(job.state)) {session.error=job.error||'视频导入失败';session.pendingImportId=''}
     } finally {checkingImport=false}
   }
-  async function refresh() {
+  async function refreshView(changes: ProgressJob[] | undefined, fetchSummary: boolean) {
     await session.connect()
-    const route=router.currentRoute.value
-    const tasks: Promise<unknown>[]=[session.refreshSummary()]
-    if(!session.navigating) {
-      if(route.name==='projects') {
-        tasks.push(refreshProjects(projectFilter(route.query)))
-        if(jobs.pinned || jobs.drawerOpen) tasks.push(jobs.load())
-        else if(session.liveClipsActive > 0 || session.liveClipsAttention > 0) tasks.push(jobs.refreshLiveClips())
-      }
-      if(route.name==='workspace') tasks.push(project.load(String(route.params.id),()=>!session.navigating && router.currentRoute.value.fullPath===route.fullPath))
+    if (fetchSummary) await session.refreshSummary().catch(session.report)
+    if (disposed) return
+    if (session.navigating) {
+      fullRefresh = true
+      return
     }
-    await Promise.all(tasks)
-    await checkImport()
+    const route = router.currentRoute.value
+    const tasks: Promise<unknown>[] = []
+    const dockVisible = route.name === 'projects' && (jobs.pinned || jobs.drawerOpen)
+    if (!dockVisible) jobs.initialized = false
+    if (route.name === 'projects') {
+      if (!changes || changes.some(job => job.kind !== 'live_product_clips')) {
+        tasks.push(refreshProjects(projectFilter(route.query), true))
+      }
+      if (dockVisible && (!changes || changes.some(job => jobs.jobs.some(row => row.id === job.id)))) {
+        tasks.push(jobs.refreshVisible())
+      }
+      if (!jobs.pinned && (session.liveClipsActive || session.liveClipsAttention) &&
+          (!changes || changes.some(job => job.kind === 'live_product_clips'))) {
+        tasks.push(jobs.refreshLiveClips())
+      }
+    }
+    if (route.name === 'workspace' && (!changes || changes.some(job =>
+      project.jobs.some(row => row.id === job.id) || project.latestAnalysis?.id === job.id || project.pendingAnalyzeId === job.id
+    ))) {
+      tasks.push(project.load(String(route.params.id), () =>
+        !disposed && !session.navigating && router.currentRoute.value.fullPath === route.fullPath))
+    }
+    const results = await Promise.allSettled(tasks)
+    if (!changes && !disposed) await checkImport()
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
+
+  // Keep one request batch in flight. Changes received after it started need
+  // one more pass, even when the first batch fails or a navigation intervenes.
+  let tail = Promise.resolve()
+  let queued: Promise<void> | undefined
+  let fullRefresh = false, needSummary = false
+  const progress = new Map<string, ProgressJob>()
+  function scheduleRefresh(changes?: ProgressJob[], fetchSummary = false) {
+    if (!changes) fullRefresh = true
+    else for (const job of changes) progress.set(job.id, job)
+    needSummary ||= fetchSummary
+    // Manual actions wait for their own batch, never for a stream of later events.
+    if (!queued) {
+      queued = tail.then(runQueued).catch(session.report)
+      tail = queued
+    }
+    return queued
+  }
+  async function runQueued() {
+    queued = undefined
+    if (disposed || session.navigating) return
+    const changes = fullRefresh ? undefined : [...progress.values()]
+    const fetchSummary = needSummary
+    progress.clear()
+    fullRefresh = needSummary = false
+    await refreshView(changes, fetchSummary)
+  }
+  function refresh() { return scheduleRefresh(undefined, true) }
   async function controlJob(job: Pick<Job, 'id' | 'kind'>, action: string) {
     await session.act(async()=>{
       const updated=await jobsApi.control(job.id,action)
@@ -69,21 +133,51 @@ export function createWorkspace(router: Router) {
   }
   async function start() {
     try {
-      await router.isReady();await session.connect();await session.refreshSummary()
-      if(disposed) return
+      disposed = false
+      await router.isReady();await session.connect()
+      if(disposed || stopEvents) return
+      stopNavigation = router.afterEach(() => {
+        if (fullRefresh || progress.size) void scheduleRefresh()
+      })
+      stopBusy = watch(() => session.busy, busy => {
+        if (!busy && session.pendingImportId) void scheduleRefresh()
+      })
+      let receivedSummary = false
       stopEvents=subscribeJobEvents({
-        onJobs:()=>{void refresh().catch(session.report)},
+        onJobs:event=>{
+          if (disposed) return
+          receivedSummary = true
+          if (event) {
+            needSummary = false
+            session.applySummary(event)
+          }
+          void scheduleRefresh(event?.progress_jobs, !event)
+        },
         onStatusChanged:()=>{
           const invoke=(window as Window & {__TAURI_INTERNALS__?:{invoke?:(command:string)=>Promise<void>}})
             .__TAURI_INTERNALS__?.invoke
           if(invoke) void invoke('flash_taskbar_for_job_status_change').catch(()=>{})
         },
         onOpen:()=>{if(session.error==='任务连接中断，正在尝试重连') session.error=''},
-        onError:message=>{session.error=message},
+        onError:message=>{
+          session.error=message
+          if (!receivedSummary && message==='任务连接中断，正在尝试重连') {
+            receivedSummary = true
+            void session.refreshSummary().catch(session.report)
+          }
+        },
       })
     } catch(cause) {session.report(cause)}
   }
-  function stop() {disposed=true;stopEvents?.()}
+  function stop() {
+    disposed=true
+    stopNavigation?.()
+    stopBusy?.()
+    stopEvents?.()
+    stopEvents=undefined
+    fullRefresh=needSummary=false
+    progress.clear()
+  }
   return {goProjects,openProject,goEditor,go,refreshProjects,refresh,controlJob,start,stop}
 }
 export type Workspace = ReturnType<typeof createWorkspace>

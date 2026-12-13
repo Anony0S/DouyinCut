@@ -4,7 +4,8 @@ import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { duration, seconds } from '../api'
 import type { Clip, Plan } from '../api'
-import { findMatchingTranscriptIndices, isTranscriptSentenceCoveredByClip, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
+import { useTranscriptWindow } from '../composables/useTranscriptWindow'
+import { transcriptSelection, findMatchingTranscriptIndices, isTranscriptSentenceCoveredByClip, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
 import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
@@ -604,19 +605,11 @@ async function playTranscriptSentence(sentence: TranscriptSentence) {
 }
 
 const asrScrollRef = ref<HTMLElement | null>(null)
-const asrItemElements = new Map<number, HTMLElement>()
 const linkedClipRange = ref<Pick<Clip, 'source_start_us' | 'source_end_us'> | null>(null)
 const asrLocatePulse = ref(false)
 let asrLocateToken = 0
 let asrLocatePulseTimer: ReturnType<typeof setTimeout> | undefined
 
-function setAsrItemElement(index: number, element: unknown) {
-  if (element instanceof HTMLElement) {
-    asrItemElements.set(index, element)
-  } else {
-    asrItemElements.delete(index)
-  }
-}
 function clearLinkedAsrHighlight() {
   asrLocateToken++
   clearTimeout(asrLocatePulseTimer)
@@ -648,34 +641,9 @@ async function locateClipInTranscript(clip: Clip) {
   asrLocatePulse.value = false
   await nextTick()
   if (token !== asrLocateToken) return
-  const container = asrScrollRef.value
-  const firstEl = asrItemElements.get(matchedIndices[0])
-  if (container && firstEl) {
-    const lastEl = asrItemElements.get(matchedIndices[matchedIndices.length - 1]) ?? firstEl
-    const containerRect = container.getBoundingClientRect()
-    const firstRect = firstEl.getBoundingClientRect()
-    const lastRect = lastEl.getBoundingClientRect()
-    const groupTop = firstRect.top - containerRect.top + container.scrollTop
-    const groupHeight = Math.max(firstRect.height, lastRect.bottom - firstRect.top)
-    const rawTarget = groupHeight <= container.clientHeight * 0.72
-      ? groupTop - (container.clientHeight - groupHeight) / 2
-      : groupTop - Math.max(16, container.clientHeight * 0.2)
-    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
-    const targetTop = Math.max(0, Math.min(rawTarget, maxScroll))
-    const distance = Math.abs(targetTop - container.scrollTop)
-    if (prefersReducedMotion() || !wasVisible) {
-      container.scrollTo({ top: targetTop, behavior: 'auto' })
-    } else if (distance > container.clientHeight * 2.5) {
-      const lead = Math.min(420, Math.round(container.clientHeight * 0.65))
-      const preJump = targetTop > container.scrollTop
-        ? Math.max(0, targetTop - lead)
-        : Math.min(maxScroll, targetTop + lead)
-      container.scrollTop = preJump
-      container.scrollTo({ top: targetTop, behavior: 'smooth' })
-    } else {
-      container.scrollTo({ top: targetTop, behavior: 'smooth' })
-    }
-  }
+  await locate(matchedIndices[0], matchedIndices[matchedIndices.length - 1],
+    wasVisible && !prefersReducedMotion(), () => token === asrLocateToken)
+  if (token !== asrLocateToken) return
   if (!prefersReducedMotion()) {
     asrLocatePulse.value = true
     asrLocatePulseTimer = setTimeout(() => {
@@ -696,7 +664,14 @@ function clipIdentityKey(clip: Clip): string {
   }
   return `manual-${localId}`
 }
+// Keep manual clip text resolution off the scroll and pointer-move paths.
+const clipDialogues = computed(() => new Map(
+  selectedPlan.value?.clips.map(clip => [clip, resolveClipDialogue(clip)] as const),
+))
 function clipDialogueText(clip: Clip): string {
+  return clipDialogues.value.get(clip) ?? ''
+}
+function resolveClipDialogue(clip: Clip): string {
   const candidate = clip.candidate_id ? clipEvidence(clip.candidate_id) : undefined
   const rangeChanged = !candidate
     || clip.source_start_us !== candidate.start_us
@@ -710,17 +685,14 @@ function clipDialogueText(clip: Clip): string {
 function isSentenceSelected(sentence: TranscriptSentence): boolean {
   return isTranscriptSentenceSelected(sentence, selectedPlan.value?.clips ?? [])
 }
-const selectedTranscriptCount = computed(() => {
-  if (!transcript.value?.ready || !selectedPlan.value) return 0
-  return transcript.value.sentences.filter(line => isTranscriptSentenceSelected(line, selectedPlan.value!.clips)).length
-})
-const filteredTranscriptSentences = computed(() => {
-  if (!transcript.value?.ready) return []
-  if (transcriptFilter.value === 'unselected' && selectedPlan.value) {
-    return transcript.value.sentences.filter(line => !isTranscriptSentenceSelected(line, selectedPlan.value!.clips))
-  }
-  return transcript.value.sentences
-})
+const transcriptRows = computed(() => transcriptSelection(
+  transcript.value?.ready ? transcript.value.sentences : [], selectedPlan.value?.clips ?? [],
+))
+const selectedTranscriptCount = computed(() => transcriptRows.value.reduce((n, row) => n + Number(row.selected), 0))
+const filteredTranscriptRows = computed(() => transcriptFilter.value === 'unselected'
+  ? transcriptRows.value.filter(row => !row.selected) : transcriptRows.value)
+const { range: asrWindow, onScroll: onAsrScroll, locate } = useTranscriptWindow(asrScrollRef, filteredTranscriptRows)
+
 const selectedPlanDurationUs = computed(() =>
   selectedPlan.value ? selectedPlan.value.clips.reduce((sum, c) => sum + c.source_end_us - c.source_start_us, 0) : 0,
 )
@@ -1532,28 +1504,27 @@ onUnmounted(()=>{
                 <div v-else-if="!transcriptVisible && analyzingAsset && !transcript?.ready" class="roughcut-asr-empty">
                   <p class="m-0 text-xs text-base-content/60 leading-relaxed">正在分段识别语音，完成后将自动展示全量口播…</p>
                 </div>
-                <div v-else-if="transcriptVisible" ref="asrScrollRef" class="roughcut-asr-scroll">
+                <div v-else-if="transcriptVisible" ref="asrScrollRef" class="roughcut-asr-scroll" style="overflow-anchor: none" @scroll.passive="onAsrScroll">
                   <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">正在加载全量转写…</p>
                   <p v-else-if="!transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">全量转写尚未完成，请稍后再次查看。</p>
-                  <p v-else-if="!filteredTranscriptSentences.length" class="m-0 py-4 text-center text-xs text-base-content/60">当前筛选下没有口播句子。</p>
-                  <div v-else class="flex flex-col gap-1.5">
+                  <p v-else-if="!filteredTranscriptRows.length" class="m-0 py-4 text-center text-xs text-base-content/60">当前筛选下没有口播句子。</p>
+                  <div v-else class="flex flex-col" :style="asrWindow.style">
                     <div
-                      v-for="(line,index) in filteredTranscriptSentences"
-                      :key="`${line.start_us}-${line.end_us}-${index}`"
-                      :ref="element => setAsrItemElement(index, element)"
+                      v-for="{ line, index, selected } in asrWindow.items"
+                      :key="index"
                       class="roughcut-asr-item rounded-field border border-base-300 px-2.5 py-1.5 transition-colors"
                       :class="[
-                        isSentenceSelected(line)
+                        selected
                           ? 'is-selected border-primary/35 bg-primary/10'
                           : 'bg-base-100/80 hover:bg-base-200/60',
                         {
                           'is-linked-active': isSentenceLinkedActive(line),
                           'is-linked-pulse': asrLocatePulse && isSentenceLinkedActive(line),
-                          'is-draggable': Boolean(selectedPlan) && !busy && !isSentenceSelected(line),
+                          'is-draggable': Boolean(selectedPlan) && !busy && !selected,
                           'is-drag-source': activeDrag?.kind === 'asr' && activeDrag.sentence === line,
                         },
                       ]"
-                      :title="selectedPlan && !isSentenceSelected(line) ? '按住拖动到右侧「入选片段」任意位置插入' : undefined"
+                      :title="selectedPlan && !selected ? '按住拖动到右侧「入选片段」任意位置插入' : undefined"
                       @pointerdown="onAsrSentencePointerDown(line, $event)"
                     >
                       <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -1567,7 +1538,7 @@ onUnmounted(()=>{
                           <svg class="asr-play-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                           <span>{{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</span>
                         </button>
-                        <span v-if="isSentenceSelected(line)" class="badge badge-soft badge-primary badge-xs">已入选</span>
+                        <span v-if="selected" class="badge badge-soft badge-primary badge-xs">已入选</span>
                         <button
                           v-else-if="selectedPlan"
                           type="button"

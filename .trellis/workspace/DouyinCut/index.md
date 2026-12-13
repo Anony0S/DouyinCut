@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 97
-- **Last Active**: 2026-12-08
+- **Total Sessions**: 101
+- **Last Active**: 2026-12-13
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~491 | Active |
+| `journal-2.md` | ~611 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 101 | 2026-12-13 | 长转写锚点和结算心跳竞态回归 | - | `kettu/douyincut-agentsmd` |
+| 100 | 2026-12-13 | 第三阶段长转写和视频耗时 | - | `kettu/douyincut-agentsmd` |
+| 99 | 2026-12-13 | 第二阶段后台轮询优化与隔离对照 | - | `kettu/douyincut-age` |
+| 98 | 2026-12-13 | 0.24.0 第一阶段列表、空领取和 SSE 性能优化 | - | `kettu/douyincut-0240-1-backendappproject` |
 | 97 | 2026-12-08 | 开发启动自动使用项目 FFmpeg | - | `-` |
 | 96 | 2026-12-08 | 任务状态变化的任务栏闪烁提醒 | - | `-` |
 | 95 | 2026-12-05 | 数据库锁后重试停录封存 | - | `master` |

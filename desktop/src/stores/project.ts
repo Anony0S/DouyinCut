@@ -49,6 +49,25 @@ export function isTranscriptSentenceSelected(
   return clips.some(clip => isTranscriptSentenceCoveredByClip(sentence, clip))
 }
 
+// Prefix maxima handle overlapping/nested clips in arbitrary timeline order.
+export function transcriptSelection(
+  sentences: readonly TranscriptSentence[],
+  clips: readonly Pick<Clip, 'source_start_us' | 'source_end_us'>[],
+) {
+  const spans = clips.map(c => ({ start: c.source_start_us, end: c.source_end_us }))
+    .sort((a, b) => a.start - b.start)
+  for (let i = 1; i < spans.length; i++) spans[i].end = Math.max(spans[i].end, spans[i-1].end)
+  return sentences.map((line, index) => {
+    let low = 0, high = spans.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (spans[mid].start < line.end_us) low = mid + 1
+      else high = mid
+    }
+    return { line, index, selected: low > 0 && spans[low-1].end > line.start_us }
+  })
+}
+
 export function findMatchingTranscriptIndices(
   sentences: readonly Pick<TranscriptSentence, 'start_us' | 'end_us'>[],
   clip: Pick<Clip, 'source_start_us' | 'source_end_us'>,

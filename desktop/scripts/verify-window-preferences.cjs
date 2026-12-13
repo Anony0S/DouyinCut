@@ -14,6 +14,7 @@ const preferences = modules().load('window-preferences.ts')
 
 async function main() {
   assert.equal(preferences.isDesktopWindowPreferencesSupported(), false)
+  assert.equal(await preferences.matchesMainWindowSize(), true)
   assert.deepEqual(await preferences.loadWindowPreferences(), {
     startupMode: 'restore',
     closeBehavior: 'tray',
@@ -115,7 +116,20 @@ async function main() {
     }],
     ['reset_main_window', undefined],
   ])
-  console.log('Window preferences: browser persistence, zoom fallback, and native command bridge passed.')
+  Object.assign(window, { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 1.5 })
+  let size = [1920, 1080]
+  window.__TAURI_INTERNALS__.invoke = async command => {
+    assert.equal(command, 'main_window_content_size')
+    return size
+  }
+  assert.equal(await preferences.matchesMainWindowSize(), true)
+  size = [1921, 1079]
+  assert.equal(await preferences.matchesMainWindowSize(), true, 'Allow CSS rounding')
+  size = [1024, 768]
+  assert.equal(await preferences.matchesMainWindowSize(), false, 'Reject a transient viewport')
+  size = null
+  assert.equal(await preferences.matchesMainWindowSize(), false, 'Ignore hidden or minimized windows')
+  console.log('Window preferences: persistence, zoom and native window size checks passed.')
 }
 
 main().catch(error => {

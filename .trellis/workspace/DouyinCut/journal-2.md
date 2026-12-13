@@ -609,3 +609,359 @@ Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
 ### Status
 
 [OK] **Completed**
+
+
+## Session 102: 优化直播间筛选与视频项目空状态
+<!-- trellis-session: v=2 fp=47246939fb5909ef -->
+
+**Date**: 2026-12-14
+**Task**: 优化直播间筛选与视频项目空状态
+**Branch**: `master`
+
+### Summary
+
+LiveRoomList、LiveMonitoringView 与 ProjectsView 调整筛选、搜索焦点和空状态操作，同步样式和规格。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monitoring.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、路由、任务分页、外观和直播徽标对比度通过。隔离空库浏览器验证筛选重置、Esc、添加弹窗和跳转，未测真实直播、视频导入及 WebView2。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 103: 素材与粗剪工作台视觉调整
+<!-- trellis-session: v=2 fp=0ef90a6a299d2a44 -->
+
+**Date**: 2026-12-14
+**Task**: 素材与粗剪工作台视觉调整
+**Branch**: `master`
+
+### Summary
+
+仅改视觉。App.vue、WorkspaceView.vue、AppearanceSettings.vue 和 style.css 统一侧栏与自绘标题栏配色、参数网格、片段正文和深浅主题。保留三栏与原有操作。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、粗剪、主题、路由、标题栏和直播徽标对比度测试通过。隔离示例验证浏览器布局，未验真实视频与 Windows 桌面。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 104: 统一浅色导航并重绘粗剪工作台
+<!-- trellis-session: v=2 fp=6f0a6b2ad1f09679 -->
+
+**Date**: 2026-12-14
+**Task**: 统一浅色导航并重绘粗剪工作台
+**Branch**: `master`
+
+### Summary
+
+用户明确浅色模式下侧栏也用浅色。App、AppearanceSettings、WorkspaceView 和 style.css 同步主题颜色、口播高亮和只读片段时长色带，保留三栏操作。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、粗剪、路由、外观、标题栏和徽标对比度通过。隔离示例浏览器验证深浅主题与片段比例，未测真实视频和原生窗口。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 105: 统一页面主题与精简片段标记
+<!-- trellis-session: v=2 fp=c4e6f5504764bbe3 -->
+
+**Date**: 2026-12-14
+**Task**: 统一页面主题与精简片段标记
+**Branch**: `master`
+
+### Summary
+
+共用紫色主操作、浅薄荷辅助色、渐变背景和圆角面板。按用户要求移除时长色带、统一片段序号、降低已入选口播底色，段数和总时长保留在标题旁。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 构建及粗剪、路由、日志、外观、标题栏、分页、工作目录、直播徽标和缩略图测试通过。浏览器验证七页深浅主题，粗剪使用示例，未验 Windows 独立窗口和真实云端、直播、剪映。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 106: 自定义主题色
+<!-- trellis-session: v=2 fp=c176624e94680bb7 -->
+
+**Date**: 2026-12-14
+**Task**: 自定义主题色
+**Branch**: `master`
+
+### Summary
+
+本地设置的外观与显示支持预设和自定义主题色。主题色与深浅模式独立选择，并通过本地配置保存与同步。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md), [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/api.md](../../spec/project/api.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、外观、路由、粗剪、标题栏、窗口偏好、直播徽标对比度及 Rust 外观读写测试通过。
+- [OK] 浏览器核对深浅模式、预设色、自定义色值、非法输入、刷新保留、跨页应用与恢复默认。未实测原生取色弹窗和安装版多窗口联动。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 107: 钴蓝默认色与连续窗口背景
+<!-- trellis-session: v=2 fp=718266c3c1922422 -->
+
+**Date**: 2026-12-14
+**Task**: 钴蓝默认色与连续窗口背景
+**Branch**: `master`
+
+### Summary
+
+默认主题色改为钴蓝，保留已选色。标题栏、侧边栏与内容区的渐变按窗口对齐，主窗口标题居中并去掉重复图标。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md), [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、外观、标题栏、窗口偏好、路由、粗剪、直播徽标对比度及 Rust 外观保存测试通过。浏览器临时挂载自绘标题栏组件核对深浅模式与收起侧栏，未在 Windows 安装版实测。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 108: 侧栏展开与选中滑块
+<!-- trellis-session: v=2 fp=fbf1e02e66cac300 -->
+
+**Date**: 2026-12-14
+**Task**: 侧栏展开与选中滑块
+**Branch**: `master`
+
+### Summary
+
+侧栏文字随展开延后淡入，导航、设置页签、项目与任务筛选使用选中滑块。改善已固定和已完成状态的对比度，保留减少动态效果选项。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、外观、路由、窗口、粗剪、更新与侧栏、直播时间线、平台设置、删除确认测试均通过。默认钴蓝下已固定与已完成对比度分别为浅色 5.72 和 5.97，深色 8.07 和 8.43。
+- [OK] 浏览器逐帧检查侧栏开合、选中滑块与主内容位置，查看浅色和深色项目页。未实测 Windows 安装版。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 109: 固定侧栏开合时的图标位置
+<!-- trellis-session: v=2 fp=5d2a73735ed982e0 -->
+
+**Date**: 2026-12-14
+**Task**: 固定侧栏开合时的图标位置
+**Branch**: `master`
+
+### Summary
+
+移除工作空间标题，开合时固定品牌和导航图标，底部开合按钮仅水平移动。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 浏览器宽窄窗口分别逐帧测量，品牌与七项导航图标在开合期间横纵位移均为零。构建及更新、路由、直播时间线、外观测试通过。未在 Windows 安装版实测。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 110: 窗口恢复时稳定侧栏状态
+<!-- trellis-session: v=2 fp=d8f9348683be5a32 -->
+
+**Date**: 2026-12-14
+**Task**: 窗口恢复时稳定侧栏状态
+**Branch**: `master`
+
+### Summary
+
+隐藏、零尺寸和短暂跨越宽度分界不触发侧栏收展。恢复时保持原宽度区间内的手动选择，跨区间时直接定位。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、侧栏恢复模拟、更新、路由、直播时间线、标题栏、窗口偏好与外观测试通过。浏览器验证 1100 像素分界、切换后台后保留手动展开和手动动画。Windows 安装版最小化及托盘恢复未实机验证。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 111: 托盘恢复时保留侧栏状态
+<!-- trellis-session: v=2 fp=0c8c9ccf573bb5d4 -->
+
+**Date**: 2026-12-14
+**Task**: 托盘恢复时保留侧栏状态
+**Branch**: `master`
+
+### Summary
+
+同一窗口从最小化或托盘恢复时保留侧栏状态。核对原生客户区物理尺寸，处理失焦、托盘隐藏与唤回通知，过滤分阶段恢复和过期的异步尺寸结果。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/api.md](../../spec/project/api.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 浏览器模拟托盘和最小化分阶段恢复，展开与收起分别保持 204 和 58 CSS 像素，后续正常缩放仍触发自动切换。未在 Windows 安装版实际操作托盘。
+- [OK] 前端构建、更新与侧栏、窗口偏好、标题栏、直播时间线、路由和外观测试通过。28 项 Rust 测试及 cargo check --release 通过。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 112: 运行日志侧栏动画与切页优化
+<!-- trellis-session: v=2 fp=e7f1a73af879d24e -->
+
+**Date**: 2026-12-14
+**Task**: 运行日志侧栏动画与切页优化
+**Branch**: `master`
+
+### Summary
+
+运行日志按可视区分批渲染并测量换行高度，首次读取保留布局。切回页面时复用阅读位置与筛选，按跟随状态补读，离开后停止轮询和快捷键监听。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建及 logs、routing、live-timeline、updates、delete-wiring 通过。验证长日志、跨屏搜索、复制全部筛选行和页面恢复。
+- [OK] Kettu 浏览器使用 2400 行模拟日志对照，侧栏宽度采样从 3 个增至 14 个，切回页面未采到空白帧。实际日志页开合侧栏后保持在底部。未实测 Windows 安装版 WebView。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 113: 稳定日志滚动与选中动画
+<!-- trellis-session: v=2 fp=a02a77276aad0b3a -->
+
+**Date**: 2026-12-14
+**Task**: 稳定日志滚动与选中动画
+**Branch**: `master`
+
+### Summary
+
+日志分批测高改用独立占位与浏览器滚动锚定。文件、分类、级别和进程复用滑块。侧栏文字固定排版并随展开渐显。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md), [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建和 logs、updates、routing、appearance、delete-wiring 测试通过。
+- [OK] Kettu 浏览器对照 1800 行混合长度日志，快速上滚位移误差超过 2 像素的次数从 7 降至 0。检查四组滑块中间位置与落点、侧栏渐显及实际日志页 PageUp 和 End。未实测 Windows 安装版。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 114: 直播监控滑块与共用动效
+<!-- trellis-session: v=2 fp=027cc73790da8973 -->
+
+**Date**: 2026-12-14
+**Task**: 直播监控滑块与共用动效
+**Branch**: `master`
+
+### Summary
+
+直播间列表、状态筛选、录制场次选中框和商品片段排序采用共用滑块。滑块起步与接近目标时较快，中段放缓，位置与尺寸同步过渡。
+Topics: [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monitoring.md), [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、直播时间线、批量导入、删除交互、更新与侧栏、日志及外观测试通过。
+- [OK] Kettu 浏览器用模拟数据逐帧检查四组滑块及连续点击，落点误差在 1 CSS 像素内。实际页面验证状态筛选和直播间选中恢复。未实测 Windows 安装版和真实录制场次切换。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 115: 恢复共用滑块原有节奏
+<!-- trellis-session: v=2 fp=444e8adf835ec41c -->
+
+**Date**: 2026-12-14
+**Task**: 恢复共用滑块原有节奏
+**Branch**: `master`
+
+### Summary
+
+按用户反馈取消中段放缓、两端加速，恢复原有 235ms 位移缓出和 210ms 尺寸过渡。保留直播监控新增滑块。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、直播时间线与侧栏回归通过。浏览器验证直播间筛选往返切换的曲线、时长和选中位置。
+
+### Status
+
+[OK] **Completed**

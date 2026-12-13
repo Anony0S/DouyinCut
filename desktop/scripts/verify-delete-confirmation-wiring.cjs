@@ -24,7 +24,7 @@ const api = async (url, method) => {
     if (fail) throw new Error('活动任务禁止删除')
     return { cleanup_pending: [], file_deleted: true, project_file_retained: false }
   }
-  if (url.startsWith('/projects?')) return { items: [], total: 0, page: 1, pages: 1, page_size: 20 }
+  if (url.startsWith('/projects?')) return { items: [], total: 0, page: 1, pages: 1, page_size: 24, pending_imports: [], status_counts: { all: 0, processing: 0, attention: 0, pending: 0, completed: 0, cancelled: 0 } }
   if (url === '/auth') return {}
   throw new Error(`Unexpected API: ${url}`)
 }
@@ -49,11 +49,13 @@ function load(file) {
   return result.exports
 }
 const listeners = new Map()
+global.ResizeObserver = class { observe() {} disconnect() {} }
 global.window = { innerWidth: 800, innerHeight: 600,
+  matchMedia: () => Object.assign(new EventTarget(), { matches: true }),
   addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
   removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
 }
-const node = type => { const el = { type, props: {}, children: [], parent: null, text: '',
+const node = type => { const el = { type, props: {}, style: {}, children: [], parent: null, text: '',
   getBoundingClientRect: () => ({ left: 40, right: 90, top: 120, bottom: 150 }),
   focus() {}, contains(target) { return target === el || el.children.some(c => c.contains(target)) },
 }; return el }
@@ -87,7 +89,7 @@ async function checkConfirmation(root, label, expectedCall, message) {
 async function verify() {
   const projects = await mount('views/ProjectsView.vue')
   const list = load(path.join(src, 'stores/projects.ts')).useProjectsStore(projects.pinia)
-  const item = { id: 'video', name: '测试项目', status: 'pending', output_duration_us: null }
+  const item = { id: 'video', name: '测试项目', updated_at: 1735804800, status: 'pending', output_duration_us: null }
   list.projectPage.items = [item]; await settle()
   await checkConfirmation(projects.root, '删除', '/projects/video', '原始视频文件')
   list.projectPage.items = [item]; fail = true; await settle()

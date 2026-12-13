@@ -570,7 +570,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   height: 100dvh;
-  background: var(--sidebar);
+  background: var(--canvas);
   color: var(--text);
   border-right: 1px solid var(--sidebar-border);
   overflow: hidden;
@@ -650,7 +650,8 @@ onUnmounted(() => {
   display: flex;
   gap: 10px;
   padding: 8px;
-  border-radius: 8px;
+  border-radius: 12px;
+  box-shadow: var(--panel-shadow);
   border: 1px solid var(--app-border);
   background: var(--color-base-100);
 }

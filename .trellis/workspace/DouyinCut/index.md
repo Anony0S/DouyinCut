@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 101
-- **Last Active**: 2026-12-13
+- **Total Sessions**: 115
+- **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~611 | Active |
+| `journal-2.md` | ~967 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,20 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 115 | 2026-12-14 | 恢复共用滑块原有节奏 | - | `master` |
+| 114 | 2026-12-14 | 直播监控滑块与共用动效 | - | `master` |
+| 113 | 2026-12-14 | 稳定日志滚动与选中动画 | - | `master` |
+| 112 | 2026-12-14 | 运行日志侧栏动画与切页优化 | - | `master` |
+| 111 | 2026-12-14 | 托盘恢复时保留侧栏状态 | - | `master` |
+| 110 | 2026-12-14 | 窗口恢复时稳定侧栏状态 | - | `master` |
+| 109 | 2026-12-14 | 固定侧栏开合时的图标位置 | - | `master` |
+| 108 | 2026-12-14 | 侧栏展开与选中滑块 | - | `master` |
+| 107 | 2026-12-14 | 钴蓝默认色与连续窗口背景 | - | `master` |
+| 106 | 2026-12-14 | 自定义主题色 | - | `master` |
+| 105 | 2026-12-14 | 统一页面主题与精简片段标记 | - | `master` |
+| 104 | 2026-12-14 | 统一浅色导航并重绘粗剪工作台 | - | `master` |
+| 103 | 2026-12-14 | 素材与粗剪工作台视觉调整 | - | `master` |
+| 102 | 2026-12-14 | 优化直播间筛选与视频项目空状态 | - | `master` |
 | 101 | 2026-12-13 | 长转写锚点和结算心跳竞态回归 | - | `kettu/douyincut-agentsmd` |
 | 100 | 2026-12-13 | 第三阶段长转写和视频耗时 | - | `kettu/douyincut-agentsmd` |
 | 99 | 2026-12-13 | 第二阶段后台轮询优化与隔离对照 | - | `kettu/douyincut-age` |

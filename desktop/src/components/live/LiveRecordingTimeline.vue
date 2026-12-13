@@ -4,6 +4,7 @@ import type { LiveSession, LiveSessionSummary } from '../../services/liveMonitor
 
 type SessionTiming = Pick<LiveSessionSummary, 'status' | 'started' | 'ended' | 'end_time_source'>
 import ConfirmPopover from '../ConfirmPopover.vue'
+import SelectionSlider from '../SelectionSlider.vue'
 import LiveIcon from './LiveIcon.vue'
 import { formatBytes, formatLiveTime } from './presentation'
 import RecordingDatePicker from './RecordingDatePicker.vue'
@@ -142,6 +143,7 @@ function clipsLabel(item: LiveSession) {
           <span v-for="tick in ticks" :key="tick.position" :style="{ left: `${tick.position}%` }">{{ tick.label }}</span>
         </div>
         <div class="live-recording-timeline-track" role="group" aria-label="选择录制场次">
+          <SelectionSlider :key="start" :selection="selectedId" :layout="sessions" />
           <button v-for="item in chronological" :key="item.id" type="button"
             class="btn btn-sm live-recording-timeline-period"
             :class="{ 'is-selected': item.id === selectedId, 'is-recording': item.status === 'recording' }"

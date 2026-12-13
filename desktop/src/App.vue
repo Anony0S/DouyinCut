@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionSlider from './components/SelectionSlider.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { RouterView, useRoute, useRouter } from 'vue-router'
@@ -8,6 +9,7 @@ import { createWorkspace, provideWorkspace } from './workspace'
 import { provideVideoImport } from './composables/useVideoImport'
 import LiveIcon from './components/live/LiveIcon.vue'
 import WindowTitlebar from './components/WindowTitlebar.vue'
+import { matchesMainWindowSize } from './window-preferences'
 import { hasUnsavedChanges as hasRegisteredUnsavedChanges } from './exit-guards'
 import { jobsApi } from './services/jobs'
 import { api } from './api'
@@ -33,7 +35,18 @@ const workspace=createWorkspace(router)
 provideWorkspace(workspace)
 const {fileInput,selectFile}=provideVideoImport(workspace)
 const sidebarViewport = window.matchMedia('(max-width: 1100px)')
-const sidebarCollapsed = ref(sidebarViewport.matches)
+// Only a change between stable, visible breakpoints may override a manual toggle.
+const hasWindowSize = () => window.innerWidth !== 0 && window.innerHeight !== 0
+const viewportUnavailable = () => document.hidden || !hasWindowSize()
+let restoringSidebar = viewportUnavailable()
+let sidebarSuspended = false
+let stableWidth = hasWindowSize() ? window.innerWidth : 0
+let restoreWidth: number | undefined
+let lastNarrow = hasWindowSize() && sidebarViewport.matches
+let sidebarTimer: number | undefined
+let viewportRevision = 0
+const sidebarCollapsed = ref(lastNarrow)
+const sidebarInstant = ref(restoringSidebar)
 const sidebarToggleLabel = computed(() => sidebarCollapsed.value ? '展开侧边栏' : '收起侧边栏')
 const sidebarItems = [
   { route: 'live-monitoring', label: '直播监控', icon: 'radio', open: () => workspace.go('live-monitoring') },
@@ -44,11 +57,92 @@ const sidebarItems = [
   { route: 'local-settings', label: '本地设置', icon: 'server', open: () => workspace.go('local-settings') },
   { route: 'logs', label: '运行日志', icon: 'document', open: () => workspace.go('logs') },
 ] as const
-function onSidebarViewportChange(event: MediaQueryListEvent) {
-  sidebarCollapsed.value = event.matches
+function cancelSidebarCheck() {
+  viewportRevision++
+  if (sidebarTimer !== undefined) window.clearTimeout(sidebarTimer)
+  sidebarTimer = undefined
 }
-onMounted(() => sidebarViewport.addEventListener('change', onSidebarViewportChange))
-onUnmounted(() => sidebarViewport.removeEventListener('change', onSidebarViewportChange))
+
+function toggleSidebar() {
+  cancelSidebarCheck()
+  lastNarrow = sidebarViewport.matches
+  stableWidth = window.innerWidth
+  restoreWidth = undefined
+  restoringSidebar = false
+  sidebarInstant.value = false
+  sidebarCollapsed.value = !sidebarCollapsed.value
+}
+
+function freezeSidebar() {
+  if (!restoringSidebar) restoreWidth = stableWidth
+  restoringSidebar = true
+  sidebarInstant.value = true
+}
+
+function suspendSidebar() {
+  cancelSidebarCheck()
+  sidebarSuspended = true
+  freezeSidebar()
+}
+
+function resumeSidebar() {
+  sidebarSuspended = false
+  checkSidebarViewport()
+}
+
+function checkSidebarViewport() {
+  cancelSidebarCheck()
+  if (sidebarSuspended) return
+  if (viewportUnavailable()) return freezeSidebar()
+  if (!restoringSidebar && sidebarViewport.matches === lastNarrow) return
+
+  const revision = viewportRevision
+  sidebarTimer = window.setTimeout(async () => {
+    sidebarTimer = undefined
+    if (viewportUnavailable()) return
+    const matchesWindow = await matchesMainWindowSize()
+    if (revision !== viewportRevision || viewportUnavailable()) return
+    if (!matchesWindow) return freezeSidebar()
+    const narrow = sidebarViewport.matches
+    // A maximized window can reappear at its normal width before returning to its original width.
+    // Rebase the breakpoint on resume without changing the currently rendered sidebar.
+    const resuming = restoreWidth !== undefined && (restoringSidebar || window.innerWidth === restoreWidth)
+    if (!resuming && narrow !== lastNarrow) {
+      sidebarInstant.value = restoringSidebar
+      sidebarCollapsed.value = narrow
+    }
+    lastNarrow = narrow
+    stableWidth = window.innerWidth
+    if (!resuming || stableWidth === restoreWidth) restoreWidth = undefined
+    restoringSidebar = false
+  }, 100)
+}
+
+function onWindowResize() {
+  if (restoringSidebar || viewportUnavailable()) checkSidebarViewport()
+  else if (lastNarrow === sidebarViewport.matches) stableWidth = window.innerWidth
+}
+
+onMounted(() => {
+  sidebarViewport.addEventListener('change', checkSidebarViewport)
+  window.addEventListener('resize', onWindowResize)
+  window.addEventListener('blur', suspendSidebar)
+  window.addEventListener('focus', resumeSidebar)
+  window.addEventListener('douyincut-window-hiding', suspendSidebar)
+  window.addEventListener('douyincut-window-restored', resumeSidebar)
+  document.addEventListener('visibilitychange', checkSidebarViewport)
+  checkSidebarViewport()
+})
+onUnmounted(() => {
+  cancelSidebarCheck()
+  sidebarViewport.removeEventListener('change', checkSidebarViewport)
+  window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('blur', suspendSidebar)
+  window.removeEventListener('focus', resumeSidebar)
+  window.removeEventListener('douyincut-window-hiding', suspendSidebar)
+  window.removeEventListener('douyincut-window-restored', resumeSidebar)
+  document.removeEventListener('visibilitychange', checkSidebarViewport)
+})
 function dismissToast(id:number) {
   toasts.value=toasts.value.filter(item=>item.id!==id)
   const timer=toastTimers.get(id)
@@ -136,22 +230,31 @@ onMounted(()=>{
 onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
 </script>
 <template>
-  <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
-    <WindowTitlebar title="DouyinCut · 服装直播剪辑" />
+  <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'sidebar-instant': sidebarInstant }">
+    <WindowTitlebar title="DouyinCut · 服装直播剪辑" :show-icon="false" />
     <aside class="sidebar">
-      <div class="brand"><span class="brand-icon">D</span><div>DouyinCut<small>服装直播剪辑工作台</small></div></div>
-      <div class="nav-label">工作空间</div>
-      <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="工作空间">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="currentColor">
+            <path fill-rule="evenodd" d="M6 5h8a11 11 0 0 1 0 22H6v-8l4-2v6h4a7 7 0 0 0 0-14h-4v5l-4 2z"/>
+            <path d="M13 12.5 19 16l-6 3.5z"/>
+          </svg>
+        </span>
+        <div>DouyinCut<small>服装直播剪辑工作台</small></div>
+      </div>
+      <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="主导航">
+        <SelectionSlider :selection="route.name" vertical full-width />
         <div v-for="item in sidebarItems" :key="item.route"
-          :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? item.label : undefined">
+          :class="{ 'tooltip tooltip-right': sidebarCollapsed, 'nav-settings-start': item.route === 'settings' }" :data-tip="sidebarCollapsed ? item.label : undefined">
           <button type="button" class="sidebar-link" :class="{ active: route.name === item.route }"
             :aria-current="route.name === item.route ? 'page' : undefined" :aria-label="sidebarCollapsed ? item.label : undefined"
             :disabled="busy || (item.route === 'workspace' && !project.assetId)" @click="item.open">
             <LiveIcon :name="item.icon" />
-            <span class="nav-text">{{ item.label }}</span>
-            <span v-if="item.route === 'workspace'" class="nav-badge">01</span>
-            <span v-else-if="item.route === 'projects' && activeJobs > 0" class="nav-badge nav-badge-live" :title="`${activeJobs} 项后台任务进行中`">
-              <span class="nav-pulse-dot" aria-hidden="true"></span>{{ activeJobs }}
+            <span class="sidebar-caption" :aria-hidden="sidebarCollapsed">
+              <span class="nav-text">{{ item.label }}</span>
+              <span v-if="item.route === 'projects' && activeJobs > 0" class="nav-badge nav-badge-live" :title="`${activeJobs} 项后台任务进行中`">
+                <span class="nav-pulse-dot" aria-hidden="true"></span>{{ activeJobs }}
+              </span>
             </span>
           </button>
         </div>
@@ -169,7 +272,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
         <button type="button" class="btn btn-ghost btn-square btn-xs sidebar-toggle"
           :aria-label="sidebarToggleLabel" :title="sidebarToggleLabel"
           :aria-expanded="!sidebarCollapsed" aria-controls="sidebar-navigation"
-          @click="sidebarCollapsed = !sidebarCollapsed">
+          @click="toggleSidebar">
           <LiveIcon :name="sidebarCollapsed ? 'sidebar-expand' : 'sidebar-collapse'" />
         </button>
       </div>
@@ -178,7 +281,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
     <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'logs-main': route.name==='logs' }">
       <input ref="fileInput" class="file-input" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
       <RouterView v-slot="{ Component }">
-        <KeepAlive include="LiveMonitoringView">
+        <KeepAlive include="LiveMonitoringView,LogsView">
           <component :is="Component" />
         </KeepAlive>
       </RouterView>

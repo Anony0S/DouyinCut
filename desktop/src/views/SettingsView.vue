@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionSlider from "../components/SelectionSlider.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute } from "vue-router";
@@ -442,7 +443,7 @@ onUnmounted(() => {
   <section class="settings-panel mx-auto w-full min-w-0 max-w-[768px] pb-8">
     <div class="cloud-page-heading">
       <div class="min-w-0">
-        <h1>云端设置</h1>
+        <h1 class="page-title"><LiveIcon name="settings" />云端设置</h1>
         <p class="cloud-page-subtitle">统一管理 AI 模型、对象存储与直播选品账号，各卡片独立保存。</p>
       </div>
       <div class="cloud-security-pill" title="模型密钥、OSS 凭据与平台令牌均保存在本机 Windows 凭据管理器">
@@ -452,6 +453,7 @@ onUnmounted(() => {
     </div>
 
     <div class="settings-tabs" role="tablist" aria-label="云端设置">
+      <SelectionSlider :selection="activeCloudSection" />
       <button
         v-for="(section, index) in cloudSections"
         :id="`settings-tab-${section.id}`"

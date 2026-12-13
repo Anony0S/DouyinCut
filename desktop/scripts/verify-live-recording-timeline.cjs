@@ -111,6 +111,12 @@ function remove(el) {
   el.parent = null
 }
 const renderer = vue.createRenderer({
+  insertStaticContent(html, parent, anchor) {
+    const el = Object.assign(node('static'), { text: html, parent })
+    const index = parent.children.indexOf(anchor)
+    parent.children.splice(index < 0 ? parent.children.length : index, 0, el)
+    return [el, el]
+  },
   createElement: node, createComment: () => node('comment'), createText: text => ({ ...node('text'), text }),
   setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text },
   patchProp: (el, key, old, value) => { el.props[key] = value },

@@ -442,16 +442,17 @@ onDeactivated(() => {
 <template>
   <section class="live-page" aria-label="直播监控工作台">
     <div class="live-toolbar">
-      <p>
+      <div class="live-toolbar-title">
+        <h1 class="page-title is-mint"><LiveIcon name="radio" />直播监控</h1>
         <span
           :class="['badge', 'badge-soft', 'badge-sm', connected ? 'badge-success' : 'badge-warning']">
           <span :class="['status', 'status-xs', connected ? 'status-success' : 'status-warning']"></span>
-          {{ connected ? "监控工作台已连接" : "等待本地服务连接" }}
+          {{ connected ? "已连接" : "等待本地服务连接" }}
         </span>
         <span class="live-toolbar-note">
           列表每 5 秒同步 · 开播状态每 20 秒检测
         </span>
-      </p>
+      </div>
       <div class="live-toolbar-actions">
         <span v-if="updatedAt" class="live-updated">
           更新于 {{ formatLiveTime(updatedAt, true) }}
@@ -679,20 +680,14 @@ onDeactivated(() => {
       </div>
 
       <div v-else class="live-detail live-welcome">
-        <span class="live-welcome-illustration">
+        <span class="workspace-empty-icon" aria-hidden="true">
           <LiveIcon name="radio" />
-          <i></i>
         </span>
-        <span class="live-section-kicker">从一场直播开始</span>
-        <h2>把直播素材，留给下一条好视频</h2>
-        <p>
-          添加抖音直播间，自动监控开播并将录制内容保存在本机。
-          <br />
-          商品讲解与录制内容集中管理，随时导入剪辑。
-        </p>
-        <button class="btn btn-soft btn-primary" @click="showCreate = true">
+        <h2>添加第一个直播间</h2>
+        <p>粘贴抖音直播间链接或分享短链，开播后自动录制到本机。</p>
+        <button class="btn btn-primary" @click="showCreate = true">
           <LiveIcon name="plus" />
-          添加第一个直播间
+          添加直播间
         </button>
         <div class="live-welcome-steps">
           <span>

@@ -493,6 +493,9 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         api.prevent_close();
         match close_behavior {
             crate::window_preferences::CloseBehavior::Tray => {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    let _ = webview.eval("window.dispatchEvent(new Event('douyincut-window-hiding'))");
+                }
                 let _ = window.hide();
                 let should_show_notice = window
                     .app_handle()
@@ -582,14 +585,23 @@ fn restore_main_window(app: &tauri::AppHandle) {
         .get_webview_window("workbench")
         .or_else(|| app.get_webview_window("main"))
     {
-        let _ = window.unminimize();
-        let _ = window.show();
+        let hidden = !window.is_visible().unwrap_or(false);
+        let minimized = window.is_minimized().unwrap_or(false);
         if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
             if preferences.take_pending_maximize() {
                 let _ = window.maximize();
             }
         }
+        if hidden {
+            let _ = window.show();
+        }
+        if minimized {
+            let _ = window.unminimize();
+        }
         let _ = window.set_focus();
+        if hidden || minimized {
+            let _ = window.eval("window.dispatchEvent(new Event('douyincut-window-restored'))");
+        }
     }
 }
 

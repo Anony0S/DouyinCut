@@ -59,6 +59,7 @@ fn main() {
             appearance_preferences::get_appearance_preference,
             appearance_preferences::set_appearance_preference,
             window_preferences::get_window_preferences,
+            window_preferences::main_window_content_size,
             window_preferences::set_window_preferences,
             window_preferences::reset_main_window,
             taskbar::flash_taskbar_for_job_status_change

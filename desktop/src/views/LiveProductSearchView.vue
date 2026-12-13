@@ -420,7 +420,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-dvh overflow-hidden pt-[var(--titlebar-height)]">
+  <div class="app-canvas h-dvh overflow-hidden pt-[var(--titlebar-height)]">
     <WindowTitlebar title="跨场次商品搜索与合并 · DouyinCut">
       <template #controls>
         <button
@@ -455,7 +455,7 @@ onBeforeUnmount(() => {
     <div role="main" class="mx-auto flex h-full max-w-[110rem] flex-col gap-3 px-4 py-3.5">
       <header class="flex shrink-0 flex-wrap items-center justify-between gap-2.5">
         <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-          <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-content shadow-sm">
+          <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-[var(--mint-tint)] text-[var(--mint-ink)]">
             <LiveIcon name="search" class="size-5" />
           </div>
           <div class="min-w-0">

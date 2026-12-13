@@ -518,7 +518,7 @@ onUnmounted(() => {
   <div class="publish-page">
     <header class="publish-header">
       <div class="publish-header-copy">
-        <h1>抖音发布</h1>
+        <h1 class="page-title"><LiveIcon name="upload" />抖音发布</h1>
         <p>管理多抖音创作者账号与剪映成片导出目录，按默认草稿名自动识别商品和来源主播并独立打开发布页。</p>
       </div>
       <div class="publish-header-actions">
@@ -620,7 +620,8 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="!folders.length" class="publish-empty">
-            <p>还没有配置剪映成片导出文件夹。</p>
+            <span class="workspace-empty-icon"><LiveIcon name="folder" /></span>
+            <strong>还没有配置剪映成片导出文件夹</strong>
             <p class="text-xs opacity-70">可添加一个统一导出目录，或按主播分别添加导出目录并绑定抖音账号。</p>
             <div class="flex flex-wrap justify-center gap-2 mt-2">
               <button type="button" class="btn btn-sm btn-primary" @click="openFolderManager">添加导出目录</button>
@@ -631,6 +632,7 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="!filteredVideos.length" class="publish-empty">
+            <span class="workspace-empty-icon"><LiveIcon :name="videos.length ? 'search' : 'video'" /></span>
             <p v-if="!videos.length">当前配置的目录中暂未扫描到视频文件（支持 MP4 / MOV / MKV / M4V）。</p>
             <p v-else>当前筛选条件下没有匹配的视频。</p>
             <div class="flex flex-wrap justify-center gap-2 mt-2">
@@ -810,7 +812,7 @@ onUnmounted(() => {
             显示 {{ filteredVideos.length }} / {{ videos.length }} 个视频
             <template v-if="scannedAt"> · 上次扫描 {{ formatTime(scannedAt) }}</template>
           </span>
-          <span v-if="!nativeSupported" class="text-warning">当前在浏览器模式运行，打开多账号抖音创作者窗口请在 Windows 桌面端使用。</span>
+          <span v-if="!nativeSupported" class="publish-browser-note">当前在浏览器模式运行，打开多账号抖音创作者窗口请在 Windows 桌面端使用。</span>
           <span v-else>每个账号使用独立浏览器登录态，互不串号；支持同时打开多个账号窗口。</span>
         </footer>
       </div>
@@ -1092,7 +1094,7 @@ onUnmounted(() => {
 
 .publish-header-copy h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 650;
 }
 
@@ -1287,12 +1289,21 @@ onUnmounted(() => {
   place-content: center;
   justify-items: center;
   gap: 8px;
-  min-height: 240px;
+  min-height: min-content;
+  height: 100%;
   padding: 32px 24px;
   text-align: center;
   color: var(--text-muted);
 }
 
+.publish-browser-note {
+  color: color-mix(in oklab, var(--color-warning) 52%, var(--text));
+}
+
+.publish-empty strong {
+  font-size: 19px;
+  color: var(--text);
+}
 .publish-empty p {
   margin: 0;
 }

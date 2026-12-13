@@ -1,8 +1,10 @@
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use std::{fs, io, path::PathBuf, sync::Mutex};
 use tauri::{Manager, Theme};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Appearance {
     #[default]
     System,
@@ -20,14 +22,6 @@ impl Appearance {
         }
     }
 
-    fn key(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-
     fn tauri_theme(self) -> Option<Theme> {
         match self {
             Self::System => None,
@@ -37,9 +31,21 @@ impl Appearance {
     }
 }
 
+const DEFAULT_ACCENT: &str = "#2563eb";
+
+fn valid_accent(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppearancePreference {
+    appearance: Appearance,
+    accent: String,
+}
+
 pub struct AppearanceHost {
     path: PathBuf,
-    appearance: Mutex<Appearance>,
+    preference: Mutex<AppearancePreference>,
 }
 
 impl AppearanceHost {
@@ -56,24 +62,29 @@ impl AppearanceHost {
             .and_then(Value::as_str)
             .and_then(Appearance::parse)
             .unwrap_or_default();
+        let accent = saved
+            .get("accent")
+            .and_then(Value::as_str)
+            .filter(|value| valid_accent(value))
+            .unwrap_or(DEFAULT_ACCENT)
+            .to_ascii_lowercase();
         Ok(Self {
             path,
-            appearance: Mutex::new(appearance),
+            preference: Mutex::new(AppearancePreference { appearance, accent }),
         })
     }
 
-    pub fn get(&self) -> Result<String, String> {
-        self.appearance
+    pub fn get(&self) -> Result<AppearancePreference, String> {
+        self.preference
             .lock()
-            .map(|appearance| appearance.key().to_owned())
+            .map(|current| current.clone())
             .map_err(|_| "外观设置不可用，请重启应用。".to_owned())
     }
 
     pub fn window_theme(&self) -> Option<Theme> {
-        self.appearance
-            .lock()
+        self.get()
             .ok()
-            .and_then(|appearance| appearance.tauri_theme())
+            .and_then(|current| current.appearance.tauri_theme())
     }
 
     pub fn apply_to_window(&self, window: &tauri::WebviewWindow) {
@@ -85,15 +96,13 @@ impl AppearanceHost {
     }
 
     pub fn apply_to_app(&self, app: &tauri::AppHandle, source_label: Option<&str>) {
-        let current = self
-            .appearance
-            .lock()
-            .map(|appearance| *appearance)
-            .unwrap_or_default();
-        let theme = current.tauri_theme();
+        let Ok(current) = self.get() else { return };
+        let theme = current.appearance.tauri_theme();
+        let Ok(detail) = serde_json::to_string(&current) else {
+            return;
+        };
         let script = format!(
-            "window.dispatchEvent(new CustomEvent('douyincut-appearance-change', {{ detail: {} }}))",
-            serde_json::to_string(current.key()).unwrap_or_else(|_| "\"system\"".to_owned())
+            "window.dispatchEvent(new CustomEvent('douyincut-appearance-change', {{ detail: {detail} }}))"
         );
         for window in app.windows().values() {
             let _ = window.set_theme(theme);
@@ -102,7 +111,10 @@ impl AppearanceHost {
             if source_label != Some(label.as_str())
                 && (matches!(
                     label.as_str(),
-                    "main" | "workbench" | crate::product_window::LABEL | crate::live_search_window::LABEL
+                    "main"
+                        | "workbench"
+                        | crate::product_window::LABEL
+                        | crate::live_search_window::LABEL
                 ) || crate::creator_window::is_assistant_webview_label(label.as_str()))
             {
                 let _ = webview.eval(&script);
@@ -110,18 +122,24 @@ impl AppearanceHost {
         }
     }
 
-    pub fn set(&self, value: &str) -> Result<String, String> {
+    pub fn set(&self, value: &str, accent: &str) -> Result<(), String> {
         let appearance =
             Appearance::parse(value).ok_or_else(|| "请选择有效的外观主题。".to_owned())?;
+        if !valid_accent(accent) {
+            return Err("请选择有效的主题色。".to_owned());
+        }
+        let next = AppearancePreference {
+            appearance,
+            accent: accent.to_ascii_lowercase(),
+        };
         let mut current = self
-            .appearance
+            .preference
             .lock()
             .map_err(|_| "外观设置不可用，请重启应用。".to_owned())?;
-        let contents = serde_json::to_vec_pretty(&json!({ "appearance": appearance.key() }))
-            .map_err(|error| error.to_string())?;
+        let contents = serde_json::to_vec_pretty(&next).map_err(|error| error.to_string())?;
         fs::write(&self.path, contents).map_err(|error| format!("无法保存外观设置：{error}"))?;
-        *current = appearance;
-        Ok(appearance.key().to_owned())
+        *current = next;
+        Ok(())
     }
 }
 
@@ -137,7 +155,7 @@ fn is_setup_window(window: &tauri::WebviewWindow) -> bool {
 pub fn get_appearance_preference(
     webview: tauri::Webview,
     preferences: tauri::State<'_, AppearanceHost>,
-) -> Result<String, String> {
+) -> Result<AppearancePreference, String> {
     if !crate::creator_window::is_assistant_webview(&webview) {
         let window = webview
             .app_handle()
@@ -158,11 +176,12 @@ pub fn set_appearance_preference(
     window: tauri::WebviewWindow,
     preferences: tauri::State<'_, AppearanceHost>,
     appearance: String,
-) -> Result<String, String> {
+    accent: String,
+) -> Result<(), String> {
     crate::window_preferences::ensure_settings_window(&window)?;
-    let saved = preferences.set(&appearance)?;
+    preferences.set(&appearance, &accent)?;
     preferences.apply_to_app(window.app_handle(), Some(window.label()));
-    Ok(saved)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -182,17 +201,27 @@ mod tests {
             .as_nanos();
         let path = std::env::temp_dir().join(format!("douyincut-appearance-{suffix}.json"));
         let preferences = AppearanceHost::load(path.clone()).unwrap();
-        assert_eq!(preferences.get().unwrap(), "system");
+        assert_eq!(preferences.get().unwrap().appearance, Appearance::System);
+        assert_eq!(preferences.get().unwrap().accent, "#2563eb");
         assert_eq!(preferences.window_theme(), None);
-        assert_eq!(preferences.set("dark").unwrap(), "dark");
+        preferences.set("dark", "#21AB45").unwrap();
         assert_eq!(preferences.window_theme(), Some(Theme::Dark));
         drop(preferences);
         let reloaded = AppearanceHost::load(path.clone()).unwrap();
-        assert_eq!(reloaded.get().unwrap(), "dark");
-        assert_eq!(reloaded.set("light").unwrap(), "light");
+        assert_eq!(reloaded.get().unwrap().appearance, Appearance::Dark);
+        assert_eq!(reloaded.get().unwrap().accent, "#21ab45");
+        reloaded.set("light", "#ffffff").unwrap();
         assert_eq!(reloaded.window_theme(), Some(Theme::Light));
         assert_eq!(Appearance::System.tauri_theme(), None);
-        assert!(reloaded.set("invalid").is_err());
+        assert!(reloaded.set("invalid", "#abcdef").is_err());
+        for invalid in ["", "123456", "#123", "#xyz123", "#11223344", "颜色!"] {
+            assert!(reloaded.set("dark", invalid).is_err());
+        }
+        assert_eq!(reloaded.get().unwrap().accent, "#ffffff");
+        assert_eq!(
+            AppearanceHost::load(path.clone()).unwrap().get().unwrap(),
+            reloaded.get().unwrap()
+        );
         fs::remove_file(path).unwrap();
     }
 }

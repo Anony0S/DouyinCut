@@ -11,7 +11,11 @@ const media = {
   addEventListener: (_, listener) => mediaListeners.add(listener),
   removeEventListener: (_, listener) => mediaListeners.delete(listener),
 }
-global.document = { documentElement: { dataset: {} } }
+const colors = new Map()
+global.document = { documentElement: { dataset: {}, style: {
+  setProperty: (name, value) => colors.set(name, value),
+  removeProperty: name => colors.delete(name),
+} } }
 global.window = {
   matchMedia: () => media,
   addEventListener: (event, listener) => {
@@ -34,8 +38,29 @@ const changeSystem = dark => {
   media.matches = dark
   for (const listener of mediaListeners) listener()
 }
-const { appearance, setAppearance, startAppearance } = modules().load('appearance.ts')
+const { accent, appearance, setAccent, setAppearance, startAppearance } = modules().load('appearance.ts')
+const { DEFAULT_ACCENT, accentTones } = modules().load('accent.ts')
+for (const hex of ['#000000', '#ffffff', '#ffff00', '#00ff00', '#1111ff', '#db2777']) {
+  const tones = accentTones(hex)
+  const luminance = color => [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+  assert.ok(1.05 / (luminance(tones['--chosen-fill']) + 0.05) >= 4.5)
+  assert.ok(luminance(tones['--chosen-ink']) <= 0.115)
+  assert.ok(luminance(tones['--chosen-light']) >= 0.55)
+}
+assert.equal(DEFAULT_ACCENT, '#2563eb')
 let stop = startAppearance()
+assert.equal(accent.value, DEFAULT_ACCENT)
+setAccent('#6545e7')
+stop()
+stop = startAppearance()
+assert.equal(accent.value, '#6545e7')
+setAccent('#21AB45')
+assert.equal(saved.get('douyincut.accent'), '#21ab45')
+assert.equal(colors.get('--chosen-color'), '#21ab45')
+setAccent('#xyz123')
+assert.equal(accent.value, '#21ab45')
 assert.equal(appearance.value, 'system')
 assert.equal(theme(), 'light')
 changeSystem(true)
@@ -47,6 +72,12 @@ assert.equal(theme(), 'light')
 stop()
 stop = startAppearance()
 assert.equal(appearance.value, 'light')
+assert.equal(accent.value, '#21ab45')
+emitWindowEvent('storage', { key: 'douyincut.accent', newValue: '#112233' })
+assert.equal(accent.value, '#112233')
+setAccent(DEFAULT_ACCENT)
+assert.equal(colors.size, 0)
+assert.equal(document.documentElement.dataset.customAccent, undefined)
 assert.equal(theme(), 'light')
 setAppearance('dark')
 changeSystem(false)
@@ -58,9 +89,10 @@ assert.equal(theme(), 'dark')
 emitWindowEvent('storage', { key: null, newValue: null })
 assert.equal(appearance.value, 'system')
 assert.equal(theme(), 'light')
-emitWindowEvent('douyincut-appearance-change', { detail: 'dark' })
+emitWindowEvent('douyincut-appearance-change', { detail: { appearance: 'dark', accent: '#2563eb' } })
 assert.equal(appearance.value, 'dark')
 assert.equal(theme(), 'dark')
+assert.equal(accent.value, '#2563eb')
 stop()
 assert.equal(mediaListeners.size, 0)
 assert.equal(windowListeners.get('storage')?.size ?? 0, 0)
@@ -77,15 +109,15 @@ stop()
 // Its theme must therefore use the native app configuration store rather than
 // port-scoped WebView localStorage.
 ;(async () => {
-  let nativeValue = 'dark'
+  let nativeValue = { appearance: 'dark', accent: '#ff1111' }
   const nativeCalls = []
   global.window.__TAURI_INTERNALS__ = {
     invoke: async (command, args) => {
       nativeCalls.push({ command, args })
       if (command === 'get_appearance_preference') return nativeValue
       if (command === 'set_appearance_preference') {
-        nativeValue = args.appearance
-        return nativeValue
+        nativeValue = args
+        return
       }
       throw new Error(`Unexpected native command: ${command}`)
     },
@@ -95,11 +127,15 @@ stop()
   assert.equal(appearance.value, 'dark')
   setAppearance('light')
   await Promise.resolve()
-  assert.equal(nativeValue, 'light')
+  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#ff1111' })
+  setAccent('#123456')
+  setAccent('#ABCDEF')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#abcdef' })
   assert.ok(nativeCalls.some(call => call.command === 'get_appearance_preference'))
   assert.ok(nativeCalls.some(call => call.command === 'set_appearance_preference'))
   stop()
-  console.log('Appearance: system changes, explicit overrides, persistence, native packaged persistence, storage sync, unavailable storage and cleanup passed.')
+  console.log('Appearance: accent contrast, validation, reset, system changes, explicit overrides, persistence, native packaged persistence, storage sync, unavailable storage and cleanup passed.')
 })().catch(error => {
   console.error(error)
   process.exitCode = 1

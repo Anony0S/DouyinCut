@@ -41,6 +41,21 @@ function tauriInvoke() {
   return (window as Window & { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__?.invoke
 }
 
+export async function matchesMainWindowSize(): Promise<boolean> {
+  const invoke = tauriInvoke()
+  if (!invoke) return true
+  try {
+    const size = await invoke('main_window_content_size')
+    if (!Array.isArray(size)) return false
+    // WebView client dimensions are rounded to whole CSS pixels, including UI zoom.
+    const scale = window.devicePixelRatio
+    return Math.abs(size[0] / scale - window.innerWidth) <= 1
+      && Math.abs(size[1] / scale - window.innerHeight) <= 1
+  } catch {
+    return false
+  }
+}
+
 export function isDesktopWindowPreferencesSupported(): boolean {
   return Boolean(tauriInvoke())
 }

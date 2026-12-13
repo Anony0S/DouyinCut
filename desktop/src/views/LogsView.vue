@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, ref, watch } from "vue";
+import { useLogWindow } from "../composables/useLogWindow";
 import { storeToRefs } from "pinia";
 import { useSessionStore } from "../stores/session";
 import { logsApi, type LogCategory, type LogFile } from "../services/logs";
@@ -22,6 +23,7 @@ import { updatedTime } from "../presentation";
 import { formatBytes } from "../components/live/presentation";
 import { errorMessage } from "../error-message";
 import { writeClipboard } from "../clipboard";
+import SelectionSlider from "../components/SelectionSlider.vue";
 import ConfirmPopover from "../components/ConfirmPopover.vue";
 import LiveIcon from "../components/live/LiveIcon.vue";
 
@@ -35,6 +37,7 @@ const files = ref<LogFile[]>([]);
 const runtimeAvailable = ref(false);
 const listLoaded = ref(false);
 const listError = ref("");
+const loadingList = computed(() => !listLoaded.value && !listError.value);
 
 const selectedKey = ref("");
 const text = ref("");
@@ -55,14 +58,15 @@ const follow = ref(true);
 const wordWrap = ref(true);
 const compact = ref(false);
 const selectedLineIndex = ref<number | null>(null);
-const hoveredLineIndex = ref<number | null>(null);
 const activeMatch = ref(0);
 const showScrollBottom = ref(false);
 
 const viewer = ref<HTMLElement>();
 const searchInput = ref<HTMLInputElement>();
 
-let disposed = false;
+let active = false;
+let listVersion = 0;
+let appending = false;
 let readVersion = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -87,6 +91,7 @@ const filteredFiles = computed(() => {
   });
 });
 
+const explorerLayout = computed(() => [filteredFiles.value, collapsedGroups.value, listError.value]);
 const runtimeFiles = computed(() => filteredFiles.value.filter((file) => file.category === "runtime"));
 const liveGroups = computed(() => groupLiveLogs(filteredFiles.value));
 const liveFilteredCount = computed(() => filteredFiles.value.filter((file) => file.category === "live").length);
@@ -105,7 +110,8 @@ const selectedTitle = computed(() => {
   return fileLabel(file);
 });
 
-const lines = computed(() => classifyLines(text.value, selected.value?.category ?? "runtime"));
+const category = computed(() => selected.value?.category ?? "runtime");
+const lines = computed(() => classifyLines(text.value, category.value));
 const errorCount = computed(() => countErrorRecords(lines.value));
 const warningCount = computed(() => lines.value.filter((line) => line.level === "warning").length);
 const roles = computed(() => (isRuntime.value ? availableRoles(lines.value) : []));
@@ -135,6 +141,15 @@ const rendered = computed(() => {
     }),
   }));
   return { rows, matchTotal: counter?.count ?? 0 };
+});
+
+const { batches, leading, trailing, onScroll, reset: resetWindow, locate, pinned, restore } = useLogWindow(
+  viewer, computed(() => rendered.value.rows),
+);
+
+watch([search, levelFilter, roleFilter], () => {
+  resetWindow(false);
+  void nextTick(updateScrollBottomState);
 });
 
 const filtered = computed(() => visibleLines.value.length !== lines.value.length);
@@ -178,11 +193,17 @@ function updateScrollBottomState() {
   showScrollBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight > 48;
 }
 
+function onViewerScroll() {
+  onScroll();
+  updateScrollBottomState();
+}
+
 async function scrollToEnd() {
+  pinned.value = true;
   await nextTick();
   if (viewer.value) {
     viewer.value.scrollTop = viewer.value.scrollHeight;
-    updateScrollBottomState();
+    onViewerScroll();
   }
 }
 
@@ -190,6 +211,8 @@ async function jumpMatch(delta: 1 | -1) {
   const total = rendered.value.matchTotal;
   if (!total) return;
   activeMatch.value = (activeMatch.value + delta + total) % total;
+  const row = rendered.value.rows.findIndex(item => item.segments.some(seg => seg.matchIndex === activeMatch.value));
+  if (row >= 0) await locate(row);
   await nextTick();
   const el = viewer.value?.querySelector?.(`[data-match-index="${activeMatch.value}"]`);
   if (el && "scrollIntoView" in el && typeof el.scrollIntoView === "function") {
@@ -198,17 +221,20 @@ async function jumpMatch(delta: 1 | -1) {
 }
 
 async function loadFiles() {
+  const version = ++listVersion;
   try {
     const result = await logsApi.list();
-    if (disposed) return;
+    if (!active || version !== listVersion) return false;
     files.value = result.files;
     runtimeAvailable.value = result.runtime_available;
     listError.value = "";
     listLoaded.value = true;
-    if (!selected.value) await select(result.files[0]);
+    if (selected.value) return true;
+    await select(result.files[0]);
   } catch (cause) {
-    if (!disposed) listError.value = errorMessage(cause);
+    if (active && version === listVersion) listError.value = errorMessage(cause);
   }
+  return false;
 }
 
 async function select(file: LogFile | undefined) {
@@ -221,20 +247,22 @@ async function select(file: LogFile | undefined) {
   levelFilter.value = "all";
   roleFilter.value = "all";
   selectedLineIndex.value = null;
-  hoveredLineIndex.value = null;
+  resetWindow(true);
   activeMatch.value = 0;
   mobileExplorerOpen.value = false;
+  appending = false;
+  reading.value = Boolean(file);
   if (!file) return;
-  reading.value = true;
   try {
     const chunk = await logsApi.read(file);
-    if (disposed || version !== readVersion) return;
+    if (version !== readVersion) return;
     text.value = chunk.text;
     truncated.value = chunk.truncated;
     nextOffset.value = chunk.next;
+    reading.value = false;
     await scrollToEnd();
   } catch (cause) {
-    if (!disposed && version === readVersion) readError.value = errorMessage(cause);
+    if (version === readVersion) readError.value = errorMessage(cause);
   } finally {
     if (version === readVersion) reading.value = false;
   }
@@ -242,16 +270,22 @@ async function select(file: LogFile | undefined) {
 
 async function readAppended() {
   const file = selected.value;
-  if (!file || reading.value || readError.value) return;
+  if (!active || !file || reading.value || readError.value || appending) return;
+  appending = true;
   const version = readVersion;
   try {
     const chunk = await logsApi.read(file, nextOffset.value);
-    if (disposed || version !== readVersion) return;
+    if (version !== readVersion) return;
     nextOffset.value = chunk.next;
     if (!chunk.text && !chunk.reset) return;
     const element = viewer.value;
     // Keep the reader's place unless they were already at the end.
-    const atEnd = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    const atEnd = chunk.reset || !element || element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    if (chunk.reset) resetWindow(true);
+    if (!atEnd) {
+      pinned.value = false;
+      onScroll();
+    }
     ({ text: text.value, truncated: truncated.value } = appendChunk(text.value, truncated.value, chunk));
     if (atEnd) await scrollToEnd();
     else {
@@ -259,7 +293,9 @@ async function readAppended() {
       updateScrollBottomState();
     }
   } catch (cause) {
-    if (!disposed && version === readVersion) readError.value = errorMessage(cause);
+    if (version === readVersion) readError.value = errorMessage(cause);
+  } finally {
+    if (version === readVersion) appending = false;
   }
 }
 
@@ -268,10 +304,8 @@ function tick() {
 }
 
 async function refresh() {
-  await loadFiles();
-  const file = selected.value;
-  // The selected file may have been removed, or failed to load: read it afresh.
-  if (readError.value || (selectedKey.value && !file)) await select(file ?? files.value[0]);
+  if (!(await loadFiles())) return;
+  if (readError.value) await select(selected.value);
   else await readAppended();
 }
 
@@ -301,10 +335,6 @@ function toggleSelectLine(index: number) {
   selectedLineIndex.value = selectedLineIndex.value === index ? null : index;
 }
 
-function onRowLeave(index: number) {
-  if (hoveredLineIndex.value === index) hoveredLineIndex.value = null;
-}
-
 async function reveal() {
   const file = selected.value;
   if (!file) return;
@@ -331,8 +361,8 @@ async function clearLogs() {
       result.deleted_files ? `删除 ${result.deleted_files} 个日志文件` : "",
     ].filter(Boolean);
     session.message = `${parts.join("，") || "没有可清理的日志"}${result.retained_files ? `；保留 ${result.retained_files} 个进行中任务或被占用的日志` : ""}`;
-    selectedKey.value = "";
-    await loadFiles();
+    await select(undefined);
+    if (active) await loadFiles();
   });
 }
 
@@ -346,15 +376,25 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => {
-  void loadFiles();
+onActivated(() => {
+  active = true;
+  restore();
+  // Reuse the current view while refreshing the file list and tail in place.
+  // An initial read interrupted before it had a byte offset needs restarting.
+  if (reading.value) void select(selected.value);
+  void loadFiles().then(retained => {
+    if (retained) tick();
+  });
   timer = setInterval(tick, 3000);
   document.addEventListener("visibilitychange", tick);
   window.addEventListener("keydown", onKeydown);
 });
 
-onUnmounted(() => {
-  disposed = true;
+onDeactivated(() => {
+  active = false;
+  mobileExplorerOpen.value = false;
+  appending = false;
+  listVersion++;
   readVersion++;
   if (timer) clearInterval(timer);
   document.removeEventListener("visibilitychange", tick);
@@ -367,7 +407,7 @@ onUnmounted(() => {
     <!-- Compact Page Header -->
     <div class="logs-heading">
       <div class="logs-heading-left">
-        <h1>运行日志</h1>
+        <h1 class="page-title is-mint"><LiveIcon name="document" />运行日志</h1>
         <span class="logs-privacy-pill" title="应用日志与直播录制日志均不包含密钥和签名拉流地址">
           <LiveIcon name="shield" />
           <span>密钥与签名地址自动脱敏</span>
@@ -421,6 +461,7 @@ onUnmounted(() => {
       <nav id="logs-explorer-nav" class="logs-files" aria-label="日志文件">
         <div v-if="files.length" class="logs-explorer-top">
           <div class="logs-cat-segment" role="tablist" aria-label="日志分类">
+            <SelectionSlider :selection="categoryFilter" />
             <button
               type="button"
               role="tab"
@@ -470,15 +511,19 @@ onUnmounted(() => {
         </div>
 
         <div class="logs-explorer-scroll">
+          <SelectionSlider :selection="selectedKey" :layout="explorerLayout" vertical />
           <p v-if="listError" class="logs-note is-error" role="alert">读取日志列表失败：{{ listError }}</p>
-          <div v-if="!files.length && !listError" class="logs-empty-nav">
+          <div v-if="loadingList" class="logs-preview" role="status" aria-label="正在读取日志列表">
+            <span v-for="n in 6" :key="n" class="logs-placeholder"></span>
+          </div>
+          <div v-else-if="!files.length && !listError" class="logs-empty-nav">
             <div class="logs-empty-icon" aria-hidden="true">
               <LiveIcon name="document" />
             </div>
-            <p class="logs-empty-title">{{ listLoaded ? "暂无日志" : "正在读取日志列表…" }}</p>
-            <p v-if="listLoaded" class="logs-empty-hint">产生运行记录、直播录制或任务输出后将自动列出。</p>
+            <p class="logs-empty-title">暂无日志</p>
+            <p class="logs-empty-hint">产生运行记录、直播录制或任务输出后将自动列出。</p>
             <button
-              v-if="listLoaded && runtimeAvailable"
+              v-if="runtimeAvailable"
               class="btn btn-outline btn-xs logs-action-btn"
               type="button"
               @click="openRuntimeFolder">
@@ -650,6 +695,11 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <div v-else-if="loadingList" class="logs-filebar" aria-hidden="true">
+          <span class="logs-placeholder" style="width: 38%"></span>
+          <span class="logs-placeholder" style="width: 25%"></span>
+        </div>
+
         <!-- Tier 2: Search & Diagnostics Filter -->
         <div class="logs-filterbar">
           <div class="logs-search-box">
@@ -688,6 +738,7 @@ onUnmounted(() => {
           </div>
 
           <div v-if="selected" class="logs-chip-group" role="group" aria-label="级别筛选">
+            <SelectionSlider :selection="levelFilter" :class="'is-' + levelFilter" />
             <button
               type="button"
               class="logs-filter-chip"
@@ -719,6 +770,7 @@ onUnmounted(() => {
           <template v-if="isRuntime && roles.length">
             <span class="logs-filter-divider" aria-hidden="true"></span>
             <div class="logs-chip-group" role="group" aria-label="进程筛选">
+              <SelectionSlider :selection="roleFilter" class="role-slider" />
               <button
                 type="button"
                 class="logs-role-chip"
@@ -781,77 +833,79 @@ onUnmounted(() => {
             :class="{ 'is-compact': compact, 'is-nowrap': !wordWrap }"
             tabindex="0"
             aria-label="日志内容"
-            :aria-busy="reading"
-            @scroll.passive="updateScrollBottomState">
-            <div v-if="!selected" class="logs-empty-stage">
-              <p class="logs-empty">{{ files.length ? "选择左侧的日志文件" : "" }}</p>
+            :aria-busy="loadingList || reading"
+            @scroll.passive="onViewerScroll">
+            <div v-if="loadingList || reading" class="logs-preview" aria-hidden="true">
+              <span v-for="n in 16" :key="n" class="logs-placeholder"></span>
             </div>
-            <div v-else-if="reading" class="logs-empty-stage">
-              <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
-              <p class="logs-empty">正在读取…</p>
+            <div v-else-if="!selected" class="logs-empty-stage">
+              <p class="logs-empty">{{ files.length ? "选择左侧的日志文件" : listError ? "日志列表读取失败" : "暂无日志" }}</p>
             </div>
             <div v-else-if="!rendered.rows.length && !readError" class="logs-empty-stage">
               <p class="logs-empty">{{ lines.length ? "没有匹配的内容" : "日志为空" }}</p>
             </div>
 
-            <div
-              v-for="item in rendered.rows"
-              :key="item.line.index"
-              class="logs-line"
-              :class="[
-                item.line.level && `is-${item.line.level}`,
-                {
-                  'is-continuation': item.line.continuation,
-                  'is-tb-final': item.line.tracebackFinal,
-                  'is-selected': selectedLineIndex === item.line.index,
-                },
-              ]"
-              @click="toggleSelectLine(item.line.index)"
-              @mouseenter="hoveredLineIndex = item.line.index"
-              @mouseleave="onRowLeave(item.line.index)">
-              <span class="logs-ln" aria-hidden="true">{{ item.line.index + 1 }}</span>
+            <template v-else-if="rendered.rows.length">
+              <div class="logs-spacer" :style="{ height: leading + 'px' }" aria-hidden="true"></div>
+              <div v-for="batch in batches" :key="batch.start" class="logs-batch" :data-start="batch.start">
+                <div
+                  v-for="item in batch.items"
+                  :key="item.line.index"
+                  class="logs-line"
+                  :class="[
+                    item.line.level && `is-${item.line.level}`,
+                    {
+                      'is-continuation': item.line.continuation,
+                      'is-tb-final': item.line.tracebackFinal,
+                      'is-selected': selectedLineIndex === item.line.index,
+                    },
+                  ]"
+                  @click="toggleSelectLine(item.line.index)">
+                  <span class="logs-ln" aria-hidden="true">{{ item.line.index + 1 }}</span>
 
-              <div v-if="item.line.structured" class="logs-cells">
-                <span class="logs-time" :title="`${item.line.date} ${item.line.time}`">{{ item.line.time }}</span>
-                <span class="logs-lvl" :class="`is-${item.line.level}`">{{ item.line.levelLabel }}</span>
-                <span class="logs-role" :class="roleClass(item.line.role)">{{ item.line.role }}</span>
-                <span class="logs-logger" :title="item.line.logger">{{ item.line.logger }}</span>
-                <span class="logs-msg">
-                  <template v-for="(seg, idx) in item.segments" :key="idx">
-                    <mark
-                      v-if="seg.kind === 'match'"
-                      class="logs-hl"
-                      :class="{ 'is-current': seg.matchIndex === activeMatch }"
-                      :data-match-index="seg.matchIndex">{{ seg.text }}</mark>
-                    <template v-else>{{ seg.text }}</template>
-                  </template>
-                </span>
+                  <div v-if="item.line.structured" class="logs-cells">
+                    <span class="logs-time" :title="`${item.line.date} ${item.line.time}`">{{ item.line.time }}</span>
+                    <span class="logs-lvl" :class="`is-${item.line.level}`">{{ item.line.levelLabel }}</span>
+                    <span class="logs-role" :class="roleClass(item.line.role)">{{ item.line.role }}</span>
+                    <span class="logs-logger" :title="item.line.logger">{{ item.line.logger }}</span>
+                    <span class="logs-msg">
+                      <template v-for="(seg, idx) in item.segments" :key="idx">
+                        <mark
+                          v-if="seg.kind === 'match'"
+                          class="logs-hl"
+                          :class="{ 'is-current': seg.matchIndex === activeMatch }"
+                          :data-match-index="seg.matchIndex">{{ seg.text }}</mark>
+                        <template v-else>{{ seg.text }}</template>
+                      </template>
+                    </span>
+                  </div>
+
+                  <div v-else class="logs-cells">
+                    <span :class="item.line.continuation ? 'logs-msg' : 'logs-raw'">
+                      <template v-for="(seg, idx) in item.segments" :key="idx">
+                        <mark
+                          v-if="seg.kind === 'match'"
+                          class="logs-hl"
+                          :class="{ 'is-current': seg.matchIndex === activeMatch }"
+                          :data-match-index="seg.matchIndex">{{ seg.text }}</mark>
+                        <span v-else-if="seg.kind === 'redacted'" class="logs-redacted">{{ seg.text }}</span>
+                        <span v-else-if="seg.kind === 'ff-tag'" class="logs-ff-tag">{{ seg.text }}</span>
+                        <template v-else>{{ seg.text }}</template>
+                      </template>
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="logs-row-copy"
+                    aria-label="复制此行"
+                    @click.stop="copyLine(item.line)">
+                    复制行
+                  </button>
+                </div>
               </div>
-
-              <div v-else class="logs-cells">
-                <span :class="item.line.continuation ? 'logs-msg' : 'logs-raw'">
-                  <template v-for="(seg, idx) in item.segments" :key="idx">
-                    <mark
-                      v-if="seg.kind === 'match'"
-                      class="logs-hl"
-                      :class="{ 'is-current': seg.matchIndex === activeMatch }"
-                      :data-match-index="seg.matchIndex">{{ seg.text }}</mark>
-                    <span v-else-if="seg.kind === 'redacted'" class="logs-redacted">{{ seg.text }}</span>
-                    <span v-else-if="seg.kind === 'ff-tag'" class="logs-ff-tag">{{ seg.text }}</span>
-                    <template v-else>{{ seg.text }}</template>
-                  </template>
-                </span>
-              </div>
-
-              <button
-                v-if="selectedLineIndex === item.line.index || hoveredLineIndex === item.line.index"
-                type="button"
-                class="logs-row-copy"
-                aria-label="复制此行"
-                @click.stop="copyLine(item.line)">
-                复制行
-              </button>
-            </div>
+              <div class="logs-spacer" :style="{ height: trailing + 'px' }" aria-hidden="true"></div>
+            </template>
           </div>
 
           <!-- Floating Jump-to-Bottom Pill -->
@@ -918,7 +972,7 @@ onUnmounted(() => {
   gap: 10px 14px;
   padding: 11px 18px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--color-base-100);
+  background: linear-gradient(112deg, var(--accent-tint), transparent 72%);
 }
 
 .logs-heading-left {
@@ -1065,6 +1119,13 @@ onUnmounted(() => {
   background: var(--color-base-100);
 }
 
+.logs-cat-segment,
+.logs-explorer-scroll,
+.logs-chip-group {
+  position: relative;
+  isolation: isolate;
+}
+
 .logs-cat-segment {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1095,9 +1156,12 @@ onUnmounted(() => {
 }
 
 .logs-cat-tab.active {
-  background: var(--color-base-100);
-  color: var(--text);
+  color: var(--accent-ink);
   font-weight: 600;
+}
+
+.logs-cat-segment .selection-slider {
+  border-radius: 6px;
   box-shadow: 0 1px 2px color-mix(in oklab, var(--color-base-content) 10%, transparent);
 }
 
@@ -1108,7 +1172,7 @@ onUnmounted(() => {
 }
 
 .logs-cat-tab.active .logs-cat-count {
-  color: var(--accent);
+  color: var(--accent-ink);
   opacity: 1;
 }
 
@@ -1254,12 +1318,13 @@ onUnmounted(() => {
   transition: background 110ms ease, border-color 110ms ease;
 }
 
-.logs-file:hover {
+.logs-file:not(.selected):hover {
   background: color-mix(in oklab, var(--color-base-content) 5%, transparent);
 }
 
-.logs-file.selected {
-  border-color: var(--accent-border);
+.logs-explorer-scroll .selection-slider,
+.logs-chip-group .selection-slider {
+  border-radius: 7px;
   background: var(--accent-soft);
 }
 
@@ -1286,7 +1351,7 @@ onUnmounted(() => {
 }
 
 .logs-file.selected .logs-file-name {
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -1548,7 +1613,7 @@ onUnmounted(() => {
   padding: 0 9px;
   border: 1px solid var(--app-border);
   border-radius: 7px;
-  background: var(--color-base-100);
+  background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -1561,23 +1626,23 @@ onUnmounted(() => {
 }
 
 .logs-filter-chip.active {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
-.logs-filter-chip.is-err.active {
-  border-color: var(--logs-err-border);
+.logs-chip-group .selection-slider.is-error {
+  box-shadow: inset 0 0 0 1px var(--logs-err-border);
   background: var(--logs-err-bg-strong);
-  color: var(--color-error);
 }
 
-.logs-filter-chip.is-warn.active {
-  border-color: var(--logs-warn-border);
+.logs-chip-group .selection-slider.is-warning {
+  box-shadow: inset 0 0 0 1px var(--logs-warn-border);
   background: var(--logs-warn-bg-strong);
-  color: var(--logs-warn-fg);
 }
+
+.logs-filter-chip.is-err.active { color: var(--color-error); }
+.logs-filter-chip.is-warn.active { color: var(--logs-warn-fg); }
 
 .logs-chip-dot {
   width: 6px;
@@ -1610,14 +1675,18 @@ onUnmounted(() => {
   font: 500 11.5px/1 "Cascadia Mono", Consolas, monospace;
 }
 
-.logs-role-chip:hover {
+.logs-role-chip:not(.active):hover {
   background: color-mix(in oklab, var(--color-base-content) 6%, transparent);
   color: var(--text);
 }
 
-.logs-role-chip.active {
-  border-color: var(--app-border);
+.logs-chip-group .role-slider {
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--app-border);
   background: var(--color-base-100);
+}
+
+.logs-role-chip.active {
   color: var(--text);
   font-weight: 600;
 }
@@ -1655,7 +1724,7 @@ onUnmounted(() => {
 .logs-opt-btn.active {
   border-color: var(--app-border);
   background: var(--color-base-100);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -1710,6 +1779,26 @@ onUnmounted(() => {
   font: 12px/1.62 Consolas, "Cascadia Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+.logs-spacer { overflow-anchor: none; }
+
+.logs-preview {
+  display: grid;
+  gap: 12px;
+  padding: 12px 18px;
+}
+
+.logs-placeholder {
+  display: block;
+  height: 12px;
+  width: 82%;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--color-base-content) 7%, transparent);
+}
+
+.logs-filebar .logs-placeholder { height: 32px; }
+.logs-preview .logs-placeholder:nth-child(3n) { width: 64%; }
+.logs-preview .logs-placeholder:nth-child(4n) { width: 45%; }
 
 .logs-content.is-compact {
   line-height: 1.4;
@@ -1915,7 +2004,13 @@ onUnmounted(() => {
   color: var(--color-warning-content);
 }
 
+.logs-line:hover .logs-row-copy,
+.logs-line.is-selected .logs-row-copy {
+  visibility: visible;
+}
+
 .logs-row-copy {
+  visibility: hidden;
   position: absolute;
   top: 50%;
   right: 12px;
@@ -1931,8 +2026,8 @@ onUnmounted(() => {
 }
 
 .logs-row-copy:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
 }
 
 /* Floating Jump-to-Bottom Pill */
@@ -1962,8 +2057,8 @@ onUnmounted(() => {
 }
 
 .logs-float-bottom:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
 }
 
 .logs-float-bottom.is-hidden {

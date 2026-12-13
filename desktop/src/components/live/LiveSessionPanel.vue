@@ -4,6 +4,7 @@ import { duration } from "../../api";
 import type { LiveSession, LiveProductPeriod } from "../../services/liveMonitoring";
 import LiveIcon from "./LiveIcon.vue";
 import ConfirmPopover from "../ConfirmPopover.vue";
+import SelectionSlider from "../SelectionSlider.vue";
 import ProductSearchDialog from "../product/ProductSearchDialog.vue";
 import {
   formatBytes,
@@ -400,11 +401,11 @@ const listenerNote = computed(() => {
             </span>
           </div>
           <div class="flex items-center gap-2">
-            <div class="join" role="group" aria-label="商品视频片段排序方式">
+            <div class="live-clip-sort" role="group" aria-label="商品视频片段排序方式">
+              <SelectionSlider :selection="clipSortMode" />
               <button
                 type="button"
-                class="btn btn-xs join-item"
-                :class="clipSortMode === 'created' ? 'btn-primary' : 'btn-ghost'"
+                class="btn btn-xs btn-ghost"
                 :aria-pressed="clipSortMode === 'created'"
                 title="默认按切分先后排序（最新切分在前）"
                 @click="setClipSortMode('created')">
@@ -412,8 +413,7 @@ const listenerNote = computed(() => {
               </button>
               <button
                 type="button"
-                class="btn btn-xs join-item"
-                :class="clipSortMode === 'timeline' ? 'btn-primary' : 'btn-ghost'"
+                class="btn btn-xs btn-ghost"
                 :aria-pressed="clipSortMode === 'timeline'"
                 title="按场次录制时间线正序排序"
                 @click="setClipSortMode('timeline')">

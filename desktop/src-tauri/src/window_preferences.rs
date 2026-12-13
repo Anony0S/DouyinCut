@@ -1207,6 +1207,20 @@ pub(crate) fn ensure_settings_window(window: &tauri::WebviewWindow) -> Result<()
     }
 }
 
+/// WebView2 may briefly report a different viewport during minimize and restore.
+/// Return physical client pixels only while the workbench is actually on screen.
+#[tauri::command]
+pub fn main_window_content_size(
+    window: tauri::WebviewWindow,
+) -> Result<Option<(u32, u32)>, String> {
+    ensure_settings_window(&window)?;
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return Ok(None);
+    }
+    let size = window.inner_size().map_err(|error| error.to_string())?;
+    Ok((size.width > 0 && size.height > 0).then_some((size.width, size.height)))
+}
+
 #[tauri::command]
 pub fn get_window_preferences(
     window: tauri::WebviewWindow,

@@ -113,8 +113,12 @@
 | `#/live-monitoring` | 直播监控 | 管理抖音直播间，查看检测状态、录制场次、商品讲解区间及商品视频片段。切换路由时在应用内保留[直播监控页状态](live-monitoring.md#页面) |
 | `#/publish` | 抖音发布 | 多账号创作者窗口入口、剪映成片导出目录扫描、按草稿名反查商品/主播/封面及发布状态管理 |
 | `#/settings` | 云端设置 | 模型、OSS 存储、直播登录和商品平台独立管理。cloudTab=product-platform 打开平台页，默认星斗，platform=daduoduo 或 platform=xingdongli 定位对应平台 |
-| `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题和窗口偏好 |
+| `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题、主题色和窗口偏好 |
 | `#/logs` | 运行日志 | 查看、搜索、跟随和清理应用运行日志、直播录制日志与任务日志 |
+
+本地设置的外观偏好通过 Tauri 命令读写。`get_appearance_preference` 返回 `{ appearance, accent }`，`set_appearance_preference` 接收同名参数。模式为 `system`、`light` 或 `dark`，主题色为 `#RRGGBB`，写入前校验并统一小写。保存后其他应用内 WebView 收到 `douyincut-appearance-change` 事件，`detail` 携带上述两个字段。外部登录页仅同步原生窗口深浅主题。
+
+主工作台通过 Tauri 命令 `main_window_content_size` 读取原生客户区的物理像素尺寸 `[width, height]`。窗口隐藏、最小化或尺寸为零时返回 `null`。前端按设备像素比换算后校验视口尺寸。Windows 托盘收起前发送 `douyincut-window-hiding`，从托盘或单实例唤回隐藏或最小化的窗口后发送 `douyincut-window-restored`。两者均是窗口内的 DOM 事件。
 
 进入受保护页面先建立本地会话；路由切换会保存当前商品资料草稿。当前项目存在未保存片段调整时，切换到其他项目或新建视频会被阻止；保存失败时地址和编辑内容保持不变。导航中的异步项目加载使用序号校验，旧请求不能覆盖较新的页面。直接打开不存在的项目保留地址并显示可重试错误，不触发分析或其他付费请求。刷新页面只恢复已保存资料和方案，未保存片段不写入浏览器存储。
 

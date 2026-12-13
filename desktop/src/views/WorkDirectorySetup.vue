@@ -30,7 +30,7 @@ onMounted(async () => {
 
 <template>
   <!-- Only show setup UI if selection or repair is required -->
-  <div v-if="showUI" class="min-h-dvh bg-base-200 pt-[var(--titlebar-height)] text-base-content">
+  <div v-if="showUI" class="app-canvas min-h-dvh pt-[var(--titlebar-height)] text-base-content">
     <WindowTitlebar title="DouyinCut · 工作目录" />
     <div class="px-6 py-16">
       <section class="card card-border mx-auto max-w-2xl bg-base-100 shadow-sm" aria-labelledby="setup-title">

@@ -48,6 +48,22 @@ const results = [...document.querySelectorAll('.live-page .badge')].map(element 
   const style = getComputedStyle(element)
   return { theme: element.closest('.live-page').dataset.theme, label: element.textContent, foreground: style.color, background: style.backgroundColor, ratio: contrast(style.color, style.backgroundColor) }
 })
+const projects = document.createElement('section')
+projects.innerHTML = \`
+  <button class="btn btn-xs task-dock-pin-btn" aria-pressed="true">已固定</button>
+  <button class="btn btn-sm projects-dock-toggle-btn" aria-expanded="true">已固定任务栏</button>
+  <span class="badge badge-sm project-card-status badge-success">已完成</span>
+  <span class="pipe-step is-done">✓ 粗剪</span>
+\`
+document.body.append(projects)
+for (const theme of ['light', 'dark']) {
+  document.documentElement.dataset.theme = theme
+  for (const element of projects.children) {
+    element.style.transition = 'none'
+    const { color, backgroundColor } = getComputedStyle(element)
+    results.push({ theme, label: element.textContent, foreground: color, background: backgroundColor, ratio: contrast(color, backgroundColor) })
+  }
+}
 document.body.dataset.contrastResults = JSON.stringify(results)
 </script></body></html>`
 
@@ -66,7 +82,7 @@ try {
     console.log(`${item.theme} ${item.label}: ${item.ratio.toFixed(2)}:1 (${item.foreground} on ${item.background})`)
     if (item.ratio < 4.5) failures.push(`${item.theme} ${item.label}: ${item.ratio.toFixed(2)}:1`)
   }
-  assert.deepEqual(failures, [], `live badge contrast is below 4.5:1: ${failures.join(', ')}`)
+  assert.deepEqual(failures, [], `status contrast is below 4.5:1: ${failures.join(', ')}`)
 } finally {
   fs.rmSync(fixture, { force: true })
 }

@@ -17,8 +17,8 @@ commands.allow = ["flash_taskbar_for_job_status_change"]
 
 [[permission]]
 identifier = "allow-window-preferences"
-description = "允许工作台读取、保存窗口与启动偏好以及重置窗口"
-commands.allow = ["get_window_preferences", "set_window_preferences", "reset_main_window"]
+description = "允许工作台读取主窗口尺寸、保存窗口与启动偏好以及重置窗口"
+commands.allow = ["get_window_preferences", "set_window_preferences", "reset_main_window", "main_window_content_size"]
 
 [[permission]]
 identifier = "allow-appearance-preferences"

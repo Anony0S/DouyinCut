@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionSlider from '../components/SelectionSlider.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
@@ -25,6 +26,7 @@ const { busy, connected, pendingImportId, activeJobs, liveClipsActive, liveClips
 const { projectPage, loading: projectLoading, error: projectError } = storeToRefs(list)
 const { pinned: dockPinned, drawerOpen: dockDrawerOpen, assetId: dockAssetId, liveClipJobs } = storeToRefs(jobsStore)
 
+const searchInput = ref<HTMLInputElement>()
 const projectSearch = ref('')
 const projectStatus = ref('all')
 const highlightedAssetId = ref<string | null>(null)
@@ -33,6 +35,8 @@ const narrowViewport = ref(narrowQuery.matches)
 
 const appliedSearch = computed(() => list.filter.search)
 const { chooseNewVideo } = useVideoImport()
+const hasFilters = computed(() => Boolean(appliedSearch.value) || projectStatus.value !== 'all')
+const importDisabled = computed(() => busy.value || !connected.value || Boolean(pendingImportId.value))
 
 const isPinnedEffective = computed(() => dockPinned.value && !narrowViewport.value)
 
@@ -94,7 +98,14 @@ async function selectStatus(nextStatus: string) {
 async function clearSearch() {
   if (!projectSearch.value && !appliedSearch.value) return
   projectSearch.value = ''
+  searchInput.value?.focus()
   await filterProjects()
+}
+
+async function resetFilters() {
+  projectSearch.value = ''
+  searchInput.value?.focus()
+  await selectStatus('all')
 }
 
 async function retryProjects() {
@@ -183,21 +194,18 @@ onUnmounted(() => {
       <div class="card-body">
         <div class="projects-header">
           <div class="projects-toolbar-top">
-            <div class="projects-title-group">
-              <h1>视频项目</h1>
-              <span class="projects-subtitle">
-                {{ isPinnedEffective ? '右侧任务栏已固定' : '点击任务流水或卡片任务数展开任务栏' }}
-              </span>
-            </div>
+            <h1 class="page-title"><LiveIcon name="folder" />视频项目</h1>
 
             <form class="project-toolbar-actions" @submit.prevent="filterProjects">
               <div class="project-search-box">
                 <LiveIcon name="search" />
                 <input
+                  ref="searchInput"
                   v-model="projectSearch"
+                  @keydown.esc="!$event.isComposing && clearSearch()"
                   class="input input-sm"
                   aria-label="搜索视频、商品名称或直播间"
-                  placeholder="搜索商品名称、视频文件、直播间…"
+                  placeholder="搜索商品、视频或直播间"
                   maxlength="200"
                 />
                 <button
@@ -210,11 +218,10 @@ onUnmounted(() => {
                   <LiveIcon name="close" />
                 </button>
               </div>
-              <button class="btn btn-sm btn-soft btn-info" type="submit" :disabled="busy || projectLoading">搜索</button>
+              <button class="btn btn-sm btn-soft btn-primary" type="submit" :disabled="busy || projectLoading">搜索</button>
               <button
                 type="button"
                 class="btn btn-sm projects-dock-toggle-btn"
-                :class="{ 'btn-soft btn-primary': isPinnedEffective || dockDrawerOpen }"
                 :aria-expanded="isPinnedEffective || dockDrawerOpen"
                 @click="toggleTaskDockButton"
               >
@@ -228,16 +235,18 @@ onUnmounted(() => {
               <button
                 class="btn btn-sm btn-primary"
                 type="button"
-                :disabled="busy || !connected || Boolean(pendingImportId)"
+                :disabled="importDisabled"
                 @click="chooseNewVideo"
               >
-                {{ pendingImportId ? '正在导入…' : '＋ 新建视频项目' }}
+                <LiveIcon name="plus" />
+                {{ pendingImportId ? '正在导入…' : '新建视频项目' }}
               </button>
             </form>
           </div>
 
           <div class="projects-filter-row">
             <div class="project-status-chips" role="tablist" aria-label="项目状态筛选">
+              <SelectionSlider :selection="projectStatus" />
               <button
                 v-for="chip in statusChips"
                 :key="chip.value"
@@ -253,7 +262,10 @@ onUnmounted(() => {
                 <span class="project-chip-count">{{ chip.count }}</span>
               </button>
             </div>
-            <span class="projects-sort-note">最近活动倒序</span>
+            <button v-if="hasFilters" class="btn btn-ghost btn-xs" @click="resetFilters">
+              <LiveIcon name="close" />清除筛选
+            </button>
+            <span v-else class="projects-sort-note">最近更新优先</span>
           </div>
         </div>
 
@@ -438,13 +450,31 @@ onUnmounted(() => {
             <span v-if="projectLoading" class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
             <span v-if="projectLoading" role="status">正在加载视频项目…</span>
             <template v-else-if="!projectError">
-              <strong>{{ appliedSearch || projectStatus !== 'all' ? '没有符合条件的视频项目' : '暂无视频项目' }}</strong>
-              <span>{{ appliedSearch || projectStatus !== 'all' ? '调整搜索词或状态筛选后再试。' : '新建视频项目或从直播监控导入商品片段后会在这里显示。' }}</span>
+              <span class="workspace-empty-icon" aria-hidden="true">
+                <LiveIcon :name="hasFilters ? 'search' : 'video'" />
+              </span>
+              <template v-if="hasFilters">
+                <strong>没有符合条件的视频项目</strong>
+                <span>换个关键词，或清除筛选查看全部项目。</span>
+                <button class="btn btn-sm project-reset" @click="resetFilters">清除筛选</button>
+              </template>
+              <template v-else>
+                <strong>创建第一个视频项目</strong>
+                <span>导入本地视频，或从直播监控中选择商品片段进行粗剪。</span>
+                <div class="project-empty-actions">
+                  <button class="btn btn-primary" :disabled="importDisabled" @click="chooseNewVideo">
+                    <LiveIcon name="upload" />{{ pendingImportId ? '正在导入…' : '导入本地视频' }}
+                  </button>
+                  <button class="btn" @click="workspace.go('live-monitoring')">
+                    <LiveIcon name="radio" />前往直播监控
+                  </button>
+                </div>
+              </template>
             </template>
           </div>
         </div>
 
-        <div class="project-pagination">
+        <div v-if="projectPage.total || projectPage.pages > 1" class="project-pagination">
           <span>共 {{ projectPage.total }} 个项目 · 每页 {{ PROJECT_PAGE_SIZE }} 条</span>
           <div class="join">
             <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</button>

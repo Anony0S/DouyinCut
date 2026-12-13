@@ -4,6 +4,7 @@ import { liveMonitoringApi, type LiveMonitor, type LiveMonitorSettings } from ".
 import { needsPlatformIp, type RoomPlatformBinding } from "../../services/productPlatform";
 import LiveIcon from "./LiveIcon.vue";
 import ConfirmPopover from "../ConfirmPopover.vue";
+import SelectionSlider from "../SelectionSlider.vue";
 import RoomPlatformFields from "../product/RoomPlatformFields.vue";
 import { readRoomOrder, roomOrderKey, sortRooms } from "./roomOrder";
 import {
@@ -29,6 +30,13 @@ const emit = defineEmits<{
 }>();
 const search = ref(""),
   filter = ref("all");
+const searchInput = ref<HTMLInputElement>();
+const hasFilters = computed(() => Boolean(search.value.trim()) || filter.value !== "all");
+function resetFilters() {
+  search.value = "";
+  filter.value = "all";
+  searchInput.value?.focus();
+}
 const filters = [
   { id: "all", name: "全部" },
   { id: "live", name: "开播中" },
@@ -290,29 +298,33 @@ onUnmounted(closeSettings);
     aria-label="直播间列表">
     <div class="live-room-list-heading">
       <h2>直播间</h2>
-      <span class="badge badge-ghost badge-sm">{{ monitors.length }}</span>
+      <span class="badge badge-ghost badge-sm" aria-live="polite">
+        {{ hasFilters ? filtered.length + " / " : "" }}{{ monitors.length }}
+      </span>
     </div>
     <div class="live-search">
       <LiveIcon name="search" />
       <input
+        ref="searchInput"
         v-model="search"
         class="input input-sm w-full"
         type="search"
         aria-label="搜索直播间"
         placeholder="搜索名称或直播间链接" />
     </div>
-    <div class="live-room-filters join" aria-label="筛选直播间">
+    <div class="live-room-filters" role="group" aria-label="筛选直播间">
+      <SelectionSlider :selection="filter" />
       <button
         v-for="item in filters"
         :key="item.id"
-        class="btn btn-xs join-item"
-        :class="{ 'btn-active': filter === item.id }"
+        class="btn btn-xs btn-ghost"
         :aria-pressed="filter === item.id"
         @click="filter = item.id">
         {{ item.name }}
       </button>
     </div>
     <div ref="roomItems" class="live-room-items">
+      <SelectionSlider :selection="selectedId" :layout="filtered" vertical />
       <div
         v-for="(monitor, index) in filtered"
         :key="monitor.id"
@@ -396,12 +408,9 @@ onUnmounted(closeSettings);
           }}
         </p>
         <button
-          v-if="search || filter !== 'all'"
+          v-if="hasFilters"
           class="btn btn-ghost btn-xs"
-          @click="
-            search = '';
-            filter = 'all';
-          ">
+          @click="resetFilters">
           清除筛选
         </button>
       </div>
@@ -492,7 +501,7 @@ onUnmounted(closeSettings);
         </ConfirmPopover>
       </div>
     </section>
-    <div v-else class="live-room-list-foot">
+    <div v-else-if="monitors.length" class="live-room-list-foot">
       <span class="live-sync-dot"></span>
       选择直播间查看录制内容
     </div>

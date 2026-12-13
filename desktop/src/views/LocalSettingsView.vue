@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionSlider from "../components/SelectionSlider.vue";
 import { nextTick, onUnmounted, ref } from "vue";
 import { api } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
@@ -110,7 +111,7 @@ async function openWorkDirectory() {
   <section class="local-settings-page mx-auto w-full min-w-0 max-w-[768px] pb-8">
     <div class="local-page-heading">
       <div class="min-w-0">
-        <h1>本地设置</h1>
+        <h1 class="page-title"><LiveIcon name="server" />本地设置</h1>
         <p class="page-subtitle">管理界面外观、窗口启动行为、剪映草稿、工作目录与软件更新。</p>
       </div>
       <div class="local-version-pill">
@@ -120,6 +121,7 @@ async function openWorkDirectory() {
     </div>
 
     <div class="settings-tabs local-settings-tabs" role="tablist" aria-label="本地设置">
+      <SelectionSlider :selection="activeSection" />
       <button
         v-for="(section, index) in localSections"
         :id="`local-tab-${section.id}`"
@@ -161,7 +163,7 @@ async function openWorkDirectory() {
             </div>
             <div class="min-w-0">
               <h2>外观与显示</h2>
-              <p>主题与缩放同步应用于主窗口、星动力商品窗口及独立弹窗，更改后即时生效。</p>
+              <p>主题、主题色与缩放同步应用于主窗口、星动力商品窗口及独立弹窗，更改后即时生效。</p>
             </div>
           </div>
         </div>

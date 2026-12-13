@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectionSlider from '../SelectionSlider.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { Job } from '../../api'
@@ -163,7 +164,6 @@ onUnmounted(() => {
           v-if="!narrowViewport"
           type="button"
           class="btn btn-xs task-dock-pin-btn"
-          :class="{ 'btn-soft btn-primary': pinned }"
           :title="pinned ? '取消固定，切回抽屉模式' : '固定到右侧常驻显示'"
           :aria-pressed="pinned"
           @click="togglePin"
@@ -190,6 +190,7 @@ onUnmounted(() => {
     </div>
 
     <div v-else class="task-dock-tabs" role="tablist" aria-label="任务筛选">
+      <SelectionSlider :selection="scope" />
       <button
         v-for="tab in tabs"
         :key="tab.value"

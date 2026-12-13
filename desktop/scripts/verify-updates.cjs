@@ -11,6 +11,12 @@ const { assertNoRecording, updateCommand } = modules().load('services/updates.ts
 const node = type => ({ type, props: {}, children: [], parent: null, text: '' })
 const renderer = vue.createRenderer({
   createElement: node, createComment: node,
+  insertStaticContent(html, parent, anchor) {
+    const el = Object.assign(node('static'), { text: html, parent })
+    const index = parent.children.indexOf(anchor)
+    parent.children.splice(index < 0 ? parent.children.length : index, 0, el)
+    return [el, el]
+  },
   createText: text => Object.assign(node('text'), { text }),
   setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text },
   patchProp: (el, key, old, value) => { el.props[key] = value },
@@ -28,7 +34,9 @@ let timers = new Map(), timerId = 0
 const setTimer = callback => { timers.set(++timerId, callback); return timerId }
 const clearTimer = id => timers.delete(id)
 const sidebarViewport = Object.assign(new EventTarget(), { matches: false })
+global.document = Object.assign(new EventTarget(), { hidden: false })
 global.window = Object.assign(new EventTarget(), {
+  innerWidth: 1440, innerHeight: 810,
   setTimeout: setTimer, clearTimeout: clearTimer,
   matchMedia(query) {
     assert.equal(query, '(max-width: 1100px)')
@@ -122,6 +130,7 @@ async function verifyUpdateRow() {
 async function verifyExitCoordination() {
   let monitors = [], summaryError = false, nativeError = false, monitorReads = 0
   const native = [], reports = []
+  let sizeMatches = true
   const session = vue.reactive({ busy: false, connected: true, activeJobs: 0, error: '', errorRevision: 0, message: '', report: cause => reports.push(String(cause)) })
   const project = vue.reactive({ savedDraft: '', planDirty: false, assetId: null, currentDraft: () => ({}) })
   const mocks = {
@@ -131,6 +140,9 @@ async function verifyExitCoordination() {
     './workspace': { createWorkspace: () => ({ start() {}, stop() {} }), provideWorkspace() {} },
     './composables/useVideoImport': { provideVideoImport: () => ({ fileInput: vue.ref(null), selectFile() {} }) },
     './components/live/LiveIcon.vue': { default: empty },
+    './components/SelectionSlider.vue': { default: empty },
+    './window-preferences': { matchesMainWindowSize: async () => sizeMatches },
+    './components/WindowTitlebar.vue': { default: empty },
     './exit-guards': { hasUnsavedChanges: () => false },
     './services/jobs': { jobsApi: { summary: async () => { if (summaryError) throw new Error('summary unavailable'); return { active: 125 } }, list: async () => [] } },
     './api': { api: async () => { monitorReads++; return monitors } },
@@ -142,19 +154,137 @@ async function verifyExitCoordination() {
   const tooltipLabels = () => all(mounted.root, el => el.props['data-tip']).map(el => el.props['data-tip'])
   assert.equal(sidebarToggle().props['aria-expanded'], true)
   assert.deepEqual(tooltipLabels(), [])
+  assert.ok(!text(mounted.root).includes('工作空间'))
+  assert.equal(all(mounted.root, el => el.props.id === 'sidebar-navigation')[0].props['aria-label'], '主导航')
+  const captions = () => all(mounted.root, el => el.props.class === 'sidebar-caption')
+  const labels = captions()
+  assert.equal(labels.length, 7)
+  assert.ok(labels.every(label => !label.props['aria-hidden']))
   sidebarToggle().props.onClick(); await settle()
   assert.equal(sidebarToggle().props['aria-expanded'], false)
-  assert.deepEqual(tooltipLabels(), ['直播监控', '素材与粗剪', '视频项目', '后台任务', '云端设置', '本地设置', '运行日志'])
+  assert.deepEqual(tooltipLabels(), ['直播监控', '素材与粗剪', '视频项目', '抖音发布', '云端设置', '本地设置', '运行日志'])
+  assert.ok(labels.every((label, index) => label === captions()[index] && label.props['aria-hidden']),
+    'Collapsing keeps the same label nodes for the fade transition')
   const workspaceLink = all(mounted.root, el => el.props['aria-label'] === '素材与粗剪')[0]
   assert.equal(workspaceLink.props.disabled, true)
   sidebarToggle().props.onClick(); await settle()
   assert.equal(sidebarToggle().props['aria-expanded'], true)
-  for (const matches of [true, false]) {
-    sidebarViewport.matches = matches
-    sidebarViewport.dispatchEvent(Object.assign(new Event('change'), { matches }))
+  const expanded = () => sidebarToggle().props['aria-expanded']
+  const instant = () => all(mounted.root, el => el.props.class?.includes('sidebar-instant')).length > 0
+  const resize = async width => {
+    const matches = width <= 1100
+    window.innerWidth = width
+    if (matches !== sidebarViewport.matches) {
+      sidebarViewport.matches = matches
+      sidebarViewport.dispatchEvent(Object.assign(new Event('change'), { matches }))
+    }
+    window.dispatchEvent(new Event('resize'))
     await settle()
-    assert.equal(sidebarToggle().props['aria-expanded'], !matches)
   }
+  const setHidden = async hidden => {
+    document.hidden = hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+  }
+  const settleSize = async () => {
+    assert.equal(timers.size, 1, 'Only the last viewport change is pending')
+    const [id, callback] = timers.entries().next().value
+    timers.delete(id)
+    callback()
+    await settle()
+  }
+  await resize(950)
+  assert.equal(expanded(), true, 'A transient narrow size must not start closing the sidebar')
+  await resize(1440)
+  assert.equal(timers.size, 0)
+  await resize(0)
+  assert.equal(timers.size, 0, 'Ignore zero size even before the hidden event')
+  await setHidden(true)
+  await resize(960)
+  assert.equal(expanded(), true)
+  await setHidden(false)
+  await resize(1440)
+  await settleSize()
+  assert.equal(expanded(), true, 'Minimize and restore stays expanded')
+
+  window.dispatchEvent(new Event('douyincut-window-hiding'))
+  await resize(960)
+  window.dispatchEvent(new Event('douyincut-window-restored'))
+  await settleSize()
+  assert.equal(expanded(), true, 'Do not collapse during the first native restore stage')
+  await resize(1440)
+  await settleSize()
+  assert.equal(expanded(), true)
+
+  sidebarToggle().props.onClick(); await settle()
+  assert.equal(instant(), false, 'Manual toggles still animate')
+  await setHidden(true)
+  await resize(900)
+  await setHidden(false)
+  await resize(1440)
+  await settleSize()
+  assert.equal(expanded(), false, 'Restoring from tray preserves manual collapse')
+
+  await setHidden(true)
+  await resize(1100)
+  await setHidden(false)
+  await settleSize()
+  assert.equal(instant(), true, 'Restore to a different breakpoint without a slide')
+  await resize(1101)
+  await settleSize()
+  assert.equal(expanded(), true)
+  assert.equal(instant(), false, 'Normal breakpoint changes still animate')
+  await resize(1100)
+  await settleSize()
+  assert.equal(expanded(), false)
+  sidebarToggle().props.onClick(); await settle()
+  await resize(0)
+  await resize(1024)
+  await settleSize()
+  assert.equal(expanded(), true, 'Manual expansion survives narrow viewport restoration')
+  await resize(1440)
+  await settleSize()
+  // WebView2 can remain visible and nonzero for longer than the debounce while minimized.
+  sidebarToggle().props.onClick(); await settle()
+  assert.equal(expanded(), false)
+  for (const [hide, show] of [['blur', 'focus'], ['douyincut-window-hiding', 'douyincut-window-restored']]) {
+    window.dispatchEvent(new Event(hide))
+    await resize(960)
+    assert.equal(timers.size, 0, 'Suspended windows must not queue a layout change')
+    sizeMatches = false
+    window.dispatchEvent(new Event(show))
+    await settleSize()
+    assert.equal(expanded(), false)
+    sizeMatches = true
+    await resize(1440)
+    await settleSize()
+    assert.equal(expanded(), false, 'Restore preserves the manual collapse after a long intermediate size')
+    assert.equal(instant(), true)
+  }
+  window.dispatchEvent(new Event('douyincut-window-hiding'))
+  await resize(960)
+  window.dispatchEvent(new Event('douyincut-window-restored'))
+  await settleSize()
+  assert.equal(expanded(), false)
+  await resize(1440)
+  await settleSize()
+  assert.equal(expanded(), false, 'A two-stage native restore cannot expand a manually collapsed sidebar')
+
+  const pendingSize = deferred()
+  sizeMatches = pendingSize.promise
+  await resize(960)
+  await settleSize()
+  window.dispatchEvent(new Event('blur'))
+  pendingSize.resolve(true)
+  await settle()
+  sizeMatches = true
+  await resize(1440)
+  window.dispatchEvent(new Event('focus'))
+  await settleSize()
+  assert.equal(expanded(), false, 'Stale native result cannot change the last accepted width')
+  sidebarToggle().props.onClick(); await settle()
+  assert.equal(expanded(), true)
+  assert.equal(instant(), false)
   const request = async () => { window.dispatchEvent(new Event('douyincut-update-request')); await settle() }
   const recording = { record_requested: false, sessions: [{ status: 'recording' }] }
   project.planDirty = true
@@ -182,15 +312,20 @@ async function verifyExitCoordination() {
   assert.ok(!native.includes('complete_exit'), 'Update uses the installation handoff')
   mounted.app.unmount(); assert.equal(timers.size, 0)
   sidebarViewport.matches = true
+  window.innerWidth = 1024
   const narrow = await mount(compile('App.vue', mocks))
   assert.equal(all(narrow.root, el => el.props['aria-controls'] === 'sidebar-navigation')[0].props['aria-expanded'], false)
-  narrow.app.unmount()
+  window.innerWidth = 1440
   sidebarViewport.matches = false
+  sidebarViewport.dispatchEvent(new Event('change'))
+  assert.equal(timers.size, 1)
+  narrow.app.unmount()
+  assert.equal(timers.size, 0, 'Unmount cancels a pending sidebar check')
 }
 
 ;(async () => {
   assert.doesNotThrow(() => assertNoRecording([{ record_requested: false, sessions: [{ status: 'ended' }] }]))
   await verifyUpdateRow()
   await verifyExitCoordination()
-  console.log('Update behavior passed: check/download/cancel/progress, route lifetime, drafts, recording, tasks and confirmed installation.')
+  console.log('Update behavior passed: check/download/cancel/progress, route lifetime, sidebar resize and restoration, drafts, recording, tasks and confirmed installation.')
 })().catch(error => { console.error(error); process.exitCode = 1 })

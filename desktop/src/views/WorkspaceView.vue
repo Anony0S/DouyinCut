@@ -10,6 +10,7 @@ import { useSessionStore } from '../stores/session'
 import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
+import LiveIcon from '../components/live/LiveIcon.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import CoverPromptPicker from '../components/CoverPromptPicker.vue'
@@ -1268,9 +1269,9 @@ onUnmounted(()=>{
 </script>
 <template><template v-if="activeAsset?.id===route.params.id">
         <div class="workspace-project-bar">
-          <button type="button" class="btn btn-sm border border-base-300 bg-base-100 text-base-content hover:bg-base-200 font-medium" :disabled="busy" @click="workspace.goProjects()">← 返回视频项目</button>
-          <div class="workspace-project-name"><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div>
-          <button type="button" class="btn btn-sm btn-soft btn-primary border border-primary/25 font-medium" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo">{{ pendingImportId?'正在导入…':'＋ 新建视频项目' }}</button>
+          <button type="button" class="btn btn-sm border border-base-300 bg-base-100 text-base-content hover:bg-base-200 font-medium" :disabled="busy" @click="workspace.goProjects()"><LiveIcon name="sidebar-collapse" />返回视频项目</button>
+          <div class="workspace-project-name"><LiveIcon name="video" /><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div>
+          <button type="button" class="btn btn-sm btn-soft btn-primary border border-primary/25 font-medium" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo"><LiveIcon name="plus" />{{ pendingImportId?'正在导入…':'新建视频项目' }}</button>
         </div>
         <div ref="roughcutGridRef" class="roughcut-grid" :style="roughcutGridStyle">
           <div class="workspace-pane">
@@ -1296,14 +1297,20 @@ onUnmounted(()=>{
                   @click="setStageTab('source')"
                 >原素材</button>
               </div>
-              <button v-if="activeAsset" type="button" class="preview-heading-action" title="从头播放完整原素材" @click="playFullSource">播放全片</button>
+              <button v-if="activeAsset" type="button" class="preview-heading-action" title="从头播放完整原素材" @click="playFullSource"><LiveIcon name="play" />播放全片</button>
             </div>
             <div ref="stageViewportRef" class="stage-viewport">
               <div class="stage-frame" :style="stageFrameStyle">
                 <template v-if="activeStageTab === 'joined'">
                   <template v-if="selectedPlan">
                     <video v-if="previewArtifact" ref="joinedVideo" :key="previewArtifact.id" class="stage-video" :src="`/api/v1/exports/${previewArtifact.id}/media`" controls preload="metadata" @loadedmetadata="onStageVideoMetadata"/>
-                    <div v-else class="empty stage-empty">正在生成当前版本的拼接预览<br/>请留意任务状态</div>
+                    <div v-else class="empty stage-empty">
+                      <div class="preview-wave" aria-hidden="true">
+                        <i v-for="(height, i) in [12,22,16,34,50,30,64,42,24,38,18,24,10]" :key="i" :style="{ height: height + '%' }"></i>
+                      </div>
+                      <strong>正在生成当前版本的拼接预览</strong>
+                      <span>请留意任务状态</span>
+                    </div>
                   </template>
                   <div v-else class="empty stage-empty">完成语音分析与粗剪后<br/>在这里查看拼接成片</div>
                 </template>
@@ -1341,7 +1348,7 @@ onUnmounted(()=>{
           <div class="roughcut-work-columns">
             <section ref="controlsPanelRef" class="panel roughcut-controls" :class="{ 'is-task-resizing': taskListResizing }">
               <div class="roughcut-config-top">
-                <div class="panel-title"><h2>01 / 商品资料与要求</h2></div>
+                <div class="panel-title"><h2 class="editor-title"><span class="editor-emblem"><LiveIcon name="bag" /></span>商品资料与要求</h2></div>
                 <form id="roughcut-analysis-form" class="hidden" @submit.prevent="submitAnalysis"></form>
                 <div class="product-name-field">
                   <label for="product-name" class="field-section-title m-0!">商品名称</label>
@@ -1475,7 +1482,7 @@ onUnmounted(()=>{
                     </div>
                   </div>
                 </div>
-                <button type="submit" form="roughcut-analysis-form" class="primary full mt-2.5" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset">{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
+                <button type="submit" form="roughcut-analysis-form" class="primary full mt-2.5" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset"><LiveIcon name="sparkles" />{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
               </div>
 
               <div class="roughcut-asr-pane">
@@ -1515,7 +1522,7 @@ onUnmounted(()=>{
                       class="roughcut-asr-item rounded-field border border-base-300 px-2.5 py-1.5 transition-colors"
                       :class="[
                         selected
-                          ? 'is-selected border-primary/35 bg-primary/10'
+                          ? 'is-selected'
                           : 'bg-base-100/80 hover:bg-base-200/60',
                         {
                           'is-linked-active': isSentenceLinkedActive(line),
@@ -1548,7 +1555,7 @@ onUnmounted(()=>{
                           @click="addTranscriptSentence(line)"
                         >+ 加入片段</button>
                       </div>
-                      <div class="mt-0.5 text-xs leading-relaxed text-base-content/90 break-words">{{ line.text }}</div>
+                      <div class="asr-text mt-0.5 text-base-content/90 break-words">{{ line.text }}</div>
                     </div>
                   </div>
                 </div>
@@ -1605,7 +1612,7 @@ onUnmounted(()=>{
             <section class="panel roughcut-editor-panel">
               <div class="roughcut-editor">
                 <div class="clip-list-heading">
-                  <h3>02 / 入选片段 <span v-if="selectedPlan">{{ selectedPlan.clips.length }}</span></h3>
+                  <h3 class="editor-title"><span class="editor-emblem"><LiveIcon name="layers" /></span>入选片段 <span class="editor-count" v-if="selectedPlan">{{ selectedPlan.clips.length }} 段 · {{ seconds(selectedPlanDurationUs) }} 秒</span></h3>
                   <div class="clip-list-heading-right">
                     <button
                       v-if="canUndoClips"
@@ -1665,6 +1672,7 @@ onUnmounted(()=>{
                         <span class="clip-script-index">{{ String(index + 1).padStart(2, '0') }}</span>
                         <span v-if="!clip.candidate_id" class="clip-script-new-tag">ASR 新增</span>
                         <span class="clip-script-duration">
+                          <LiveIcon v-if="playingClipKey !== clipIdentityKey(clip)" name="clock" />
                           <svg v-if="playingClipKey === clipIdentityKey(clip)" class="clip-playing-dot" viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M7.5 4.8a1.2 1.2 0 0 1 1.8-1.03l10.6 6.2a1.2 1.2 0 0 1 0 2.06l-10.6 6.2A1.2 1.2 0 0 1 7.5 17.2V4.8Z"/></svg>
                           {{ seconds(clip.source_end_us - clip.source_start_us) }}s
                         </span>
@@ -1680,11 +1688,11 @@ onUnmounted(()=>{
                       <button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button>
                       <button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button>
                       <button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button>
-                      <button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog">生成带封面剪映草稿</button>
+                      <button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog"><LiveIcon name="image" />生成带封面剪映草稿</button>
                     </div>
                   </div>
                 </template>
-                <div v-else class="empty editor-empty">填写商品资料和剪辑要求<br/>分析完成后，入选片段会显示在这里</div>
+                <div v-else class="empty editor-empty"><LiveIcon name="layers" />填写商品资料和剪辑要求<br/>分析完成后，入选片段会显示在这里</div>
               </div>
             </section>
           </div>

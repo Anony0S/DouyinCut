@@ -95,6 +95,7 @@ global.document = {
   addEventListener(type, listener) { if (type === 'visibilitychange') visibilityListeners.add(listener) },
   removeEventListener(type, listener) { if (type === 'visibilitychange') visibilityListeners.delete(listener) },
 }
+global.ResizeObserver = class { observe() {} disconnect() {} }
 const node = type => {
   const el = {
     type, props: {}, style: {}, children: [], parent: null, text: '', scrollTop: 0, scrollHeight: 1000, clientHeight: 400,
@@ -102,17 +103,22 @@ const node = type => {
     focus() {},
     select() {},
     querySelector() { return null },
+    querySelectorAll() { return [] },
     contains(target) { return target === el || el.children.some(child => child.contains(target)) },
   }
   return el
 }
 const body = node('body')
+const remove = el => {
+  if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1)
+  el.parent = null
+}
 const renderer = vue.createRenderer({
   createElement: node, createComment: () => node('comment'), createText: text => Object.assign(node('text'), { text }),
   setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text },
   patchProp: (el, key, old, value) => { el.props[key] = value },
-  insert(el, parent, anchor) { if (el.parent) this.remove(el); const i = parent.children.indexOf(anchor); parent.children.splice(i < 0 ? parent.children.length : i, 0, el); el.parent = parent },
-  remove(el) { if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1); el.parent = null },
+  insert(el, parent, anchor) { remove(el); const i = parent.children.indexOf(anchor); parent.children.splice(i < 0 ? parent.children.length : i, 0, el); el.parent = parent },
+  remove,
   parentNode: el => el.parent, nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1], querySelector: () => body,
 })
 const all = (el, predicate) => [...(predicate(el) ? [el] : []), ...el.children.flatMap(child => all(child, predicate))]
@@ -138,8 +144,11 @@ const viewer = root => all(root, el => hasClass(el, 'logs-content'))[0]
 async function mount() {
   const pinia = createPinia(); setActivePinia(pinia)
   const root = node('root')
-  const app = renderer.createApp(load(path.join(src, 'views/LogsView.vue')).default); app.use(pinia); app.mount(root); await settle()
-  return { root, app, session: load(path.join(src, 'stores/session.ts')).useSessionStore(pinia) }
+  const page = load(path.join(src, 'views/LogsView.vue')).default
+  const shown = vue.ref(true)
+  const app = renderer.createApp({ render: () => vue.h(vue.KeepAlive, null, () => shown.value ? vue.h(page) : null) })
+  app.use(pinia); app.mount(root); await settle()
+  return { root, app, shown, session: load(path.join(src, 'stores/session.ts')).useSessionStore(pinia) }
 }
 
 function verifyPresentation() {
@@ -293,6 +302,56 @@ async function verify() {
   assert.equal(polls.size, 0, 'leaving the page stops the follow timer')
   assert.equal(visibilityListeners.size, 0, 'leaving the page removes its visibility listener')
   assert.equal(keydownListeners.size, 0, 'leaving the page removes its keydown listener')
+
+  reset()
+  const fullText = Array.from({ length: 2400 }, (_, i) => 'sample record ' + i).join('\n')
+  contents['runtime/desktop-runtime.log'] = fullText
+  const large = await mount()
+  try {
+    const { root, shown } = large
+    assert.ok(logRows(root).length < 100, 'only a window of long logs is mounted')
+    assert.equal(lineMessages(root).at(-1), 'sample record 2399', 'the initial window covers the tail')
+    await setModel(all(root, el => el.props.type === 'search')[0], 'sample')
+    assert.equal(lineMessages(root)[0], 'sample record 0')
+    await click(all(root, el => el.props['aria-label'] === '上一处匹配')[0])
+    assert.equal(lineMessages(root).at(-1), 'sample record 2399', 'previous wraps to a distant match')
+    await click(button(root, '复制'))
+    assert.equal(copied.at(-1), fullText, 'copy includes filtered rows outside the mounted window')
+    const box = viewer(root)
+    // Simulate an upward wheel scroll while the incoming batches above the
+    // visible text turn out to be much taller than the initial estimate.
+    box.scrollHeight = 60000
+    box.querySelectorAll = selector => selector === '.logs-batch'
+      ? all(box, el => hasClass(el, 'logs-batch')).map(el => ({
+          dataset: { start: el.props['data-start'] }, offsetHeight: 960,
+        }))
+      : []
+    box.scrollTop = 28000
+    box.props.onScrollPassive()
+    await settle()
+    assert.equal(box.scrollTop, 28000, 'measuring wrapped batches must not interrupt native scrolling')
+    assert.ok(logRows(root).length < 150, 'scrolling keeps the mounted window bounded')
+    shown.value = false
+    await settle()
+    assert.equal(polls.size + visibilityListeners.size + keydownListeners.size, 0, 'inactive logs do not poll or capture keys')
+    const before = requests.length
+    contents['runtime/desktop-runtime.log'] += '\nsample record 2400'
+    shown.value = true
+    await vue.nextTick()
+    assert.equal(viewer(root), box, 'the cached viewer is immediately present')
+    assert.equal(box.scrollTop, 28000, 'reactivation restores the position reached during wheel scrolling')
+    assert.ok(logRows(root).length > 0, 'no blank stage while refreshing')
+    await settle()
+    assert.deepEqual(requests.slice(before), ['GET /logs', 'GET /logs/runtime/desktop-runtime.log?after=' + fullText.length])
+    assert.equal(polls.size, 1)
+    assert.ok(text(root).includes('2401 行'), 'returning catches up with appended content')
+    await click(button(root, '自动跟随'))
+    shown.value = false
+    await settle()
+    shown.value = true
+    await settle()
+    assert.equal(requests.at(-1), 'GET /logs', 'paused follow stays paused after returning')
+  } finally { large.app.unmount() }
 
   reset(); files = []
   const empty = await mount()

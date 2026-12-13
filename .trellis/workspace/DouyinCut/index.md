@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 115
+- **Total Sessions**: 119
 - **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~967 | Active |
+| `journal-2.md` | ~1071 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 119 | 2026-12-14 | 桌面悬浮模式第二阶段 | - | `master` |
+| 118 | 2026-12-14 | 修复开发版最小化后桌面悬浮窗缺失 | - | `master` |
+| 117 | 2026-12-14 | 主窗口动态任务栏第二阶段 | - | `master` |
+| 116 | 2026-12-14 | 主窗口标题栏任务中心第一阶段 | - | `master` |
 | 115 | 2026-12-14 | 恢复共用滑块原有节奏 | - | `master` |
 | 114 | 2026-12-14 | 直播监控滑块与共用动效 | - | `master` |
 | 113 | 2026-12-14 | 稳定日志滚动与选中动画 | - | `master` |

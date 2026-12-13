@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => ({
   build: { rollupOptions: { input: {
     workbench: 'index.html', setup: 'setup.html', xingdongliProducts: 'xingdongli-products.html',
     liveProductSearch: 'live-product-search.html', publishAssistant: 'publish-assistant.html',
+    activityIsland: 'activity-island.html',
   } } },
   plugins: [vue({ template: { compilerOptions: {
     isCustomElement: tag => tag === 'calendar-date' || tag === 'calendar-month',

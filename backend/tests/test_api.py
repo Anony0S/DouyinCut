@@ -23,6 +23,17 @@ class ApiTests(unittest.TestCase):
     def tearDown(self):
         self.client.close();self.temp.cleanup()
 
+    def test_desktop_activity_requires_auth(self):
+        self.assertEqual(self.client.get('/api/v1/activity').status_code, 401)
+        response = self.client.get('/api/v1/activity', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['recordings'], [])
+        self.assertEqual(response.json()['active'], 0)
+        self.assertEqual(response.json()['paused'], [])
+        self.assertEqual(self.client.get('/api/v1/activity/resources').status_code, 401)
+        resources = self.client.get('/api/v1/activity/resources', headers=self.headers)
+        self.assertEqual(set(resources.json()), {'cpu_percent', 'memory_percent', 'free_bytes'})
+
     def test_requires_token_and_rejects_foreign_origin(self):
         self.assertEqual(self.client.get('/api/v1/assets').status_code,401)
         self.assertEqual(self.client.get('/api/v1/assets',headers=self.headers).status_code,200)

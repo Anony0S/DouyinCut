@@ -31,6 +31,7 @@ const session = useSessionStore(),
   workspace = useWorkspace();
 const { busy, connected } = storeToRefs(session);
 const monitors = ref<LiveMonitor[]>([]);
+const roomList = ref<InstanceType<typeof LiveRoomList>>();
 const newProductPlatform = ref<RoomPlatformBinding | null>(null);
 const openingProducts = ref(false);
 const openingCrossSearch = ref(false);
@@ -424,10 +425,28 @@ async function retryProductListener(monitorId: string, sessionId: string) {
 function syncWhenVisible() {
   if (!document.hidden && !loading.value) void refresh();
 }
+function openRecordingTarget() {
+  const target = session.recordingTarget;
+  if (!target || timer === undefined) return false;
+  session.recordingTarget = null;
+  selectedDate.value = "";
+  selectedId.value = target.id;
+  selectedSession.value = undefined;
+  selectedPeriodId.value = "";
+  pendingRecordingMonitorId = "";
+  chooseRoomDefault = false;
+  requestedSessionId = target.sessionId;
+  void refresh().then(async () => {
+    await nextTick();
+    if (timer !== undefined) await roomList.value?.revealSelection(target.id);
+  });
+  return true;
+}
+watch(() => session.recordingTarget, openRecordingTarget);
 onActivated(() => {
   timer = setInterval(syncWhenVisible, 5000);
   document.addEventListener("visibilitychange", syncWhenVisible);
-  syncWhenVisible();
+  if (!openRecordingTarget()) syncWhenVisible();
 });
 onDeactivated(() => {
   clearInterval(timer);
@@ -537,6 +556,7 @@ onDeactivated(() => {
 
     <div class="live-workbench">
       <LiveRoomList
+        ref="roomList"
         :monitors="monitors"
         :selected-id="selectedMonitor?.id ?? ''"
         :loading="loading && updatedAt === null"

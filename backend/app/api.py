@@ -21,6 +21,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import Field
 
 from .core.config import Settings
+from .activity import activity_resources, activity_snapshot
 from .core.logs import ACTIVE_JOB_STATES, LogLibrary, configure_logging
 from .core.credentials import read_secret, secret_preview, storage_status, write_secret
 from .cleanup import DEFAULT_RETENTION_DAYS, CleanupPreviewChanged, cleanup_unused_files
@@ -1009,6 +1010,14 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.get("/api/v1/jobs-summary")
     def summary():
         return job_summary(store)
+
+    @app.get("/api/v1/activity")
+    def activity():
+        return activity_snapshot(store)
+
+    @app.get("/api/v1/activity/resources")
+    def resources():
+        return activity_resources(settings.data_dir)
 
     @app.get("/api/v1/assets/{asset_id}/media")
     def asset_media(asset_id: str):

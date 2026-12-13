@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SelectionSlider from "../components/SelectionSlider.vue";
-import { nextTick, onUnmounted, ref } from "vue";
+import { nextTick, onUnmounted, ref, watch } from "vue";
+import { useSessionStore } from "../stores/session";
 import { api } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
 import JianyingDraftsSetting from "../components/JianyingDraftsSetting.vue";
@@ -21,6 +22,12 @@ const localSections = [
 ] as const;
 type LocalSectionId = (typeof localSections)[number]["id"];
 const activeSection = ref<LocalSectionId>("appearance");
+const session = useSessionStore();
+watch(() => session.settingsTarget, section => {
+  if (!section) return;
+  activeSection.value = section;
+  session.settingsTarget = null;
+}, { immediate: true });
 const subtitleDirty = ref(false);
 const hasUpdateAvailable = ref(false);
 const workDirPath = ref("");

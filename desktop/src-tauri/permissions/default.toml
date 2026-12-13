@@ -79,3 +79,24 @@ identifier = "allow-local-maintenance"
 description = "允许工作台执行本地目录和版本维护操作"
 commands.allow = ["pick_jianying_drafts_dir", "delete_workspace_config", "relaunch", "check_for_update", "get_update_status", "download_update", "cancel_update_download", "install_update"]
 
+[[permission]]
+identifier = "allow-workbench-floating-island"
+description = "允许主工作台重置悬浮任务栏位置并转发实时刷新"
+commands.allow = ["floating_island_snooze", "reset_floating_island_position", "notify_floating_island_refresh"]
+
+[[permission]]
+identifier = "allow-floating-island-controls"
+description = "允许桌面悬浮任务栏同步状态、拖拽定位、恢复主窗口及调整悬浮选项"
+commands.allow = [
+  "floating_island_snooze",
+  "floating_island_ready",
+  "floating_island_set_state",
+  "floating_island_set_hit_regions",
+  "floating_island_drag_start",
+  "floating_island_drag_move",
+  "floating_island_drag_end",
+  "floating_island_open_workbench",
+  "floating_island_reset_position",
+  "floating_island_update_options",
+  "get_update_status"
+]

@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { DEFAULT_ACCENT, normalizeAccent } from "../accent";
-import { accent, appearance, setAccent, setAppearance, type Appearance } from "../appearance";
+import {
+  accent, appearance, appearanceReady, activityPreferences,
+  setAccent, setAppearance, setActivityOption, setFloatingOpacity, type Appearance,
+} from "../appearance";
 import { useWindowPreferences } from "../composables/useWindowPreferences";
+import { floatingIslandSnooze, hasDesktopFloatingBridge, resetFloatingIslandPosition } from "../floating-island";
 import { UI_ZOOM_LEVELS, type UiZoomLevel } from "../window-preferences";
 
 const themes: { value: Appearance; label: string }[] = [
@@ -10,6 +14,21 @@ const themes: { value: Appearance; label: string }[] = [
   { value: "light", label: "浅色" },
   { value: "dark", label: "深色" },
 ];
+
+const activityItems = [
+  { key: "jobs", label: "后台任务" },
+  { key: "recordings", label: "直播录制" },
+  { key: "results", label: "任务结果" },
+  { key: "resources", label: "系统与磁盘" },
+  { key: "updates", label: "更新提醒" },
+] as const;
+
+const floatingItems = [
+  { key: "floatingOnlyActive", label: "仅在有活动时显示", hint: "有后台任务、直播录制、结果或异常提醒时显示" },
+  { key: "floatingSnap", label: "靠近屏幕边缘时吸附", hint: "拖到屏幕边缘附近松开，自动贴边" },
+  { key: "floatingHideFullscreen", label: "全屏应用时隐藏", hint: "当前屏幕有全屏应用在前台时自动避让" },
+  { key: "floatingFollow", label: "跟随前台窗口所在屏幕", hint: "多屏使用时，切换前台窗口可带动胶囊跨屏" },
+] as const;
 
 const presets = [
   { label: "钴蓝（默认）", color: DEFAULT_ACCENT },
@@ -46,10 +65,56 @@ function pickColor(event: Event) {
 }
 
 const { state, loading, saving, ensureLoaded, update } = useWindowPreferences();
+const desktopFloating = hasDesktopFloatingBridge();
+const resettingFloating = ref(false);
+const floatingResetDone = ref(false);
+let floatingResetTimer: number | undefined;
+const opacity = ref(activityPreferences.value.floatingOpacity);
+const hiddenUntil = ref(0);
+let snoozeTimer: number | undefined;
+
+watch(() => activityPreferences.value.floatingOpacity, value => { opacity.value = value; });
+watch(() => activityPreferences.value.enabled && activityPreferences.value.floating, refreshSnooze);
+
+async function readSnooze(minutes?: 0 | 15 | 60) {
+  if (!desktopFloating) return;
+  const until = await floatingIslandSnooze(minutes).catch(() => 0);
+  window.clearTimeout(snoozeTimer);
+  hiddenUntil.value = until;
+  if (until) {
+    snoozeTimer = window.setTimeout(() => { hiddenUntil.value = 0; }, Math.max(0, until - Date.now()));
+  }
+}
+
+function refreshSnooze() {
+  void readSnooze();
+}
 
 onMounted(() => {
   void ensureLoaded(true);
+  refreshSnooze();
+  window.addEventListener("focus", refreshSnooze);
 });
+
+onUnmounted(() => {
+  window.clearTimeout(floatingResetTimer);
+  window.clearTimeout(snoozeTimer);
+  window.removeEventListener("focus", refreshSnooze);
+});
+
+async function handleResetFloatingPosition() {
+  if (!desktopFloating || resettingFloating.value) return;
+  resettingFloating.value = true;
+  floatingResetDone.value = false;
+  try {
+    await resetFloatingIslandPosition();
+    floatingResetDone.value = true;
+    window.clearTimeout(floatingResetTimer);
+    floatingResetTimer = window.setTimeout(() => { floatingResetDone.value = false; }, 2200);
+  } catch { /* ignore */ } finally {
+    resettingFloating.value = false;
+  }
+}
 
 function uiZoomChanged(uiZoom: UiZoomLevel) {
   if (uiZoom === state.value.uiZoom) return;
@@ -152,6 +217,75 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 
     <li class="list-row">
       <div class="local-setting-copy">
+        <h3 id="activity-label">动态任务栏</h3>
+        <p>在桌面主窗口顶部显示活动。悬停查看详情，点击固定面板。</p>
+      </div>
+      <div class="local-setting-actions">
+        <input type="checkbox" class="toggle toggle-sm toggle-primary" role="switch"
+          aria-labelledby="activity-label" :disabled="!appearanceReady"
+          :checked="activityPreferences.enabled"
+          @change="setActivityOption('enabled', ($event.target as HTMLInputElement).checked)" />
+      </div>
+      <div v-if="activityPreferences.enabled" class="local-setting-extra activity-extra">
+        <div class="activity-options" role="group" aria-label="动态任务栏显示内容">
+          <label v-for="item in activityItems" :key="item.key">
+            <input type="checkbox" class="checkbox checkbox-primary checkbox-xs"
+              :checked="activityPreferences[item.key]" :disabled="!appearanceReady"
+              @change="setActivityOption(item.key, ($event.target as HTMLInputElement).checked)" />
+            {{ item.label }}
+          </label>
+        </div>
+        <div class="activity-floating-box">
+          <div class="activity-floating-head">
+            <div class="activity-floating-copy">
+              <strong id="activity-floating-label">桌面悬浮模式</strong>
+              <span>主窗口切到后台、最小化或收起到托盘时，置顶显示胶囊。拖动调整位置，双击恢复主窗口。</span>
+            </div>
+            <input type="checkbox" class="toggle toggle-sm toggle-primary" role="switch"
+              aria-labelledby="activity-floating-label" :disabled="!appearanceReady"
+              :checked="activityPreferences.floating"
+              @change="setActivityOption('floating', ($event.target as HTMLInputElement).checked)" />
+          </div>
+          <template v-if="activityPreferences.floating">
+            <div class="floating-options" role="group" aria-label="桌面悬浮选项">
+              <label v-for="item in floatingItems" :key="item.key" class="activity-floating-check" :title="item.hint">
+                <input type="checkbox" class="checkbox checkbox-primary checkbox-xs"
+                  :checked="activityPreferences[item.key]" :disabled="!appearanceReady"
+                  @change="setActivityOption(item.key, ($event.target as HTMLInputElement).checked)" />
+                <span>{{ item.label }}</span>
+              </label>
+            </div>
+            <div class="activity-floating-sub">
+              <label class="floating-opacity" title="鼠标移入或展开时恢复完全不透明">
+                <span>收起时不透明度</span>
+                <input v-model.number="opacity" type="range" min="40" max="100" step="5"
+                  :aria-valuetext="opacity + '%'" :disabled="!appearanceReady"
+                  @change="setFloatingOpacity(opacity)" />
+                <output>{{ opacity }}%</output>
+              </label>
+              <button v-if="desktopFloating" type="button" class="btn btn-ghost btn-xs activity-floating-reset"
+                :disabled="resettingFloating" @click="handleResetFloatingPosition">
+                {{ floatingResetDone ? "已重置位置" : "重置悬浮位置" }}
+              </button>
+            </div>
+            <div v-if="desktopFloating" class="floating-snooze">
+              <template v-if="hiddenUntil">
+                <span role="status">已隐藏至 {{ new Date(hiddenUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</span>
+                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(0)">立即恢复</button>
+              </template>
+              <template v-else>
+                <span>临时隐藏</span>
+                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(15)">15 分钟</button>
+                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(60)">1 小时</button>
+              </template>
+            </div>
+          </template>
+        </div>
+      </div>
+    </li>
+
+    <li class="list-row">
+      <div class="local-setting-copy">
         <h3 id="window-ui-zoom-label">界面缩放</h3>
         <p>调整主窗口与星动力商品窗口的显示比例，更改后立即生效。</p>
       </div>
@@ -175,6 +309,93 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 </template>
 
 <style scoped>
+.activity-extra {
+  display: grid;
+  gap: 12px;
+}
+.activity-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.activity-options label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.activity-extra label { margin: 0; }
+.activity-floating-box {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in oklab, var(--app-border) 75%, transparent);
+}
+.activity-floating-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.activity-floating-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.activity-floating-copy strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+}
+.activity-floating-copy span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.activity-floating-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.floating-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr));
+  gap: 10px 16px;
+  padding-block: 3px;
+}
+.floating-opacity, .floating-snooze {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.floating-opacity input {
+  width: clamp(90px, 13vw, 186px);
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.floating-opacity output {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+}
+.floating-snooze .btn {
+  background: var(--navigation-hover);
+  color: var(--accent-ink);
+}
+.activity-floating-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.activity-floating-reset {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
 .theme-options {
   display: grid;
   grid-template-columns: repeat(3, 108px);

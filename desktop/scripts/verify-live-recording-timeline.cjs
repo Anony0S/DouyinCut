@@ -68,6 +68,7 @@ const api = async (url, method, body) => {
   throw new Error(`Unexpected request: ${url}`)
 }
 const overrides = new Map([
+  [path.join(src, 'components/ActivityIsland.vue'), { default: { render: () => null } }],
   [path.join(src, 'api.ts'), { api, duration: n => `${n / 1e6} 秒`, seconds: n => n / 1e6 }],
   [path.join(src, 'workspace.ts'), {
     useWorkspace: () => ({ openProject: async () => {} }),
@@ -95,7 +96,7 @@ function load(file) {
   }, result, result.exports)
   return result.exports
 }
-const node = type => ({ focus() {}, getBoundingClientRect: () => ({ left: 20, top: 20, bottom: 40 }),
+const node = type => ({ focus() {}, querySelector() { return null }, getBoundingClientRect: () => ({ left: 20, top: 20, bottom: 40 }),
   type, props: {}, children: [], parent: null, text: '' })
 global.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => window }
 const visibilityListeners = new Set()
@@ -550,6 +551,17 @@ async function verifyRouteRetention() {
     assert.equal(date().props.value, '2026-10-22')
     assert.equal(filter().props['aria-pressed'], true)
     assert.ok(text(root).includes('讲解-手动选中场次'))
+    const today = session('标题栏录制', now - 300, null, 3)
+    const search = all(root, el => el.props['aria-label'] === '搜索直播间')[0]
+    search.props['onUpdate:modelValue']('乙')
+    response = [{ ...monitor('甲', [today]), is_live: true, live_state: 'recording' }, monitor('乙', [])]
+    const sessionStore = load(path.join(src, 'stores/session.ts')).useSessionStore()
+    sessionStore.recordingTarget = { id: '甲', sessionId: today.id }
+    await settle()
+    assert.equal(sessionStore.recordingTarget, null)
+    assert.equal(roomLink().props.href, 'https://live.douyin.com/甲')
+    assert.ok(text(root).includes('讲解-标题栏录制'), 'the title bar jumps from a retained historical date to the current recording')
+    assert.ok(rooms().some(el => el.props['aria-pressed'] && text(el).includes('直播间-甲')))
   } finally {
     app.unmount()
     delete global.__APP_VERSION__

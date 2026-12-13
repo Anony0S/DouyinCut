@@ -87,8 +87,9 @@ onUnmounted(() => {
     @contextmenu.prevent>
     <div class="app-titlebar-drag" data-tauri-drag-region>
       <span v-if="showIcon" class="app-titlebar-mark" aria-hidden="true">D</span>
-      <span class="app-titlebar-title">{{ title }}</span>
+      <span v-if="!$slots.center" class="app-titlebar-title">{{ title }}</span>
     </div>
+    <slot name="center" />
     <div class="app-titlebar-controls" role="group" aria-label="窗口控制">
       <slot name="controls" />
       <button

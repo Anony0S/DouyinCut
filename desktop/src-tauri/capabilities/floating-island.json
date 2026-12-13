@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "floating-island",
+  "description": "桌面悬浮动态任务栏窗口权限",
+  "local": true,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/activity-island.html"]
+  },
+  "windows": ["activity-island"],
+  "permissions": [
+    "allow-read-appearance-preference",
+    "allow-floating-island-controls"
+  ]
+}

@@ -38,7 +38,12 @@ const changeSystem = dark => {
   media.matches = dark
   for (const listener of mediaListeners) listener()
 }
-const { accent, appearance, setAccent, setAppearance, startAppearance } = modules().load('appearance.ts')
+const { accent, appearance, setAccent, setAppearance, startAppearance, activityPreferences, setActivityOption, setFloatingOpacity } = modules().load('appearance.ts')
+const defaults = {
+  enabled: true, jobs: true, recordings: true, results: true, resources: true, updates: true,
+  floating: false, floatingOnlyActive: true,
+  floatingSnap: true, floatingFollow: true, floatingHideFullscreen: true, floatingOpacity: 100,
+}
 const { DEFAULT_ACCENT, accentTones } = modules().load('accent.ts')
 for (const hex of ['#000000', '#ffffff', '#ffff00', '#00ff00', '#1111ff', '#db2777']) {
   const tones = accentTones(hex)
@@ -52,6 +57,29 @@ for (const hex of ['#000000', '#ffffff', '#ffff00', '#00ff00', '#1111ff', '#db27
 assert.equal(DEFAULT_ACCENT, '#2563eb')
 let stop = startAppearance()
 assert.equal(accent.value, DEFAULT_ACCENT)
+assert.deepEqual(activityPreferences.value, defaults)
+setActivityOption('resources', false)
+setActivityOption('floating', true)
+setActivityOption('floatingOnlyActive', false)
+setActivityOption('enabled', false)
+assert.deepEqual(
+  JSON.parse(saved.get('douyincut.activity')),
+  { ...defaults, enabled: false, resources: false, floating: true, floatingOnlyActive: false },
+)
+emitWindowEvent('storage', { key: 'douyincut.activity', newValue: '{"enabled":true,"resources":false,"floating":true}' })
+assert.deepEqual(activityPreferences.value, { ...defaults, resources: false, floating: true })
+setActivityOption('floatingSnap', false)
+setActivityOption('floatingFollow', false)
+setActivityOption('floatingHideFullscreen', false)
+setFloatingOpacity(65)
+assert.deepEqual(JSON.parse(saved.get('douyincut.activity')), {
+  ...defaults, resources: false, floating: true, floatingSnap: false, floatingFollow: false,
+  floatingHideFullscreen: false, floatingOpacity: 65,
+})
+setFloatingOpacity(0)
+assert.equal(activityPreferences.value.floatingOpacity, 40)
+emitWindowEvent('storage', { key: 'douyincut.activity', newValue: '{"floatingOpacity":180}' })
+assert.equal(activityPreferences.value.floatingOpacity, 100)
 setAccent('#6545e7')
 stop()
 stop = startAppearance()
@@ -127,11 +155,19 @@ stop()
   assert.equal(appearance.value, 'dark')
   setAppearance('light')
   await Promise.resolve()
-  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#ff1111' })
+  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#ff1111', activity: defaults })
+  setActivityOption('updates', false)
+  setActivityOption('enabled', false)
   setAccent('#123456')
   setAccent('#ABCDEF')
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#abcdef' })
+  assert.deepEqual(nativeValue, { appearance: 'light', accent: '#abcdef', activity: { ...defaults, enabled: false, updates: false } })
+  stop()
+  stop = startAppearance()
+  await Promise.resolve()
+  assert.equal(activityPreferences.value.enabled, false)
+  setActivityOption('enabled', true)
+  assert.equal(activityPreferences.value.updates, false)
   assert.ok(nativeCalls.some(call => call.command === 'get_appearance_preference'))
   assert.ok(nativeCalls.some(call => call.command === 'set_appearance_preference'))
   stop()

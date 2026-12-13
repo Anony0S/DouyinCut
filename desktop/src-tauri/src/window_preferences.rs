@@ -143,6 +143,28 @@ struct SavedCreatorWindow {
     maximized: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl WindowPosition {
+    fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let x = i32::try_from(obj.get("x")?.as_i64()?).ok()?;
+        let y = i32::try_from(obj.get("y")?.as_i64()?).ok()?;
+        Some(Self { x, y })
+    }
+
+    fn to_value(self) -> Value {
+        json!({
+            "x": self.x,
+            "y": self.y,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Preferences {
     startup_mode: StartupMode,
@@ -155,6 +177,7 @@ struct Preferences {
     product_window: SavedProductWindow,
     live_search_window: SavedLiveSearchWindow,
     creator_window: SavedCreatorWindow,
+    floating_island_position: Option<WindowPosition>,
     dirty: bool,
     pending_maximize: bool,
 }
@@ -172,6 +195,7 @@ impl Default for Preferences {
             product_window: SavedProductWindow::default(),
             live_search_window: SavedLiveSearchWindow::default(),
             creator_window: SavedCreatorWindow::default(),
+            floating_island_position: None,
             dirty: false,
             pending_maximize: false,
         }
@@ -604,6 +628,10 @@ impl WindowPreferencesHost {
             })
             .unwrap_or_default();
 
+        let floating_island_position = saved
+            .get("floating_island")
+            .and_then(WindowPosition::from_value);
+
         let preferences = Preferences {
             startup_mode,
             close_behavior,
@@ -615,6 +643,7 @@ impl WindowPreferencesHost {
             product_window,
             live_search_window,
             creator_window,
+            floating_island_position,
             dirty: false,
             pending_maximize: false,
         };
@@ -745,9 +774,43 @@ impl WindowPreferencesHost {
         preferences.live_search_window.bounds = None;
         preferences.live_search_window.maximized = false;
         preferences.creator_window = SavedCreatorWindow::default();
+        preferences.floating_island_position = None;
         preferences.pending_maximize = false;
         preferences.dirty = false;
         self.persist(&preferences)
+    }
+
+    pub fn floating_island_position(&self) -> Option<(i32, i32)> {
+        self.preferences
+            .lock()
+            .ok()
+            .and_then(|preferences| preferences.floating_island_position)
+            .map(|pos| (pos.x, pos.y))
+    }
+
+    pub fn set_floating_island_position(&self, x: i32, y: i32) {
+        let Ok(mut preferences) = self.preferences.lock() else {
+            return;
+        };
+        let next = Some(WindowPosition { x, y });
+        if preferences.floating_island_position != next {
+            preferences.floating_island_position = next;
+            preferences.dirty = false;
+            let _ = self.persist(&preferences);
+        }
+    }
+
+    pub fn clear_floating_island_position(&self) -> Result<(), String> {
+        let mut preferences = self
+            .preferences
+            .lock()
+            .map_err(|_| "窗口设置不可用，请重启应用。".to_owned())?;
+        if preferences.floating_island_position.is_some() {
+            preferences.floating_island_position = None;
+            preferences.dirty = false;
+            self.persist(&preferences)?;
+        }
+        Ok(())
     }
 
     pub fn capture_main_window(&self, window: &tauri::Window) {
@@ -1133,6 +1196,7 @@ impl WindowPreferencesHost {
                 "bounds": preferences.creator_window.bounds.map(WindowRect::to_value),
                 "maximized": preferences.creator_window.maximized,
             },
+            "floating_island": preferences.floating_island_position.map(WindowPosition::to_value),
         });
         let contents = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
         fs::write(&self.path, contents).map_err(|error| format!("无法保存窗口设置：{error}"))
@@ -1281,6 +1345,7 @@ pub fn reset_main_window(
 ) -> Result<(), String> {
     ensure_settings_window(&window)?;
     preferences.clear_saved_bounds()?;
+    crate::floating_island::reset_position_if_present(window.app_handle());
     if window.is_maximized().unwrap_or(false) {
         let _ = window.unmaximize();
     }

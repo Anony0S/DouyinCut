@@ -4,6 +4,17 @@ import { accentTones, DEFAULT_ACCENT, normalizeAccent } from './accent'
 export type Appearance = 'system' | 'light' | 'dark'
 const storageKey = 'douyincut.appearance'
 const accentKey = 'douyincut.accent'
+const activityKey = 'douyincut.activity'
+const activityFlags = {
+  enabled: true, jobs: true, recordings: true, results: true, resources: true, updates: true,
+  floating: false, floatingOnlyActive: true, floatingSnap: true, floatingHideFullscreen: true, floatingFollow: true,
+}
+const activityDefaults = { ...activityFlags, floatingOpacity: 100 }
+export type ActivityPreferences = typeof activityDefaults
+const activity = ref({ ...activityDefaults })
+export const activityPreferences = readonly(activity)
+const ready = ref(false)
+export const appearanceReady = readonly(ready)
 const accentPreference = ref(DEFAULT_ACCENT)
 export const accent = readonly(accentPreference)
 const preference = ref<Appearance>('system')
@@ -41,16 +52,40 @@ function apply() {
   }
 }
 
+function parseActivity(value: unknown): ActivityPreferences {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) } catch { value = null }
+  }
+  const next = { ...activityDefaults }
+  const saved = value as Partial<ActivityPreferences> | null
+  for (const key of Object.keys(activityFlags) as (keyof typeof activityFlags)[]) {
+    const selected = saved?.[key]
+    if (typeof selected === 'boolean') next[key] = selected
+  }
+  next.floatingOpacity = normalizeOpacity(saved?.floatingOpacity)
+  return next
+}
+
+function normalizeOpacity(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(40, Math.min(100, Math.round(value))) : activityDefaults.floatingOpacity
+}
+
 function loadPreference(value: unknown) {
-  const pair = value as { appearance?: unknown; accent?: unknown } | null
+  const pair = value as { appearance?: unknown; accent?: unknown; activity?: unknown } | null
   preference.value = parse(pair?.appearance)
   accentPreference.value = normalizeAccent(pair?.accent) ?? DEFAULT_ACCENT
+  activity.value = parseActivity(pair?.activity)
+  ready.value = true
   apply()
 }
 
 function readLocalPreference() {
   try {
-    loadPreference({ appearance: localStorage.getItem(storageKey), accent: localStorage.getItem(accentKey) })
+    loadPreference({
+      appearance: localStorage.getItem(storageKey), accent: localStorage.getItem(accentKey),
+      activity: localStorage.getItem(activityKey),
+    })
   } catch { loadPreference(null) }
 }
 
@@ -59,11 +94,13 @@ let pendingWrite: Promise<void> | undefined
 function savePreference() {
   preferenceVersion += 1
   apply()
-  const settings = { appearance: preference.value, accent: accentPreference.value }
+  ready.value = true
+  const settings = { appearance: preference.value, accent: accentPreference.value, activity: { ...activity.value } }
   const saveLocal = () => {
     try {
       localStorage.setItem(storageKey, settings.appearance)
       localStorage.setItem(accentKey, settings.accent)
+      localStorage.setItem(activityKey, JSON.stringify(settings.activity))
     } catch { /* The applied theme remains available in this window. */ }
   }
   const invoke = tauriInvoke()
@@ -75,6 +112,18 @@ function savePreference() {
   const current = pendingWrite ? pendingWrite.then(write) : write()
   pendingWrite = current
   void current.then(() => { if (pendingWrite === current) pendingWrite = undefined })
+}
+
+export function setActivityOption(key: keyof typeof activityFlags, enabled: boolean) {
+  activity.value = { ...activity.value, [key]: enabled }
+  savePreference()
+}
+
+export function setFloatingOpacity(value: number) {
+  const floatingOpacity = normalizeOpacity(value)
+  if (floatingOpacity === activity.value.floatingOpacity) return
+  activity.value = { ...activity.value, floatingOpacity }
+  savePreference()
 }
 
 export function setAppearance(value: Appearance) {
@@ -112,6 +161,7 @@ export function startAppearance() {
     if (event.key === null) return loadPreference(null)
     if (event.key === storageKey) preference.value = parse(event.newValue)
     else if (event.key === accentKey) accentPreference.value = normalizeAccent(event.newValue) ?? DEFAULT_ACCENT
+    else if (event.key === activityKey) activity.value = parseActivity(event.newValue)
     else return
     apply()
   }

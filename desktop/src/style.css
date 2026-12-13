@@ -922,6 +922,22 @@ progress {
   background: var(--canvas);
   background-attachment: fixed;
 }
+/* Keep the stationary gradient separate from the expanding titlebar panel.
+   Cover scrolled content and blend the edge into the same viewport gradient. */
+.app-shell > .app-titlebar {
+  background: transparent;
+}
+.app-shell > .app-titlebar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -4px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--canvas);
+  background-size: 100% 100dvh;
+  mask-image: linear-gradient(black calc(100% - 4px), transparent);
+}
+
 .app-shell :is(.workspace-main .panel, .projects-panel, .logs-panel, .publish-panel,
   .live-room-list, .live-content-card, .live-recording-timeline, .live-welcome, .live-detail-empty, .task-dock.is-pinned),
 .app-canvas .card.card-border {

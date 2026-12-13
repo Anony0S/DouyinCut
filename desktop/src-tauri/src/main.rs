@@ -10,6 +10,7 @@ mod douyin_login;
 mod product_window;
 mod live_search_window;
 mod creator_window;
+mod floating_island;
 mod taskbar;
 
 fn main() {
@@ -32,6 +33,7 @@ fn main() {
         .manage(instance)
         .manage(updates::UpdateHost::default())
         .manage(creator_window::CreatorWindowState::default())
+        .manage(floating_island::FloatingIslandHost::default())
         .invoke_handler(tauri::generate_handler![
             workspace::workspace_action,
             workspace::pick_source_video,
@@ -62,6 +64,18 @@ fn main() {
             window_preferences::main_window_content_size,
             window_preferences::set_window_preferences,
             window_preferences::reset_main_window,
+            floating_island::floating_island_snooze,
+            floating_island::floating_island_ready,
+            floating_island::floating_island_set_state,
+            floating_island::floating_island_set_hit_regions,
+            floating_island::floating_island_drag_start,
+            floating_island::floating_island_drag_move,
+            floating_island::floating_island_drag_end,
+            floating_island::floating_island_open_workbench,
+            floating_island::floating_island_reset_position,
+            floating_island::floating_island_update_options,
+            floating_island::reset_floating_island_position,
+            floating_island::notify_floating_island_refresh,
             taskbar::flash_taskbar_for_job_status_change
         ])
         .on_window_event(session::handle_window_event)

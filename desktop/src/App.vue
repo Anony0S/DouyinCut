@@ -5,10 +5,14 @@ import { storeToRefs } from 'pinia'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from './stores/session'
 import { useProjectStore } from './stores/project'
+import { useJobsStore } from './stores/jobs'
 import { createWorkspace, provideWorkspace } from './workspace'
 import { provideVideoImport } from './composables/useVideoImport'
 import LiveIcon from './components/live/LiveIcon.vue'
 import WindowTitlebar from './components/WindowTitlebar.vue'
+import ActivityIsland from './components/ActivityIsland.vue'
+import { activityPreferences, appearanceReady } from './appearance'
+import { notifyFloatingIslandRefresh, type FloatingWorkbenchAction } from './floating-island'
 import { matchesMainWindowSize } from './window-preferences'
 import { hasUnsavedChanges as hasRegisteredUnsavedChanges } from './exit-guards'
 import { jobsApi } from './services/jobs'
@@ -17,7 +21,7 @@ import type { LiveMonitor } from './services/liveMonitoring'
 import { assertNoRecording } from './services/updates'
 declare const __APP_VERSION__: string
 const appVersion = __APP_VERSION__
-const route=useRoute(),router=useRouter(),session=useSessionStore(),project=useProjectStore()
+const route=useRoute(),router=useRouter(),session=useSessionStore(),project=useProjectStore(),jobs=useJobsStore()
 const {busy,connected,activeJobs,error,errorRevision,message}=storeToRefs(session)
 const {savedDraft,planDirty}=storeToRefs(project)
 const exitPrompt=ref<'drafts'|'activity'|'update'|null>(null), exiting=ref(false)
@@ -223,15 +227,52 @@ function continueExit() {
 }
 function onExitRequest() { void inspectExitRequest() }
 function onUpdateRequest() { void inspectExitRequest('update') }
+async function onActivityNavigate(event: Event) {
+  const action = (event as CustomEvent<FloatingWorkbenchAction>).detail
+  if (!action) return
+  if (action.kind === 'settings') {
+    if (route.name !== 'local-settings') await workspace.go('local-settings')
+    if (route.name === 'local-settings') session.settingsTarget = action.section
+    return
+  }
+  if (action.kind === 'live-monitoring') {
+    if (route.name !== 'live-monitoring') await workspace.go('live-monitoring')
+    if (action.roomId && action.sessionId && route.name === 'live-monitoring') {
+      session.recordingTarget = { id: action.roomId, sessionId: action.sessionId }
+    }
+    return
+  }
+  if (action.kind === 'projects') {
+    if (action.assetId && action.scope === 'project') {
+      await workspace.openProject(action.assetId)
+      return
+    }
+    if (route.name !== 'projects') await workspace.goProjects()
+    if (route.name !== 'projects') return
+    if (action.assetId) void jobs.focusProject(action.assetId, action.title || '')
+    else void jobs.setScope(action.scope === 'attention' ? 'attention' : action.scope === 'live_clips' ? 'live_clips' : 'all')
+    if (!jobs.pinned || window.matchMedia('(max-width: 1160px)').matches) jobs.drawerOpen = true
+  }
+}
+watch(() => session.activityRevision, () => {
+  if (activityPreferences.value.enabled && activityPreferences.value.floating) {
+    void notifyFloatingIslandRefresh().catch(() => {})
+  }
+})
 onMounted(()=>{
   window.addEventListener('douyincut-exit-request',onExitRequest)
   window.addEventListener('douyincut-update-request',onUpdateRequest)
+  window.addEventListener('douyincut-activity-navigate',onActivityNavigate)
 })
-onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
+onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
 </script>
 <template>
   <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'sidebar-instant': sidebarInstant }">
-    <WindowTitlebar title="DouyinCut · 服装直播剪辑" :show-icon="false" />
+    <WindowTitlebar title="DouyinCut · 服装直播剪辑" :show-icon="false">
+      <template v-if="!appearanceReady || activityPreferences.enabled" #center>
+        <ActivityIsland v-if="appearanceReady" />
+      </template>
+    </WindowTitlebar>
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-icon" aria-hidden="true">

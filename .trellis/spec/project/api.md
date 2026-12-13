@@ -53,6 +53,8 @@
 | `POST /live/product-clips/{id}/open` | body 的 reveal=true 在资源管理器中选中文件，否则用系统默认播放器打开；仅限直播录制目录内的现有文件 |
 | `DELETE /live/product-clips/{id}` | 删除商品片段记录；未导入时同时删除录制目录内片段文件，已导入时保留项目文件；生成中 / 导入中返回 409 |
 | `GET /jobs`、`GET /jobs/{id}` | 任务状态；列表支持 limit / offset 或配对的 before_created / before_id 游标、以及可选 `scope`（`all` / `active` / `attention` / `live_clips`）与 `asset_id` 筛选，按 created DESC、id DESC 排序，并附带解析后的 `asset_id` 与 `display_title`；任务栏每次请求 21 条展示 20 条 |
+| `GET /activity` | 需本地认证的只读标题栏摘要。返回快照时间 `time`、活动任务总数 `active`、优先执行中再排队的前 8 项 `jobs`、最近更新的 3 项已暂停任务 `paused`（不计入活动总数）、按更新时间倒序的最近 6 项成功或失败结果 `recent`、按开录时间排序的当前录制 `recordings`（直播间与场次标识、名称、开始时间和当前商品名）。任务仅含标识、类型、状态、进度、更新时间、项目标识和显示名称，不返回配置、原始任务参数、输出路径或错误详情。 |
+| `GET /activity/resources` | 需本地认证的只读系统资源摘要。返回本机 CPU 与内存占用百分比 `cpu_percent`、`memory_percent` 和工作目录所在磁盘可用字节数 `free_bytes`。不可用的读数返回 `null`，不返回路径、进程或文件信息。 |
 | `GET /jobs-summary` | 全部任务的 total、updated_at、active、attention、live_clips_active、live_clips_attention 汇总 |
 | `POST /jobs/{id}/pause`、`resume`、`cancel`、`retry` | 任务控制；普通重试不解除 ASR 未确定标记 |
 | `POST /jobs/{id}/acknowledge_asr_uncertain` | 用户核查云端请求记录后，释放当前素材 / 接口 / ASR 模型的未确定标记并重新排队；不删除成功缓存 |

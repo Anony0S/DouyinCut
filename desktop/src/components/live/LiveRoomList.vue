@@ -75,6 +75,16 @@ const filtered = computed(() =>
     }),
 );
 const roomItems = ref<HTMLElement>();
+async function revealSelection(id: string) {
+  if (props.selectedId !== id) return;
+  if (!filtered.value.some(room => room.id === id)) {
+    search.value = "";
+    filter.value = "all";
+  }
+  await nextTick();
+  roomItems.value?.querySelector(".live-room-item.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+defineExpose({ revealSelection });
 const draggingId = ref<string | null>(null);
 const dropSlot = ref<number | null>(null);
 let activePointer: number | null = null;

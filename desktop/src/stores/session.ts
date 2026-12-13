@@ -7,6 +7,9 @@ import { errorMessage } from '../error-message'
 export const useSessionStore = defineStore('session', () => {
   const connected = ref(false), busy = ref(false), navigating = ref(false)
   const activeJobs = ref(0), attentionJobs = ref(0), liveClipsActive = ref(0), liveClipsAttention = ref(0)
+  const activityRevision = ref(0)
+  const recordingTarget = ref<{ id: string; sessionId: string } | null>(null)
+  const settingsTarget = ref<'storage' | 'update' | null>(null)
   const error = ref(''), errorRevision = ref(0), message = ref(''), pendingImportId = ref('')
   let connecting: Promise<void> | undefined
   async function connect() {
@@ -23,6 +26,7 @@ export const useSessionStore = defineStore('session', () => {
   let summaryRevision = 0
   function applySummary(summary: JobSummary) {
     summaryRevision++
+    activityRevision.value++
     activeJobs.value = summary.active
     attentionJobs.value = summary.attention ?? 0
     liveClipsActive.value = summary.live_clips_active ?? 0
@@ -35,6 +39,7 @@ export const useSessionStore = defineStore('session', () => {
   }
   return {
     connected, busy, navigating, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention,
+    activityRevision, recordingTarget, settingsTarget,
     error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary, applySummary,
   }
 })

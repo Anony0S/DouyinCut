@@ -965,3 +965,107 @@ Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
 ### Status
 
 [OK] **Completed**
+
+
+## Session 116: 主窗口标题栏任务中心第一阶段
+<!-- trellis-session: v=2 fp=0bb30fef9f54bb51 -->
+
+**Date**: 2026-12-14
+**Task**: 主窗口标题栏任务中心第一阶段
+**Branch**: `master`
+
+### Summary
+
+桌面主窗口使用可展开的胶囊任务中心，展示任务进度、直播录制和新增成功或失败结果。新增受本地认证保护的活动摘要，支持项目、任务队列及当前录制跳转。其余窗口与普通浏览器保留原布局。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/api.md](../../spec/project/api.md), [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monitoring.md), [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建和任务中心、标题栏、更新、直播时间线、删除交互、路由、事件流、退出保护、外观回归通过。后端 API、活动摘要、事件和直播监控合计 98 项测试与 15 项子测试通过。
+- [OK] Kettu 浏览器模拟桌面接口，检查明暗和自定义主题、悬停固定与关闭、活动和结果切换、窄窗口及错误状态。实际开发浏览器页面不显示自绘栏。Windows 原生窗口控制、真实录制联动和打开草稿目录待实机确认。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 117: 主窗口动态任务栏第二阶段
+<!-- trellis-session: v=2 fp=66cf1b926a1ff6dc -->
+
+**Date**: 2026-12-14
+**Task**: 主窗口动态任务栏第二阶段
+**Branch**: `master`
+
+### Summary
+
+动态任务栏默认开启，在本地设置的外观与显示页可关闭并选择五类显示内容。任务与录制并存时分为双胶囊，支持暂停与恢复、资源告警和更新提醒。资源采样与进度读取分开，更新仅查询本机已有状态。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/settings.md](../../spec/project/settings.md), [.trellis/spec/project/api.md](../../spec/project/api.md), [.trellis/spec/project/live-monitoring.md](../../spec/project/live-monitoring.md), [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建及 12 组回归通过，后端 API、活动摘要、事件及直播监控 100 项测试和 15 项子测试通过，Rust 28 项测试通过。
+- [OK] Kettu 浏览器检查本地设置，并用隔离模拟的桌面接口和任务数据验证双胶囊分合、暂停恢复、跳转、偏好与关闭停读、窄窗口和深浅主题。未实测 Windows 原生窗口与托盘、真实录制或在线更新。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 118: 修复开发版最小化后桌面悬浮窗缺失
+<!-- trellis-session: v=2 fp=8440582911bdf2ec -->
+
+**Date**: 2026-12-14
+**Task**: 修复开发版最小化后桌面悬浮窗缺失
+**Branch**: `master`
+
+### Summary
+
+开发版使用配置的 devUrl 注册悬浮页，启动时读取主窗口可能仍得到 about:blank。首次启用改为异步创建，Windows 浮窗的显示、隐藏及鼠标穿透使用一致的原生窗口状态控制。
+Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md), [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Windows 隔离 Tauri 进程使用模拟 cover 任务，修复前复现 about:blank 导致无窗口，修复后验证预先开启和运行中启用两种路径、最小化显示封面文案、切换鼠标穿透保持可见、前台回调隐藏。未调用付费模型，未验证安装版托盘。
+- [OK] Rust 33 项和前端活动、外观、标题栏、窗口偏好四组测试通过。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 119: 桌面悬浮模式第二阶段
+<!-- trellis-session: v=2 fp=a25c339f2301b340 -->
+
+**Date**: 2026-12-14
+**Task**: 桌面悬浮模式第二阶段
+**Branch**: `master`
+
+### Summary
+
+悬浮胶囊按可见范围吸附工作区四边，按前台窗口跟随显示器并在全屏时避让。拖过中线时透明窗口保持原位，详情转向可用空间。外观设置可调整不透明度、临时隐藏或立即恢复，临时隐藏不跨进程保存。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [.trellis/spec/project/settings.md](../../spec/project/settings.md), [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Rust 38 项、前端构建和活动、外观、标题栏、更新、窗口偏好、直播时间轴、工作目录七组脚本通过。浏览器检查设置和悬浮页，隔离预览验证临时隐藏与立即恢复。
+- [OK] Windows 独立 Tauri 进程使用模拟封面任务和拖动坐标，检查最小化显示、跨中线、右下吸附、向上展开、右键隐藏、立即恢复、加速到期和模拟全屏避让。未调用真实云端生成。真实全屏应用、物理拔屏和安装版托盘仍需实机验收。
+
+### Status
+
+[OK] **Completed**

@@ -314,6 +314,11 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .apply_to_window(&window);
         app.state::<crate::window_preferences::WindowPreferencesHost>()
             .apply_main_window_startup(&window, false);
+        // WebView2 can still report about:blank here. Use the configured dev
+        // server origin even when floating mode is enabled later in Settings.
+        if let Some(url) = app.config().build.dev_url.clone() {
+            crate::floating_island::register_main_window(app.handle(), url, None, false);
+        }
         return Ok(());
     }
     let config = if args.is_empty() {
@@ -430,6 +435,14 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
 
+    if window.label() == crate::floating_island::LABEL {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            crate::floating_island::hide_window(window);
+        }
+        return;
+    }
+
     if !matches!(window.label(), "main" | "workbench") {
         return;
     }
@@ -450,6 +463,7 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             let _ = search.destroy();
         }
         crate::creator_window::close_all_creator_windows(window.app_handle());
+        crate::floating_island::close_floating_window(window.app_handle());
     }
 
     if is_primary_window {
@@ -466,6 +480,18 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 }
                 _ => {}
             }
+        }
+        match event {
+            tauri::WindowEvent::Focused(focused) => {
+                crate::floating_island::on_main_window_focus(window.app_handle(), *focused);
+            }
+            tauri::WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) => {
+                crate::floating_island::on_main_window_backgrounded(window.app_handle());
+            }
+            tauri::WindowEvent::Destroyed => {
+                crate::floating_island::close_floating_window(window.app_handle());
+            }
+            _ => {}
         }
     }
 
@@ -497,6 +523,7 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                     let _ = webview.eval("window.dispatchEvent(new Event('douyincut-window-hiding'))");
                 }
                 let _ = window.hide();
+                crate::floating_island::on_main_window_backgrounded(window.app_handle());
                 let should_show_notice = window
                     .app_handle()
                     .try_state::<crate::window_preferences::WindowPreferencesHost>()
@@ -567,6 +594,7 @@ pub fn complete_exit(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Res
     if app.try_state::<SessionHost>().is_none() {
         return Err("当前桌面会话尚未启动。".into());
     }
+    crate::floating_island::close_floating_window(&app);
     crate::window_preferences::save_all_window_states(&app);
     thread::spawn(move || {
         let result = app.state::<SessionHost>().shutdown();
@@ -580,7 +608,8 @@ pub fn complete_exit(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Res
     Ok(())
 }
 
-fn restore_main_window(app: &tauri::AppHandle) {
+pub(crate) fn restore_main_window(app: &tauri::AppHandle) {
+    crate::floating_island::on_main_window_focus(app, true);
     if let Some(window) = app
         .get_webview_window("workbench")
         .or_else(|| app.get_webview_window("main"))
@@ -656,12 +685,12 @@ pub fn open_workbench(
         serde_json::to_string(&origin).map_err(|e| e.to_string())?, serde_json::to_string(&info.token).map_err(|e| e.to_string())?
     );
     let mut config = app.config().app.windows[0].clone();
-    config.url = tauri::WebviewUrl::External(url);
+    config.url = tauri::WebviewUrl::External(url.clone());
     config.label = "workbench".into();
     config.visible = false;
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)
         .map_err(|e| e.to_string())?
-        .initialization_script(script)
+        .initialization_script(script.clone())
         .on_navigation(move |url| url.origin().ascii_serialization() == origin)
         .build()
         .map_err(|e| e.to_string())?;
@@ -671,6 +700,7 @@ pub fn open_workbench(
     let preferences = app.state::<crate::window_preferences::WindowPreferencesHost>();
     let start_hidden = preferences.should_start_minimized_to_tray();
     preferences.apply_main_window_startup(&window, start_hidden);
+    crate::floating_island::register_main_window(app, url, Some(script), start_hidden);
     app.manage(host);
     Ok(())
 }

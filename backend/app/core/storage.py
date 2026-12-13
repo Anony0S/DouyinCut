@@ -126,6 +126,8 @@ class Store:
                 CREATE INDEX IF NOT EXISTS jobs_asset ON jobs(kind,json_extract(payload,'$.asset_id'),created);
                 CREATE INDEX IF NOT EXISTS jobs_plan ON jobs(json_extract(payload,'$.plan_id'),updated);
                 CREATE INDEX IF NOT EXISTS jobs_updated ON jobs(updated);
+                CREATE INDEX IF NOT EXISTS jobs_recent_results ON jobs(updated DESC,id DESC)
+                    WHERE state IN ('succeeded','failed');
                 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created DESC,id DESC);
                 CREATE INDEX IF NOT EXISTS jobs_state_lease ON jobs(state,lease);
                 CREATE INDEX IF NOT EXISTS jobs_queued_created ON jobs(created) WHERE state='queued';

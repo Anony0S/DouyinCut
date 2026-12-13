@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io, path::PathBuf, sync::Mutex};
 use tauri::{Manager, Theme};
@@ -37,10 +37,64 @@ fn valid_accent(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn default_opacity() -> u8 {
+    100
+}
+
+fn read_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    i64::deserialize(d).map(|n| n.clamp(40, 100) as u8)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityPreferences {
+    pub enabled: bool,
+    pub jobs: bool,
+    pub recordings: bool,
+    pub results: bool,
+    pub resources: bool,
+    pub updates: bool,
+    #[serde(default)]
+    pub floating: bool,
+    #[serde(default = "default_true", rename = "floatingOnlyActive")]
+    pub floating_only_active: bool,
+    #[serde(default = "default_true", rename = "floatingSnap")]
+    pub floating_snap: bool,
+    #[serde(default = "default_true", rename = "floatingHideFullscreen")]
+    pub floating_hide_fullscreen: bool,
+    #[serde(default = "default_true", rename = "floatingFollow")]
+    pub floating_follow: bool,
+    #[serde(default = "default_opacity", rename = "floatingOpacity", deserialize_with = "read_opacity")]
+    pub floating_opacity: u8,
+}
+
+impl Default for ActivityPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            jobs: true,
+            recordings: true,
+            results: true,
+            resources: true,
+            updates: true,
+            floating: false,
+            floating_only_active: true,
+            floating_snap: true,
+            floating_hide_fullscreen: true,
+            floating_follow: true,
+            floating_opacity: default_opacity(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AppearancePreference {
     appearance: Appearance,
     accent: String,
+    activity: ActivityPreferences,
 }
 
 pub struct AppearanceHost {
@@ -68,9 +122,17 @@ impl AppearanceHost {
             .filter(|value| valid_accent(value))
             .unwrap_or(DEFAULT_ACCENT)
             .to_ascii_lowercase();
+        let activity = saved
+            .get("activity")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
         Ok(Self {
             path,
-            preference: Mutex::new(AppearancePreference { appearance, accent }),
+            preference: Mutex::new(AppearancePreference {
+                appearance,
+                accent,
+                activity,
+            }),
         })
     }
 
@@ -79,6 +141,35 @@ impl AppearanceHost {
             .lock()
             .map(|current| current.clone())
             .map_err(|_| "外观设置不可用，请重启应用。".to_owned())
+    }
+
+    pub fn activity_preferences(&self) -> ActivityPreferences {
+        self.preference
+            .lock()
+            .map(|current| current.activity)
+            .unwrap_or_default()
+    }
+
+    pub fn update_floating_options(
+        &self,
+        floating: Option<bool>,
+        floating_only_active: Option<bool>,
+    ) -> Result<(), String> {
+        let mut current = self
+            .preference
+            .lock()
+            .map_err(|_| "外观设置不可用，请重启应用。".to_owned())?;
+        let mut next = current.clone();
+        if let Some(value) = floating {
+            next.activity.floating = value;
+        }
+        if let Some(value) = floating_only_active {
+            next.activity.floating_only_active = value;
+        }
+        let contents = serde_json::to_vec_pretty(&next).map_err(|error| error.to_string())?;
+        fs::write(&self.path, contents).map_err(|error| format!("无法保存外观设置：{error}"))?;
+        *current = next;
+        Ok(())
     }
 
     pub fn window_theme(&self) -> Option<Theme> {
@@ -115,6 +206,7 @@ impl AppearanceHost {
                         | "workbench"
                         | crate::product_window::LABEL
                         | crate::live_search_window::LABEL
+                        | crate::floating_island::LABEL
                 ) || crate::creator_window::is_assistant_webview_label(label.as_str()))
             {
                 let _ = webview.eval(&script);
@@ -122,7 +214,12 @@ impl AppearanceHost {
         }
     }
 
-    pub fn set(&self, value: &str, accent: &str) -> Result<(), String> {
+    pub fn set(
+        &self,
+        value: &str,
+        accent: &str,
+        activity: ActivityPreferences,
+    ) -> Result<(), String> {
         let appearance =
             Appearance::parse(value).ok_or_else(|| "请选择有效的外观主题。".to_owned())?;
         if !valid_accent(accent) {
@@ -131,6 +228,7 @@ impl AppearanceHost {
         let next = AppearancePreference {
             appearance,
             accent: accent.to_ascii_lowercase(),
+            activity,
         };
         let mut current = self
             .preference
@@ -163,6 +261,7 @@ pub fn get_appearance_preference(
             .ok_or_else(|| "无法识别当前窗口。".to_owned())?;
         if !crate::product_window::is_product_window(&window)
             && !crate::live_search_window::is_search_window(&window)
+            && !crate::floating_island::is_floating_window(&window)
             && !is_setup_window(&window)
         {
             crate::window_preferences::ensure_settings_window(&window)?;
@@ -172,21 +271,23 @@ pub fn get_appearance_preference(
 }
 
 #[tauri::command]
-pub fn set_appearance_preference(
+pub async fn set_appearance_preference(
     window: tauri::WebviewWindow,
     preferences: tauri::State<'_, AppearanceHost>,
     appearance: String,
     accent: String,
+    activity: ActivityPreferences,
 ) -> Result<(), String> {
     crate::window_preferences::ensure_settings_window(&window)?;
-    preferences.set(&appearance, &accent)?;
+    preferences.set(&appearance, &accent, activity)?;
     preferences.apply_to_app(window.app_handle(), Some(window.label()));
+    crate::floating_island::on_preferences_changed(window.app_handle());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, AppearanceHost};
+    use super::{ActivityPreferences, Appearance, AppearanceHost};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
@@ -204,18 +305,35 @@ mod tests {
         assert_eq!(preferences.get().unwrap().appearance, Appearance::System);
         assert_eq!(preferences.get().unwrap().accent, "#2563eb");
         assert_eq!(preferences.window_theme(), None);
-        preferences.set("dark", "#21AB45").unwrap();
+        let mut activity = preferences.get().unwrap().activity;
+        assert_eq!(activity, ActivityPreferences::default());
+        assert!(activity.enabled && activity.resources && !activity.floating && activity.floating_only_active);
+        activity.enabled = false;
+        activity.updates = false;
+        activity.floating = true;
+        activity.floating_only_active = false;
+        assert!(activity.floating_snap && activity.floating_hide_fullscreen && activity.floating_follow);
+        assert_eq!(activity.floating_opacity, 100);
+        activity.floating_snap = false;
+        activity.floating_follow = false;
+        activity.floating_hide_fullscreen = false;
+        activity.floating_opacity = 65;
+        let mut input = serde_json::to_value(activity).unwrap();
+        input["floatingOpacity"] = serde_json::json!(0);
+        assert_eq!(serde_json::from_value::<ActivityPreferences>(input).unwrap().floating_opacity, 40);
+        preferences.set("dark", "#21AB45", activity).unwrap();
         assert_eq!(preferences.window_theme(), Some(Theme::Dark));
         drop(preferences);
         let reloaded = AppearanceHost::load(path.clone()).unwrap();
         assert_eq!(reloaded.get().unwrap().appearance, Appearance::Dark);
         assert_eq!(reloaded.get().unwrap().accent, "#21ab45");
-        reloaded.set("light", "#ffffff").unwrap();
+        assert_eq!(reloaded.get().unwrap().activity, activity);
+        reloaded.set("light", "#ffffff", activity).unwrap();
         assert_eq!(reloaded.window_theme(), Some(Theme::Light));
         assert_eq!(Appearance::System.tauri_theme(), None);
-        assert!(reloaded.set("invalid", "#abcdef").is_err());
+        assert!(reloaded.set("invalid", "#abcdef", activity).is_err());
         for invalid in ["", "123456", "#123", "#xyz123", "#11223344", "颜色!"] {
-            assert!(reloaded.set("dark", invalid).is_err());
+            assert!(reloaded.set("dark", invalid, activity).is_err());
         }
         assert_eq!(reloaded.get().unwrap().accent, "#ffffff");
         assert_eq!(

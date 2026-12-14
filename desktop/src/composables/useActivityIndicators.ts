@@ -21,6 +21,9 @@ export function resourceAlerts(sample?: Resources, previous?: Resources) {
 
 export function updateLabel(status?: UpdateStatus) {
   if (!status?.hasUpdate || !status.latestVersion) return ''
+  if (status.phase === 'error') return '更新失败，查看详情'
+  if (status.phase === 'installing') return '正在退出并安装'
+  if (status.phase === 'downloading' && status.incremental && !status.totalBytes) return '正在比对更新文件'
   if (status.phase === 'ready') return '更新已就绪'
   if (status.phase === 'available') return '发现新版本'
   if (status.phase === 'downloading') {
@@ -97,7 +100,7 @@ export function useActivityIndicators(options?: { active?: Ref<boolean> }) {
     let stopped = false
     let timer: number | undefined
     async function read() {
-      // Only read the local updater. Network checks stay user-initiated.
+      // Only read the local updater. Startup checks run independently of this indicator.
       const status = await updateCommand<UpdateStatus>('get_update_status').catch(() => undefined)
       if (stopped) return
       update.value = status

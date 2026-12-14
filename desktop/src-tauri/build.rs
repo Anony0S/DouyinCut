@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=DOUYINCUT_UPDATE_PUBLIC_KEY");
     let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.trellis/spec/project/index.md");
     println!("cargo:rerun-if-changed={}", spec_path.display());
     let spec = std::fs::read_to_string(&spec_path).expect("cannot read .trellis/spec/project/index.md");

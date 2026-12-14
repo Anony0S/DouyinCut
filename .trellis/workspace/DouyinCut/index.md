@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 120
+- **Total Sessions**: 125
 - **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1101 | Active |
+| `journal-2.md` | ~1210 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,11 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 125 | 2026-12-14 | DouyinCut v0.27.0 签名构建与发布核验 | - | `master` |
+| 124 | 2026-12-14 | 完整包安装后按复核结果控制启动 | - | `kettu/douyincut-pythonpowershell-window` |
+| 123 | 2026-12-14 | 完整包跨版本清理和就绪保护 | - | `kettu/douyincut-pythonpowershell-window` |
+| 122 | 2026-12-14 | 文件级更新审查回修 | - | `kettu/douyincut-pythonpowershell-window` |
+| 121 | 2026-12-14 | Windows 文件级更新实现交接 | - | `kettu/douyincut-pythonpowershell-window` |
 | 120 | 2026-12-14 | DouyinCut v0.26.0 发布前验证 | - | `master` |
 | 119 | 2026-12-14 | 桌面悬浮模式第二阶段 | - | `master` |
 | 118 | 2026-12-14 | 修复开发版最小化后桌面悬浮窗缺失 | - | `master` |

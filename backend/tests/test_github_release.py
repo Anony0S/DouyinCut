@@ -1,5 +1,6 @@
 """Release attachments must match the single application version source."""
 import hashlib
+import json
 import importlib.util
 from pathlib import Path
 import re
@@ -58,3 +59,44 @@ class GitHubReleaseTests(unittest.TestCase):
             spec.write_text("missing version", encoding="utf-8")
             with self.assertRaises(ValueError):
                 release.prepare(installer, spec)
+
+    def test_signed_inventory_reproduces_installed_layout(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.exceptions import InvalidSignature
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tauri = root / "src-tauri"
+            sources = {
+                tauri / "target/release/douyincut.exe": b"app",
+                tauri / "runtime/DouyinCutRuntime/DouyinCutRuntime.exe": b"runtime",
+                tauri / "runtime/media/ffmpeg.exe": b"ffmpeg",
+                tauri / "runtime/media/ffprobe.exe": b"ffprobe",
+                root / "dist/index.html": b"index",
+                root / "dist/assets/empty.js": b"",
+            }
+            for path, data in sources.items():
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(data)
+            key = Ed25519PrivateKey.generate()
+            release.publish_files(tauri, root, "4.0.0", key)
+            body = (root / "DouyinCut-4.0.0.json").read_bytes()
+            signature = (root / "DouyinCut-4.0.0.json.sig").read_bytes()
+            key.public_key().verify(signature, body)
+            with self.assertRaises(InvalidSignature):
+                key.public_key().verify(signature, body + b" ")
+            paths = {}
+            with (root / "DouyinCut-4.0.0.pack").open("rb") as stream:
+                for entry in json.loads(body)["files"]:
+                    data = stream.read(entry["size"])
+                    self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+                    paths[entry["path"]] = data
+                self.assertEqual(stream.read(), b"")
+            self.assertEqual(paths, {
+                "douyincut.exe": b"app", "runtime/DouyinCutRuntime.exe": b"runtime",
+                "media/ffmpeg.exe": b"ffmpeg", "media/ffprobe.exe": b"ffprobe",
+                "frontend/index.html": b"index", "frontend/assets/empty.js": b"",
+            })
+            (root / "dist/index.html").unlink()
+            with self.assertRaises(ValueError):
+                release.publish_files(tauri, root, "5.0.0", key)

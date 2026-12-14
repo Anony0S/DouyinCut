@@ -125,3 +125,7 @@
 进入受保护页面先建立本地会话；路由切换会保存当前商品资料草稿。当前项目存在未保存片段调整时，切换到其他项目或新建视频会被阻止；保存失败时地址和编辑内容保持不变。导航中的异步项目加载使用序号校验，旧请求不能覆盖较新的页面。直接打开不存在的项目保留地址并显示可重试错误，不触发分析或其他付费请求。刷新页面只恢复已保存资料和方案，未保存片段不写入浏览器存储。
 
 入口与导航保护的实现见 [router.ts](../../../desktop/src/router.ts)；工作台保存调整、预览和生成剪映草稿的界面见 [WorkspaceView.vue](../../../desktop/src/views/WorkspaceView.vue)。
+
+### Windows 软件更新命令
+
+Tauri 主程序负责 GitHub 访问与文件管理，前端不传 URL 或安装路径。`get_update_status` 返回阶段、版本、说明、消息、可用性、字节进度，以及 automatic、incremental、changedFiles 和 fullBytes。`set_automatic_updates({ enabled })` 在原生应用配置目录保存开关。`check_for_update` 手动检查，ready 时拒绝重新检查及两种下载命令并保留已校验文件。取消命令仅在 downloading 阶段生效。`download_update` 下载当前方案，`download_full_update` 选择完整包，`cancel_update_download` 取消下载。仅生产工作台在用户确认后调用 `install_update`，要求 ready。详见[软件更新](settings.md#本地设置与软件更新)。

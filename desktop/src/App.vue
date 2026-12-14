@@ -191,6 +191,7 @@ async function confirmActivityExit() {
   await beginExit()
 }
 async function beginExit() {
+  let retryInstall = true
   exitPrompt.value=null
   exiting.value=true
   try {
@@ -200,7 +201,13 @@ async function beginExit() {
     if(exitIntent.value==='update') {
       assertNoRecording(await api<LiveMonitor[]>('/live/monitors'))
       workspace.stop()
-      await tauri.invoke('install_update')
+      try {
+        await tauri.invoke('install_update')
+      } catch (error) {
+        const status = await tauri.invoke('get_update_status').catch(() => null) as { phase: string } | null
+        retryInstall = status?.phase === 'ready'
+        throw error
+      }
     } else {
       workspace.stop()
       await tauri.invoke('complete_exit')
@@ -209,7 +216,7 @@ async function beginExit() {
     workspace.start()
     exiting.value=false
     exitRequestActive.value=false
-    exitPrompt.value=exitIntent.value==='update'?'update':'activity'
+    exitPrompt.value = exitIntent.value === 'update' ? (retryInstall ? 'update' : null) : 'activity'
     session.report(cause)
   }
 }

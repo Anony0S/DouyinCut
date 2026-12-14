@@ -611,6 +611,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "pyinstaller" },
     { name = "pytest" },
 ]
@@ -624,6 +625,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=41" },
     { name = "pyinstaller", specifier = ">=6.16,<7" },
     { name = "pytest", specifier = ">=8,<10" },
 ]

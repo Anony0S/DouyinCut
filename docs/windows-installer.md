@@ -24,6 +24,8 @@ uv run python -m PyInstaller --version
 
 ## 构建安装包
 
+在线更新发行版须配置仓库外的签名密钥并传入 `-SignedRelease`，见[软件更新与发布](software-updates.md)。未签名构建只供离线安装。
+
 ### 完整构建（推荐）
 
 ```powershell

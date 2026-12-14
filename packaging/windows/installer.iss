@@ -44,6 +44,10 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+#ifdef UpdatePrefix
+Source: "{#UpdatePrefix}.json"; DestDir: "{app}"; DestName: "installed.json"; Flags: ignoreversion
+Source: "{#UpdatePrefix}.json.sig"; DestDir: "{app}"; DestName: "installed.json.sig"; Flags: ignoreversion
+#endif
 ; Main executable
 Source: "..\..\desktop\src-tauri\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; Frozen runtime
@@ -58,11 +62,71 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent; Check: IsAppUpdate
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent; Check: CanLaunchInstalledApp
 
 [Code]
 #include "update.iss"
+
+var
+  InstallVerified: Boolean;
+  InstallProblem: String;
+#ifdef UpdatePrefix
+  SavedInventory: Boolean;
+#endif
+
+function CanLaunchInstalledApp(): Boolean;
+begin
+  Result := InstallVerified;
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  if InstallVerified then Result := 0 else Result := 1;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (InstallProblem <> '') then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := '安装异常，已阻止启动';
+    WizardForm.FinishedLabel.Caption := InstallProblem;
+  end;
+end;
+
+// Ordinary [Run] entries run before ssPostInstall. Keep automatic launch here,
+// and expose the interactive postinstall checkbox only after the same check.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExitCode: Integer;
+#ifdef UpdatePrefix
+  Args: String;
+#endif
+begin
+  if CurStep <> ssPostInstall then Exit;
+#ifdef UpdatePrefix
+  Args := '--finish-install "' + ExpandConstant('{app}') + '\."';
+  if SavedInventory then Args := Args + ' --retire-obsolete';
+  if not Exec(ExpandConstant('{tmp}\{#AppExeName}'), Args, ExpandConstant('{tmp}'),
+      SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    InstallProblem := '无法启动安装复核助手。'
+  else if ExitCode = 20 then
+    SuppressibleMsgBox('新版程序已通过校验，但旧文件清理未完成。请保留已修改的文件，检查安装目录中的文件占用和权限。', mbInformation, MB_OK, IDOK)
+  else if ExitCode <> 0 then
+    InstallProblem := '新版本文件未通过安装复核，助手退出码 ' + IntToStr(ExitCode) + '。';
+  if InstallProblem <> '' then
+  begin
+    InstallProblem := InstallProblem + '已阻止启动。请勿运行此目录中的程序。请保留工作数据，重新下载官方签名完整包，在空目录重新安装。';
+    Log(InstallProblem);
+    SuppressibleMsgBox(InstallProblem, mbError, MB_OK, IDOK);
+    Exit;
+  end;
+#endif
+  InstallVerified := True;
+  if WizardSilent and IsAppUpdate then
+    if not Exec(ExpandConstant('{app}\{#AppExeName}'), '', ExpandConstant('{app}'),
+        SW_SHOWNORMAL, ewNoWait, ExitCode) then
+      SuppressibleMsgBox('安装已完成，但自动启动失败。请手动启动应用。', mbError, MB_OK, IDOK);
+end;
 
 function InitializeSetup(): Boolean;
 begin
@@ -79,10 +143,39 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+#ifdef UpdatePrefix
+var
+  CheckExitCode: Integer;
+#endif
 begin
   Result := '';
   if CheckForMutexes('Local\DouyinCut-InstallerGuard') then
     Result := 'DouyinCut 正在运行。请完全退出后重试安装。';
+  if Result <> '' then Exit;
+#ifdef UpdatePrefix
+  SavedInventory := False;
+  // Run the incoming verifier before [Files] for both interactive and /SILENT installs.
+  ExtractTemporaryFile('installed.json');
+  ExtractTemporaryFile('installed.json.sig');
+  ExtractTemporaryFile('{#AppExeName}');
+  if not Exec(ExpandConstant('{tmp}\{#AppExeName}'),
+      '--check-install-target "' + ExpandConstant('{app}') + '\."',
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, CheckExitCode)
+    or (CheckExitCode <> 0) then
+    Result := '安装目录检查失败。请先保全冲突文件或选择新的安装目录。';
+  if Result <> '' then Exit;
+  if FileExists(ExpandConstant('{app}\installed.json')) then
+  begin
+    SavedInventory := ForceDirectories(ExpandConstant('{tmp}\previous'))
+      and FileCopy(ExpandConstant('{app}\installed.json'), ExpandConstant('{tmp}\previous\installed.json'), False)
+      and FileCopy(ExpandConstant('{app}\installed.json.sig'), ExpandConstant('{tmp}\previous\installed.json.sig'), False);
+    if not SavedInventory then
+      Result := '无法保留旧签名清单，已停止安装。';
+  end;
+#else
+  if FileExists(ExpandConstant('{app}\installed.json')) then
+    Result := '此目录已安装签名版本，请使用签名完整包。';
+#endif
 end;
 
 function InitializeUninstall(): Boolean;

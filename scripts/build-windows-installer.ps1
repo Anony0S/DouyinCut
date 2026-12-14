@@ -4,6 +4,7 @@
 
 param(
     [string]$MediaSource = "bundled",
+    [switch]$SignedRelease,
     [switch]$SkipTests = $true
 )
 
@@ -163,11 +164,18 @@ try {
     }
 
     Write-Section "Building Native Wrapper"
+    $env:DOUYINCUT_UPDATE_PUBLIC_KEY = ''
+    if ($SignedRelease) {
+        $public = & uv run --no-sync python scripts/prepare-github-release.py --public-key
+        if ($LASTEXITCODE -ne 0 -or $public -notmatch '^[0-9a-f]{64}$') { throw 'Invalid signing key' }
+        $env:DOUYINCUT_UPDATE_PUBLIC_KEY = $public
+    }
     $env:VITE_SESSION_TOKEN = 'build-time-placeholder'
     try {
         Invoke-Checked 'pnpm' @('--dir', 'desktop', 'run', 'tauri', 'build',
             '--no-bundle', '--config', 'src-tauri/tauri.session.conf.json') 'Tauri build'
     } finally {
+        Remove-Item Env:\DOUYINCUT_UPDATE_PUBLIC_KEY -ErrorAction SilentlyContinue
         Remove-Item Env:\VITE_SESSION_TOKEN -ErrorAction SilentlyContinue
     }
 
@@ -182,15 +190,23 @@ try {
     $installerOutput = Join-Path $repo 'desktop/src-tauri/target/release/installer'
     New-Item -ItemType Directory -Force -Path $installerOutput | Out-Null
 
-    Invoke-Checked $isccPath @("/O$installerOutput", "/DAppVersion=$version", $installerScript) 'Inno Setup compilation'
+    $options = @("/O$installerOutput", "/DAppVersion=$version")
+    if ($SignedRelease) {
+        Invoke-Checked 'uv' @('run', '--no-sync', 'python', 'scripts/prepare-github-release.py',
+            '--pack', $installerOutput, '--expected-key', $public) 'Signed update files'
+        $options += "/DUpdatePrefix=$installerOutput\DouyinCut-$version"
+    }
+    Invoke-Checked $isccPath ($options + $installerScript) 'Inno Setup compilation'
 
     $installerExe = Join-Path $installerOutput "DouyinCut-$version-setup.exe"
     if (-not (Test-Path $installerExe)) {
         throw 'Installer output is missing'
     }
 
-    Invoke-Checked 'uv' @('run', '--no-sync', 'python', 'scripts/prepare-github-release.py',
-        '--installer', $installerExe) 'GitHub Release checksum generation'
+    $checksumArgs = @('run', '--no-sync', 'python', 'scripts/prepare-github-release.py',
+        '--installer', $installerExe)
+    if ($SignedRelease) { $checksumArgs += @('--expected-key', $public) }
+    Invoke-Checked 'uv' $checksumArgs 'GitHub Release checksum generation'
 
     $installerSize = (Get-Item $installerExe).Length
     $installerSizeMB = [math]::Round($installerSize / 1MB, 2)
@@ -209,6 +225,11 @@ try {
         timestamp = $timestamp
         installer_path = $installerExe
         installer_size_bytes = $installerSize
+        signed_release = [bool]$SignedRelease
+        update_assets = if ($SignedRelease) {
+            @("$installerExe.sha256.sig", "$installerOutput/DouyinCut-$version.json",
+              "$installerOutput/DouyinCut-$version.json.sig", "$installerOutput/DouyinCut-$version.pack")
+        }
         release_tag = "v$version"
         checksum_path = "$installerExe.sha256"
         components = @{

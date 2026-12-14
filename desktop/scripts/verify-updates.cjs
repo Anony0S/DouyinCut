@@ -77,11 +77,13 @@ async function verifyUpdateRow() {
     '',
     '<script>unsafe</script>',
   ].join('\n')
-  let status = { phase: 'idle', currentVersion: '0.2.137', latestVersion: null, hasUpdate: false,
+  let status = { automatic: true, incremental: true, fullBytes: 850, phase: 'idle', currentVersion: '0.2.137', latestVersion: null, hasUpdate: false,
     notes: '', downloadedBytes: 0, totalBytes: 100, message: '' }, pending = null
-  const internals = { async invoke(command) {
+  const internals = { async invoke(command, args) {
     assert.equal(this, internals, 'Preserves the native bridge receiver')
     commands.push(command)
+    if (command === 'set_automatic_updates') status.automatic = args.enabled
+    if (command === 'download_full_update') status.incremental = false
     if (command === 'get_update_status') return pending ? pending.promise : { ...status }
     if (command === 'check_for_update') status = { ...status, phase: 'available', latestVersion: '0.3.0', hasUpdate: true, notes, message: '发现新版本' }
     if (command === 'download_update') status = { ...status, phase: 'downloading', downloadedBytes: 25, message: '下载中' }
@@ -95,6 +97,12 @@ async function verifyUpdateRow() {
   window.addEventListener('douyincut-update-request', handler)
   let mounted = await mount(component)
   assert.deepEqual(commands, ['get_update_status'], 'Opening settings does not auto-check GitHub')
+  const toggle = all(mounted.root, el => el.props.role === 'switch')[0]
+  assert.equal(toggle.props['aria-checked'], true)
+  await toggle.props.onClick()
+  await settle()
+  assert.equal(status.automatic, false)
+  assert.equal(toggle.props['aria-checked'], false)
   await click(mounted.root, '检查更新'); await tickStatus()
   assert.ok(button(mounted.root, '下载 v0.3.0'))
   const renderedNotes = all(mounted.root, el => typeof el.props.innerHTML === 'string')[0]?.props.innerHTML
@@ -108,9 +116,24 @@ async function verifyUpdateRow() {
   assert.equal(button(mounted.root, '检查更新').props.disabled, true)
   await click(mounted.root, '取消下载'); await tickStatus()
   assert.ok(text(mounted.root).includes('下载已取消'))
+  // Once the retry finishes, no full-package action may replace the offline delta.
+  const cancelled = status
+  status = { ...status, phase: 'ready', incremental: true, downloadedBytes: 100, message: '增量已校验' }
+  await tickStatus()
+  assert.ok(!button(mounted.root, '下载完整安装包'))
+  assert.ok(!button(mounted.root, '取消下载'))
+  assert.equal(button(mounted.root, '检查更新').props.disabled, true)
+  assert.ok(button(mounted.root, '退出并安装'))
+  assert.ok(!commands.includes('download_full_update'))
+  status = cancelled
+  await tickStatus()
+  await click(mounted.root, '下载完整安装包')
+  assert.equal(status.incremental, false)
   await click(mounted.root, '下载 v0.3.0')
   status = { ...status, phase: 'ready', downloadedBytes: 100, message: '校验完成' }
-  await tickStatus(); await click(mounted.root, '退出并安装')
+  await tickStatus()
+  assert.equal(button(mounted.root, '检查更新').props.disabled, true, 'Ready updates survive offline use')
+  await click(mounted.root, '退出并安装')
   assert.deepEqual(events, ['install-request'])
   assert.ok(!commands.includes('install_update'), 'The row must use the global exit guard, not install directly')
   mounted.app.unmount(); assert.equal(timers.size, 0)
@@ -152,7 +175,17 @@ async function verifyExitCoordination() {
     './api': { api: async () => { monitorReads++; return monitors } },
     './services/updates': { assertNoRecording },
   }
-  window.__TAURI_INTERNALS__ = { async invoke(command) { native.push(command); if (nativeError) throw new Error('installer refused') } }
+  let nativePhase = 'ready'
+  window.__TAURI_INTERNALS__ = { async invoke(command) {
+    if (command === 'get_update_status') return { phase: nativePhase }
+    native.push(command)
+    assert.equal(nativePhase, 'ready')
+    nativePhase = 'installing'
+    if (nativeError) {
+      nativePhase = nativeError === 'invalid' ? 'error' : 'ready'
+      throw new Error('installer refused')
+    }
+  } }
   const mounted = await mount(compile('App.vue', mocks))
   const sidebarToggle = () => all(mounted.root, el => el.props['aria-controls'] === 'sidebar-navigation')[0]
   const tooltipLabels = () => all(mounted.root, el => el.props['data-tip']).map(el => el.props['data-tip'])
@@ -310,9 +343,17 @@ async function verifyExitCoordination() {
   await click(mounted.root, '继续使用'); monitors = []; nativeError = true
   await request(); await click(mounted.root, '退出并安装')
   assert.deepEqual(native, ['install_update']); assert.ok(button(mounted.root, '退出并安装'), 'Failed launch leaves a retry prompt')
+  nativeError = 'invalid'
+  await click(mounted.root, '退出并安装')
+  assert.equal(nativePhase, 'error')
+  assert.ok(!button(mounted.root, '退出并安装'), 'Invalid files require a fresh download')
+  nativePhase = 'ready'
+  nativeError = true
+  await request(); await click(mounted.root, '退出并安装')
   nativeError = false
   await click(mounted.root, '退出并安装')
-  assert.deepEqual(native, ['install_update', 'install_update'])
+  assert.equal(nativePhase, 'installing')
+  assert.deepEqual(native, Array(4).fill('install_update'))
   assert.ok(!native.includes('complete_exit'), 'Update uses the installation handoff')
   mounted.app.unmount(); assert.equal(timers.size, 0)
   sidebarViewport.matches = true

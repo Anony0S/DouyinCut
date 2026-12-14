@@ -260,7 +260,7 @@ async function openWorkDirectory() {
             </div>
             <div class="min-w-0">
               <h2>软件更新</h2>
-              <p>从 GitHub Releases 手动检查正式版更新，下载校验后安全覆盖安装。</p>
+              <p>GitHub Releases · Windows x64 正式版</p>
             </div>
           </div>
         </div>
@@ -431,8 +431,18 @@ async function openWorkDirectory() {
 
 @media (max-width: 680px) {
   .local-settings-tabs {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
+
+  .local-settings-tabs > button {
+    min-width: 0;
+    padding-inline: 2px;
+    font-size: 12px;
+    white-space: normal;
+  }
+
+  .local-settings-tabs > button :deep(svg) { display: none; }
 }
 
 @media (max-width: 620px) {

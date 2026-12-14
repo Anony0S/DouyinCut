@@ -287,6 +287,7 @@ pub fn show_error(message: &str) {
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(windows, not(debug_assertions)))]
     create_tray(app)?;
+    crate::updates::startup(app.handle());
     let activation_app = app.handle().clone();
     app.state::<crate::instance::CurrentUserInstance>()
         .listen_for_activation(move || {

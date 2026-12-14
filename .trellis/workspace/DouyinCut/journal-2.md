@@ -1099,3 +1099,112 @@ Topics: [.trellis/spec/project/index.md](../../spec/project/index.md), [docs/SPE
 ### Status
 
 [OK] **Completed**
+
+
+## Session 121: Windows 文件级更新实现交接
+<!-- trellis-session: v=2 fp=6382d2da5132e59b -->
+
+**Date**: 2026-12-14
+**Task**: Windows 文件级更新实现交接
+**Branch**: `kettu/douyincut-pythonpowershell-window`
+
+### Summary
+
+签名清单和完整包、原生按文件下载及独立安装回滚、启动自动更新偏好和设置页。已验证本地 HTTP、临时签名与样例 Inno 编译、明暗及窄窗口。真实 GitHub 和 Windows 安装仍待验收，未提交、未发布。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 122: 文件级更新审查回修
+<!-- trellis-session: v=2 fp=129624048b6d9acc -->
+
+**Date**: 2026-12-14
+**Task**: 文件级更新审查回修
+**Branch**: `kettu/douyincut-pythonpowershell-window`
+
+### Summary
+
+补充完整包写入前归属检查、退出取消与带锁暂存清理、可重试启动错误和就绪离线保护。Rust 45 项、Python 发布 4 项、前端构建和三组脚本通过。Inno 样例编译并独立验证临时解包，未安装、未发布，真实 Windows 覆盖仍待验收。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 123: 完整包跨版本清理和就绪保护
+<!-- trellis-session: v=2 fp=adfdc3315e7d97dc -->
+
+**Date**: 2026-12-14
+**Task**: 完整包跨版本清理和就绪保护
+**Branch**: `kettu/douyincut-pythonpowershell-window`
+
+### Summary
+
+完整包写入前保存旧签名清单，成功后校验并清理未修改的废弃文件。增量就绪后拒绝切换和迟到的取消。Rust 46 项、Python 发布 4 项、前端构建和三组脚本通过，独立 Inno 样例验证清单交接，真实覆盖安装仍待验收。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 124: 完整包安装后按复核结果控制启动
+<!-- trellis-session: v=2 fp=bb6d16c62d70ede2 -->
+
+**Date**: 2026-12-14
+**Task**: 完整包安装后按复核结果控制启动
+**Branch**: `kettu/douyincut-pythonpowershell-window`
+
+### Summary
+
+签名安装器在 ssPostInstall 检查助手执行及退出码，阻止失败后的静默和交互启动。仅新版通过后清理失败返回 20。Rust 46 项、Python 5 项及安装器 7 个隔离子场景、三组前端脚本通过。真实安装向导与完整包覆盖仍待验收。
+Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 125: DouyinCut v0.27.0 签名构建与发布核验
+<!-- trellis-session: v=2 fp=c471b1c92d2907d9 -->
+
+**Date**: 2026-12-14
+**Task**: DouyinCut v0.27.0 签名构建与发布核验
+**Branch**: `master`
+
+### Summary
+
+将验收工作树的文件级更新、更新中心与安装复核改动整合到 master，版本提升到 0.27.0。核对 FFmpeg / ffprobe 9.0.2 及四项随包哈希并订正当前版本文档，保留历史验收和未齐的再分发标记。首次从未签名版本升级须使用空安装目录。
+Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md), [docs/software-updates.md](../../../docs/software-updates.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Rust 46 项、前端 24 组、随包媒体后端 564 项与 153 个子测试通过，pytest 缓存目录有写入警告。冻结会话、媒体、OSS 模拟验证通过。签名、安装包哈希与 231 项文件复核通过。使用禁用卸载注册、快捷方式和压缩的隔离安装器检查真实程序首次安装及同版本覆盖，保留额外文件。未验证真实跨版安装、直播及云端。
+
+### Status
+
+[OK] **Completed**

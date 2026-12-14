@@ -15,6 +15,32 @@ mod taskbar;
 
 fn main() {
     use tauri::Manager;
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--apply-files")) {
+        if let Err(error) = updates::files::helper() { session::show_error(&error); }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-install-target")) {
+        if let Err(error) = updates::files::check_install_target() {
+            session::show_error(&format!("已停止安装。{error}"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--finish-install")) {
+        use updates::files::InstallOutcome;
+        let code = match updates::files::finish_install() {
+            Ok(InstallOutcome::Verified) => 0,
+            Ok(InstallOutcome::CleanupWarning(reason)) => {
+                eprintln!("旧文件清理未完成：{reason}");
+                20
+            }
+            Err(error) => {
+                eprintln!("安装复核失败：{error}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     let context = tauri::generate_context!();
     let mut identifier = context.config().identifier.clone();
     if cfg!(debug_assertions) {
@@ -44,6 +70,8 @@ fn main() {
             updates::check_for_update,
             updates::get_update_status,
             updates::download_update,
+            updates::set_automatic_updates,
+            updates::download_full_update,
             updates::cancel_update_download,
             updates::install_update,
             douyin_login::scan_douyin_login,
@@ -84,6 +112,7 @@ fn main() {
     match application {
         Ok(app) => app.run(|handle, event| {
             if let tauri::RunEvent::Exit = event {
+                handle.state::<updates::UpdateHost>().shutdown();
                 window_preferences::save_all_window_states(handle);
                 if let Some(instance) = handle.try_state::<instance::CurrentUserInstance>() {
                     instance.stop_activation_listener();

@@ -26,8 +26,8 @@ assert.match(appSource, /@click="returnToSave">返回保存/, 'return-to-save mu
 assert.match(appSource, /@click="continueExit">放弃并退出/, 'only explicit discard continues exit')
 assert.match(appSource, /await tauri\.invoke\('complete_exit'\)/, 'native invoke must retain its Tauri bridge receiver')
 assert.doesNotMatch(appSource, /const invoke=.*__TAURI_INTERNALS__\?\.invoke/, 'do not detach the native invoke method')
-assert.match(appSource, /exitPrompt\.value=exitIntent\.value==='update'\?'update':'activity'\s+session\.report\(cause\)/,
-  'a failed native exit must restore the activity prompt so the user can retry')
+assert.match(appSource, /exitPrompt\.value\s*=\s*exitIntent\.value\s*===\s*'update'\s*\?\s*\(retryInstall \? 'update' : null\) : 'activity'\s+session\.report\(cause\)/,
+  'a failed exit must restore the activity prompt and offer update retry only when ready')
 assert.match(appSource, /watch\(errorRevision,\(\)=>\{if\(error\.value\) pushToast\('error',error\.value\)\}\)/,
   'identical consecutive errors must still be announced')
 assert.match(appSource, /不等于撤销已到达云端的请求.*直接重发.*产生费用/,

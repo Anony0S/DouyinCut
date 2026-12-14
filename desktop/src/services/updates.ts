@@ -1,5 +1,9 @@
 export type UpdateStatus = {
   phase: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
+  automatic: boolean
+  incremental: boolean
+  changedFiles: number
+  fullBytes: number
   currentVersion: string
   latestVersion: string | null
   notes: string
@@ -13,12 +17,12 @@ export function desktopUpdatesAvailable(): boolean {
   return Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
 }
 
-export function updateCommand<T = void>(command: string): Promise<T> {
+export function updateCommand<T = void>(command: string, args?: Record<string, unknown>): Promise<T> {
   const internals = (window as Window & {
-    __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<T> }
+    __TAURI_INTERNALS__?: { invoke: (command: string, args?: Record<string, unknown>) => Promise<T> }
   }).__TAURI_INTERNALS__
   if (!internals) return Promise.reject(new Error('请在 Windows 桌面应用中使用在线更新'))
-  return internals.invoke(command)
+  return internals.invoke(command, args)
 }
 
 export function assertNoRecording(monitors: { record_requested: boolean; sessions: { status: string }[] }[]): void {

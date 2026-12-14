@@ -79,6 +79,8 @@ async function verify() {
   assert.equal(resourceAlerts({ ...normal, memory_percent: 90 }).memory, true)
   assert.equal(resourceAlerts({ ...normal, free_bytes: 0 }).disk, true)
   assert.equal(resourceAlerts({ ...normal, free_bytes: null }).disk, false)
+  assert.equal(updateLabel({ ...status, phase: 'error' }), '更新失败，查看详情')
+  assert.equal(updateLabel({ ...status, phase: 'downloading', incremental: true, totalBytes: 0 }), '正在比对更新文件')
   assert.equal(updateLabel(status), '发现新版本')
   assert.equal(updateLabel({ ...status, phase: 'ready' }), '更新已就绪')
   assert.equal(updateLabel({ ...status, phase: 'downloading', downloadedBytes: 1, totalBytes: 4 }), '下载更新 · 25%')

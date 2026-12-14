@@ -203,6 +203,7 @@ async function verifySettings() {
     if (name === '../components/JobErrorDetails.vue') return { __esModule: true, default: {} }
     if (name === '../components/WorkspaceSplit.vue') return { __esModule: true, default: {} }
     if (name === '../components/SecretInput.vue') return { __esModule: true, default: component }
+    if (name === '../components/SelectionSlider.vue') return { __esModule: true, default: { render: () => null } }
     if (name === '../components/live/LiveIcon.vue') return { __esModule: true, default: { render: () => null } }
     return require(name)
   }, appModule, appModule.exports)
@@ -359,6 +360,7 @@ async function verifyModelTestButton() {
     if(name==='../stores/session') return loaded.load('stores/session.ts')
     if(name==='../exit-guards') return loaded.load('exit-guards.ts')
     if(name==='../components/SecretInput.vue') return {__esModule:true,default:component}
+    if(name==='../components/SelectionSlider.vue') return {__esModule:true,default:{render:()=>null}}
     if(name==='../components/live/LiveIcon.vue') return {__esModule:true,default:{render:()=>null}}
     return require(name)
   },result,result.exports)

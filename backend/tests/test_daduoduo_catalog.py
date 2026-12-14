@@ -133,6 +133,10 @@ class DaduoduoCatalogTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(self.client.patch(f"/api/v1/live/monitors/{room}/product-platform",
                                            json={"binding": {"platform": "xingdou"}}).status_code, 200)
-        with patch.object(self.app.state.product_platform, "search", return_value={"product": None, "scope_name": ""}) as search:
-            self.assertEqual(self.search(keyword="衬衫", asset_id=asset.id).status_code, 200)
-            search.assert_called_once_with("衬衫")
+        with patch.object(self.app.state.product_platform, "search_items",
+                          return_value=([], "测试范围", "ip")) as search:
+            response = self.search(keyword="衬衫", asset_id=asset.id)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIsNone(response.json()["product"])
+            self.assertEqual(response.json()["scope_name"], "测试范围")
+            search.assert_called_once_with("衬衫", include_promotion_url=True)

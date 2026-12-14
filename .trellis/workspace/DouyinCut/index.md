@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 119
+- **Total Sessions**: 120
 - **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1071 | Active |
+| `journal-2.md` | ~1101 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 120 | 2026-12-14 | DouyinCut v0.26.0 发布前验证 | - | `master` |
 | 119 | 2026-12-14 | 桌面悬浮模式第二阶段 | - | `master` |
 | 118 | 2026-12-14 | 修复开发版最小化后桌面悬浮窗缺失 | - | `master` |
 | 117 | 2026-12-14 | 主窗口动态任务栏第二阶段 | - | `master` |

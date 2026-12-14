@@ -1069,3 +1069,33 @@ Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md), [
 ### Status
 
 [OK] **Completed**
+
+
+## Session 120: DouyinCut v0.26.0 发布前验证
+<!-- trellis-session: v=2 fp=9b368e19c068f423 -->
+
+**Date**: 2026-12-14
+**Task**: DouyinCut v0.26.0 发布前验证
+**Branch**: `master`
+
+### Summary
+
+以 v0.25.0 为基线，按新增动态任务栏与桌面悬浮能力升级次版本。Windows 实测 SQLite 初始化同步模式可能在进入事务前遇到锁冲突，现将连接初始化纳入异常清理，保留原有重试和任务控制行为。
+Topics: [.trellis/spec/project/index.md](../../spec/project/index.md), [docs/SPEC_CHANGELOG.md](../../../docs/SPEC_CHANGELOG.md), [.trellis/spec/project/tasks-security.md](../../spec/project/tasks-security.md)
+
+### Main Changes
+
+- 补充 SQLite 初始化失败后关闭连接的回归测试，更新设置页滑块和商品查询的测试模拟。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 使用随包 FFmpeg 与 ffprobe 运行完整后端测试，562 项和 146 个子测试通过。桌面端 24 组前端检查、38 项 Rust 测试通过。覆盖先前因锁冲突遗留文件句柄而失败的直播讲解切片测试。
+- [OK] 重新构建后的冻结运行时通过会话、合成媒体和本地 OSS 模拟测试。独立临时工作区检查确认主界面版本、悬浮页和 8 项资源、活动和系统资源查询可用。未在当前机器执行覆盖安装，未验证真实云端、直播或剪映交付。
+
+### Status
+
+[OK] **Completed**

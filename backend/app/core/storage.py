@@ -137,11 +137,12 @@ class Store:
     @contextmanager
     def connection(self):
         conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=10000")
-        conn.execute("PRAGMA synchronous=NORMAL")
         started = time.monotonic()
         try:
+            # Setting synchronous mode can itself hit SQLITE_BUSY before yield.
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.execute("PRAGMA synchronous=NORMAL")
             yield conn
             conn.commit()
         except BaseException:

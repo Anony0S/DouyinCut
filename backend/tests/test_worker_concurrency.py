@@ -48,6 +48,25 @@ class StorageConcurrencyTests(unittest.TestCase):
         # SQLite PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL, 3=EXTRA.
         self.assertEqual(synchronous, 1)
 
+    def test_connection_closes_when_initializing_synchronous_mode_is_busy(self):
+        busy = make_busy_error()
+
+        class BusyConnection(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql == "PRAGMA synchronous=NORMAL":
+                    raise busy
+                return super().execute(sql, *args)
+
+        conn = sqlite3.connect(":memory:", factory=BusyConnection)
+        self.addCleanup(conn.close)
+        with patch.object(storage_module.sqlite3, "connect", return_value=conn):
+            with self.assertRaises(sqlite3.OperationalError) as caught:
+                with self.store.connection():
+                    self.fail("Connection setup failed before entering the transaction")
+        self.assertIs(caught.exception, busy)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
     def test_retry_database_busy_succeeds_after_two_busy_failures(self):
         attempts = 0
 

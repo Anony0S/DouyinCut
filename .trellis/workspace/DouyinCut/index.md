@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 125
+- **Total Sessions**: 127
 - **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1210 | Active |
+| `journal-2.md` | ~1256 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 127 | 2026-12-14 | v0.26.0 原目录手动升级通过 | - | `master` |
+| 126 | 2026-12-14 | 官方旧版首次原目录覆盖升级 | - | `master` |
 | 125 | 2026-12-14 | DouyinCut v0.27.0 签名构建与发布核验 | - | `master` |
 | 124 | 2026-12-14 | 完整包安装后按复核结果控制启动 | - | `kettu/douyincut-pythonpowershell-window` |
 | 123 | 2026-12-14 | 完整包跨版本清理和就绪保护 | - | `kettu/douyincut-pythonpowershell-window` |

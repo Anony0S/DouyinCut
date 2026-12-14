@@ -1,3 +1,5 @@
+mod legacy;
+
 use super::*;
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::{
@@ -260,6 +262,9 @@ fn check_full_install(root: &Path, new: &Manifest, key: &VerifyingKey) -> Result
         let old = installed_manifest(root, key)
             .map_err(|e| format!("无法确认现有文件归属，请选择新目录：{e}"))?;
         owned.extend(old.files.into_iter().map(|f| f.path.to_ascii_lowercase()));
+    } else if safe(root, "douyincut.exe")?.try_exists().map_err(err)? {
+        // A missing half or invalid signature must never fall back to old installers.
+        return legacy::prepare(root, new);
     }
     for f in &new.files {
         checked_target(root, &f.path, owned.contains(&f.path.to_ascii_lowercase()))?;

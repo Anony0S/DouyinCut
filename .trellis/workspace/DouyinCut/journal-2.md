@@ -1208,3 +1208,49 @@ Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-re
 ### Status
 
 [OK] **Completed**
+
+
+## Session 126: 官方旧版首次原目录覆盖升级
+<!-- trellis-session: v=2 fp=1a17948041cc39da -->
+
+**Date**: 2026-12-14
+**Task**: 官方旧版首次原目录覆盖升级
+**Branch**: `master`
+
+### Summary
+
+按用户要求删除 AGENTS.md 和项目文档中不兼容历史版本的统一限制，保留同版本恢复及数据保护。v0.27.1 候选完整包用内置文件表核对无签名旧版的主程序和同名文件，备份变更文件后覆盖。损坏或残缺的签名清单仍拦截。此改动仅涉及程序升级，不含数据库迁移。
+Topics: [README.md](../../../README.md), [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md), [docs/software-updates.md](../../../docs/software-updates.md), [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 49 项 Rust、5 项 Python 和 7 个子场景、更新与退出前端测试通过。43 个旧版主程序预检通过。隔离安装器验证 v0.2.137、v0.26.0、v0.27.0 覆盖和空目录新装。用户实际安装及工作数据未改动，未发布。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 127: v0.26.0 原目录手动升级通过
+<!-- trellis-session: v=2 fp=dd6957053741636f -->
+
+**Date**: 2026-12-14
+**Task**: v0.26.0 原目录手动升级通过
+**Branch**: `master`
+
+### Summary
+
+用户确认原目录手动升级到 v0.27.1 正常。只读核对实际安装清单签名、231 个程序文件哈希和备份的 v0.26.0 主程序通过。未扩大到线上增量更新或历史业务数据验收。
+Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

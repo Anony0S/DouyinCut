@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 132
+- **Total Sessions**: 134
 - **Last Active**: 2026-12-15
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1381 | Active |
+| `journal-2.md` | ~1433 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 134 | 2026-12-15 | 调整 Windows 发布流程的媒体材料要求 | - | `master` |
+| 133 | 2026-12-15 | v0.28.0 签名构建及隔离安装验收 | `b03933a` | `master` |
 | 132 | 2026-12-15 | 卡片透明度与窗口背景偏好 | - | `master` |
 | 131 | 2026-12-15 | 统一应用内弹窗与开合动效 | - | `master` |
 | 130 | 2026-12-15 | 关闭输入历史与原生校验弹窗 | - | `master` |

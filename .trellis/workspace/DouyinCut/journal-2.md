@@ -1379,3 +1379,55 @@ Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
 ### Status
 
 [OK] **Completed**
+
+
+## Session 133: v0.28.0 签名构建及隔离安装验收
+<!-- trellis-session: v=2 fp=2cb9d8a6adb97bd9 -->
+
+**Date**: 2026-12-15
+**Task**: v0.28.0 签名构建及隔离安装验收
+**Branch**: `master`
+
+### Summary
+
+抖音发布卡片与外观设置对应 v0.28.0。沿用 v0.27.1 更新签名公钥，核对两份签名、完整安装包与更新包。此记录限于构建及隔离验证，随包媒体再分发材料仍标为未齐。
+Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md), [.trellis/spec/project/index.md](../../spec/project/index.md), [docs/SPEC_CHANGELOG.md](../../../docs/SPEC_CHANGELOG.md)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b03933a` | feat: 重构抖音发布卡片，统一弹窗动效并支持自定义背景和卡片透明度 |
+
+### Testing
+
+- [OK] 前端外观、抖音发布和更新检查、49 项 Rust 测试与发布相关 Python 测试通过。新装和四种旧版覆盖均核验 231 个程序文件。未验证真实客户端在线更新及重启。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 134: 调整 Windows 发布流程的媒体材料要求
+<!-- trellis-session: v=2 fp=2e10e39c8f635154 -->
+
+**Date**: 2026-12-15
+**Task**: 调整 Windows 发布流程的媒体材料要求
+**Branch**: `master`
+
+### Summary
+
+按用户确认，FFmpeg 对应源码、构建材料和许可证的核验状态单独记录，移除公开发布前必须核验齐全的项目要求。保留现有材料缺口、上游文件与哈希校验。
+Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-release.md), [docs/windows-media.md](../../../docs/windows-media.md), [docs/software-updates.md](../../../docs/software-updates.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对发布文档和运行规格，复核 v0.28.0 草稿说明及六个附件的大小和 SHA-256。
+
+### Status
+
+[OK] **Completed**

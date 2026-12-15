@@ -985,8 +985,9 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.get("/api/v1/projects")
     def projects(page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=100),
                  search: str = Query("", max_length=200),
-                 status: Literal['all', 'pending', 'processing', 'paused', 'failed', 'attention', 'completed', 'cancelled'] = 'all'):
-        return project_list(store, page, page_size, search, status)
+                 status: Literal['all', 'pending', 'processing', 'paused', 'failed', 'attention', 'completed', 'cancelled'] = 'all',
+                 sort: Literal['created', 'updated'] = 'created'):
+        return project_list(store, page, page_size, search, status, sort)
 
     @app.get("/api/v1/projects/{asset_id}")
     def get_project(asset_id: str):

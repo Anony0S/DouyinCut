@@ -1709,7 +1709,7 @@ onUnmounted(()=>{
                     </p>
                     <div class="roughcut-save-actions">
                       <button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button>
-                      <button class="secondary" :disabled="busy||!selectedPlan.clips.length" @click="savePlan">保存并重新预览</button>
+                      <button class="secondary" :disabled="busy||!planDirty||!selectedPlan.clips.length" :title="planDirty ? undefined : '当前片段暂无修改'" @click="savePlan">保存并重新预览</button>
                       <button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button>
                       <button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog"><LiveIcon name="image" />生成带封面剪映草稿</button>
                     </div>

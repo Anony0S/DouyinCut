@@ -110,8 +110,9 @@ def _pending_import_summary(job: dict, monitor_names: dict[str, str]) -> dict:
     }
 
 
-def project_list(store, page=1, page_size=24, search="", status="all"):
+def project_list(store, page=1, page_size=24, search="", status="all", sort="created"):
     search_text = search.strip()
+    order_col = "updated_at" if sort == "updated" else "created_at"
     with store.connection() as conn:
         conn.execute("BEGIN")
         has_monitors = _table_exists(conn, "live_monitors")
@@ -179,6 +180,7 @@ def project_list(store, page=1, page_size=24, search="", status="all"):
                        {monitor_name_col}
                        COALESCE(json_extract(d.body,'$.draft.product_name'),
                                 json_extract(analysis.payload,'$.product_name'),'') product_name,
+                       a.created created_at,
                        MAX(a.created,COALESCE(d.created,0),COALESCE(p.created,0),COALESCE(t.updated,0)) updated_at,
                        p.id plan_id,p.revision plan_revision,p.plan_count,c.id latest_cover_id,
                        t.has_draft has_jianying_draft,COALESCE(t.task_count,0)+COALESCE(i.n,0) task_count,
@@ -224,16 +226,16 @@ def project_list(store, page=1, page_size=24, search="", status="all"):
         total = status_counts[status]
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             WITH page AS MATERIALIZED (
                 SELECT * FROM searched
                 WHERE :status='all' OR (:status='attention' AND status IN ('failed','paused')) OR status=:status
-                ORDER BY updated_at DESC,id DESC LIMIT :size OFFSET :offset
+                ORDER BY {order_col} DESC,id DESC LIMIT :size OFFSET :offset
             )
             SELECT page.*,p.body plan_body,json_extract(c.result,'$.path') latest_cover_path
             FROM page LEFT JOIN objects p ON p.kind='plan' AND p.id=page.plan_id AND p.revision=page.plan_revision
             LEFT JOIN jobs c ON c.id=page.latest_cover_id
-            ORDER BY page.updated_at DESC,page.id DESC
+            ORDER BY page.{order_col} DESC,page.id DESC
         """, {"status": status, "size": page_size, "offset": (page - 1) * page_size}).fetchall()
         primary_ids = [r["primary_id"] for r in rows if r["status"] in ("processing", "paused", "failed")]
         primary_jobs = {}

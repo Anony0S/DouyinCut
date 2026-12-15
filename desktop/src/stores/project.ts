@@ -370,7 +370,7 @@ async function createJianyingDraft(plan: Plan, cover?: JianyingDraftCover) {
   return queued
 }
 async function savePlan() { await session.act(async()=>{
-  if(!selectedPlan.value) return
+  if(!selectedPlan.value || !planDirty.value) return
   const plan=JSON.parse(JSON.stringify(selectedPlan.value)) as Plan
   let cursor=0
   for(const clip of plan.clips){ clip.timeline_start_us=cursor; cursor+=clip.source_end_us-clip.source_start_us }

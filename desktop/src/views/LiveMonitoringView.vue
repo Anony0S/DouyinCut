@@ -25,7 +25,7 @@ import { readRoomOrder, sortRooms } from "../components/live/roomOrder";
 import LiveSessionPanel from "../components/live/LiveSessionPanel.vue";
 import LiveRecordingTimeline from "../components/live/LiveRecordingTimeline.vue";
 import LiveProductTimeline from "../components/live/LiveProductTimeline.vue";
-import { formatLiveTime, formatOffset } from "../components/live/presentation";
+import { formatOffset } from "../components/live/presentation";
 import "../styles/live-monitoring.css";
 
 const session = useSessionStore(),
@@ -461,38 +461,6 @@ onDeactivated(() => {
 
 <template>
   <section class="live-page" aria-label="直播监控工作台">
-    <div class="live-toolbar">
-      <div class="live-toolbar-title">
-        <h1 class="page-title is-mint"><LiveIcon name="radio" />直播监控</h1>
-        <span
-          :class="['badge', 'badge-soft', 'badge-sm', connected ? 'badge-success' : 'badge-warning']">
-          <span :class="['status', 'status-xs', connected ? 'status-success' : 'status-warning']"></span>
-          {{ connected ? "已连接" : "等待本地服务连接" }}
-        </span>
-        <span class="live-toolbar-note">
-          列表每 5 秒同步 · 开播状态每 20 秒检测
-        </span>
-      </div>
-      <div class="live-toolbar-actions">
-        <span v-if="updatedAt" class="live-updated">
-          更新于 {{ formatLiveTime(updatedAt, true) }}
-        </span>
-        <button
-          class="btn btn-ghost btn-sm"
-          :disabled="busy || loading"
-          @click="refresh">
-          <LiveIcon name="refresh" :class="{ 'is-spinning': loading }" />
-          刷新
-        </button>
-        <button
-          class="btn btn-primary btn-sm"
-          @click="showCreate = true">
-          <LiveIcon name="plus" />
-          添加直播间
-        </button>
-      </div>
-    </div>
-
     <dialog
       ref="createDialog"
       class="modal live-add-dialog"
@@ -560,12 +528,16 @@ onDeactivated(() => {
         :monitors="monitors"
         :selected-id="selectedMonitor?.id ?? ''"
         :loading="loading && updatedAt === null"
+        :syncing="loading"
+        :updated-at="updatedAt"
         :busy="busy"
         @select="selectMonitor"
         @open-url="openExternalUrl"
         @settings="updateSettings"
         @platform-saved="refresh"
         @record="record"
+        @refresh="refresh"
+        @create="showCreate = true"
         :on-remove="remove" />
 
       <div v-if="selectedMonitor" class="live-detail">

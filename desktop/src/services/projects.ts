@@ -1,6 +1,7 @@
 import { api, apiJson, uploadVideo, type ProjectDetail, type ProjectDraft, type ProjectPage, type Plan, type Job } from '../api'
 
-export type ProjectFilter = { page: number; search: string; status: string }
+export type ProjectSort = 'created' | 'updated'
+export type ProjectFilter = { page: number; search: string; status: string; sort?: ProjectSort }
 export type ShortFillerFilter = { max_chars: number; max_duration_ms: number }
 export type CoverReference = { id: string; url: string }
 export type JianyingDraftCover = { id: string; referenceIds: string[] }
@@ -18,7 +19,7 @@ export const projectsApi = {
     api<EditingPrompt[]>(`/settings/editing-prompts/${encodeURIComponent(id)}/default`, 'POST'),
   deleteEditingPrompt: (id: string) =>
     api<{deleted: boolean}>(`/settings/editing-prompts/${encodeURIComponent(id)}`, 'DELETE'),
-  list: (filter: ProjectFilter) => api<ProjectPage>(`/projects?${new URLSearchParams({page:String(filter.page),page_size:String(PROJECT_PAGE_SIZE),search:filter.search,status:filter.status})}`),
+  list: (filter: ProjectFilter) => api<ProjectPage>(`/projects?${new URLSearchParams({page:String(filter.page),page_size:String(PROJECT_PAGE_SIZE),search:filter.search,status:filter.status,sort:filter.sort ?? 'created'})}`),
   detail: (id: string) => api<ProjectDetail>(`/projects/${encodeURIComponent(id)}`),
   saveDraft: (id: string, draft: ProjectDraft) => api<ProjectDraft>(`/projects/${encodeURIComponent(id)}`, 'PATCH', draft),
   deleteProject: (id: string) => api<{deleted_asset_id:string;deleted_plans:number;oss_audio_retained:boolean;cleanup_pending:string[]}>(`/projects/${encodeURIComponent(id)}`, 'DELETE'),

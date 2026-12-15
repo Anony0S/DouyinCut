@@ -19,6 +19,8 @@ const props = defineProps<{
   monitors: LiveMonitor[];
   selectedId: string;
   loading: boolean;
+  syncing?: boolean;
+  updatedAt?: number | null;
   busy: boolean;
   onRemove: (monitor: LiveMonitor) => Promise<void>;
 }>();
@@ -28,6 +30,8 @@ const emit = defineEmits<{
   "platform-saved": [];
   record: [monitor: LiveMonitor, action: "start" | "stop"];
   "open-url": [url: string];
+  refresh: [];
+  create: [];
 }>();
 const search = ref(""),
   filter = ref("all");
@@ -190,6 +194,7 @@ function openSelectedRoom(event: MouseEvent) {
 // The list scrolls, so the settings popover is teleported to <body> and anchored to its
 // trigger; otherwise the scroll container would clip it.
 const settingsFor = ref<string | null>(null);
+const skipSettingsTransition = ref(false);
 const settingsPanel = ref<HTMLElement>();
 let settingsTrigger: HTMLElement | undefined;
 const anchor = ref({ top: 0, left: 0 });
@@ -252,11 +257,13 @@ const savingBinding = ref(false);
 const bindingError = ref("");
 
 async function openBinding(monitor: LiveMonitor) {
+  skipSettingsTransition.value = true;
+  closeSettings();
   bindingMonitor.value = monitor;
   bindingDraft.value = monitor.product_platform ? { ...monitor.product_platform } : null;
   bindingError.value = "";
-  closeSettings();
   await nextTick();
+  skipSettingsTransition.value = false;
   bindingDialog.value?.showModal();
 }
 
@@ -308,10 +315,37 @@ onUnmounted(closeSettings);
     class="card card-border bg-base-100 w-full live-room-list"
     aria-label="直播间列表">
     <div class="live-room-list-heading">
-      <h2>直播间</h2>
-      <span class="badge badge-ghost badge-sm" aria-live="polite">
-        {{ hasFilters ? filtered.length + " / " : "" }}{{ monitors.length }}
-      </span>
+      <div class="live-room-list-title-group">
+        <div class="live-room-list-title">
+          <h2>直播间</h2>
+          <span class="badge badge-ghost badge-sm" aria-live="polite">
+            {{ hasFilters ? filtered.length + " / " : "" }}{{ monitors.length }}
+          </span>
+        </div>
+        <span v-if="updatedAt" class="live-room-updated">
+          更新于 {{ formatLiveTime(updatedAt, true) }}
+        </span>
+      </div>
+      <div class="live-room-list-actions">
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs btn-square"
+          :disabled="busy || syncing"
+          :title="updatedAt ? `刷新列表（更新于 ${formatLiveTime(updatedAt, true)}）` : '刷新列表'"
+          aria-label="刷新"
+          @click="$emit('refresh')">
+          <LiveIcon name="refresh" :class="{ 'is-spinning': syncing }" />
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn-xs"
+          title="添加直播间"
+          aria-label="添加直播间"
+          @click="$emit('create')">
+          <LiveIcon name="plus" />
+          添加
+        </button>
+      </div>
     </div>
     <div class="live-search">
       <LiveIcon name="search" />
@@ -519,7 +553,7 @@ onUnmounted(closeSettings);
     </div>
 
     <Teleport to="body">
-      <Transition name="app-popover">
+      <Transition name="app-popover" :css="!skipSettingsTransition">
         <div
           v-if="settingsMonitor"
           ref="settingsPanel"
@@ -549,30 +583,28 @@ onUnmounted(closeSettings);
           </div>
         </div>
       </Transition>
-      <Transition name="app-modal">
-        <dialog v-if="bindingMonitor" ref="bindingDialog" class="modal" :aria-labelledby="bindingTitleId"
-          @cancel.prevent="closeBinding" @close="resetBinding">
-          <div class="modal-box max-w-sm">
-            <h2 :id="bindingTitleId" class="dialog-title">
-              <LiveIcon name="store" />{{ bindingMonitor.product_platform ? "修改绑定" : "绑定平台" }} · {{ bindingMonitor.name || "抖音直播间" }}
-            </h2>
-            <form class="pt-4" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveBinding()">
-              <fieldset :disabled="savingBinding">
-                <RoomPlatformFields v-model="bindingDraft" />
-              </fieldset>
-              <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
-              <div class="modal-action">
-                <button type="button" class="btn btn-sm" :disabled="savingBinding" @click="closeBinding">取消</button>
-                <button class="btn btn-primary btn-sm"
-                  :disabled="savingBinding || needsPlatformIp(bindingDraft)">保存绑定</button>
-              </div>
-            </form>
-          </div>
-          <form method="dialog" class="modal-backdrop" @submit.prevent="closeBinding">
-            <button :disabled="savingBinding" aria-label="关闭平台绑定弹窗">关闭</button>
+      <dialog v-if="bindingMonitor" ref="bindingDialog" class="modal" :aria-labelledby="bindingTitleId"
+        @cancel.prevent="closeBinding" @close="resetBinding">
+        <div class="modal-box max-w-sm">
+          <h2 :id="bindingTitleId" class="dialog-title">
+            <LiveIcon name="store" />{{ bindingMonitor.product_platform ? "修改绑定" : "绑定平台" }} · {{ bindingMonitor.name || "抖音直播间" }}
+          </h2>
+          <form class="pt-4" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveBinding()">
+            <fieldset :disabled="savingBinding">
+              <RoomPlatformFields v-model="bindingDraft" />
+            </fieldset>
+            <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
+            <div class="modal-action">
+              <button type="button" class="btn btn-sm" :disabled="savingBinding" @click="closeBinding">取消</button>
+              <button class="btn btn-primary btn-sm"
+                :disabled="savingBinding || needsPlatformIp(bindingDraft)">保存绑定</button>
+            </div>
           </form>
-        </dialog>
-      </Transition>
+        </div>
+        <form method="dialog" class="modal-backdrop" @submit.prevent="closeBinding">
+          <button :disabled="savingBinding" aria-label="关闭平台绑定弹窗">关闭</button>
+        </form>
+      </dialog>
     </Teleport>
   </section>
 </template>

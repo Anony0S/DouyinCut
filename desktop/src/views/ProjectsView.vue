@@ -7,7 +7,7 @@ import type { Job, PendingImportJob, ProjectPrimaryJob, VideoProject } from '../
 import { useSessionStore } from '../stores/session'
 import { useProjectsStore, projectFilter } from '../stores/projects'
 import { useJobsStore } from '../stores/jobs'
-import { PROJECT_PAGE_SIZE } from '../services/projects'
+import { PROJECT_PAGE_SIZE, type ProjectSort } from '../services/projects'
 import { kindLabels, stateLabels, updatedTime } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
@@ -29,6 +29,7 @@ const { pinned: dockPinned, drawerOpen: dockDrawerOpen, assetId: dockAssetId, li
 const searchInput = ref<HTMLInputElement>()
 const projectSearch = ref('')
 const projectStatus = ref('all')
+const projectSort = ref<ProjectSort>('created')
 const highlightedAssetId = ref<string | null>(null)
 const narrowQuery = window.matchMedia('(max-width: 1160px)')
 const narrowViewport = ref(narrowQuery.matches)
@@ -87,11 +88,17 @@ function onViewportChange(event: MediaQueryListEvent) {
 }
 
 async function filterProjects() {
-  await workspace.goProjects({ page: 1, search: projectSearch.value.trim(), status: projectStatus.value })
+  await workspace.goProjects({ page: 1, search: projectSearch.value.trim(), status: projectStatus.value, sort: projectSort.value })
 }
 
 async function selectStatus(nextStatus: string) {
   projectStatus.value = nextStatus
+  await filterProjects()
+}
+
+async function selectSort(nextSort: ProjectSort) {
+  if (projectSort.value === nextSort) return
+  projectSort.value = nextSort
   await filterProjects()
 }
 
@@ -167,6 +174,7 @@ watch(
     const filter = projectFilter(route.query)
     projectSearch.value = filter.search
     projectStatus.value = filter.status
+    projectSort.value = filter.sort ?? 'created'
     void workspace.refreshProjects(filter)
   },
   { immediate: true },
@@ -262,10 +270,32 @@ onUnmounted(() => {
                 <span class="project-chip-count">{{ chip.count }}</span>
               </button>
             </div>
-            <button v-if="hasFilters" class="btn btn-ghost btn-xs" @click="resetFilters">
-              <LiveIcon name="close" />清除筛选
-            </button>
-            <span v-else class="projects-sort-note">最近更新优先</span>
+            <div class="projects-filter-end">
+              <button v-if="hasFilters" class="btn btn-ghost btn-xs" @click="resetFilters">
+                <LiveIcon name="close" />清除筛选
+              </button>
+              <div class="projects-sort-toggle" role="group" aria-label="项目排序方式">
+                <SelectionSlider :selection="projectSort" />
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :aria-pressed="projectSort === 'created'"
+                  title="按项目添加时间倒序（最新添加在前）"
+                  @click="selectSort('created')"
+                >
+                  添加时间
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :aria-pressed="projectSort === 'updated'"
+                  title="按最近活动时间倒序（最近更新在前）"
+                  @click="selectSort('updated')"
+                >
+                  最近更新
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -434,6 +464,7 @@ onUnmounted(() => {
               v-for="project in projectPage.items"
               :key="project.id"
               :project="project"
+              :sort="projectSort"
               :busy="busy"
               :loading="projectLoading"
               :highlighted="highlightedAssetId === project.id"

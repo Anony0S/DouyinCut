@@ -1,16 +1,18 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { ProjectPage } from '../api'
-import { PROJECT_PAGE_SIZE, projectsApi, type ProjectFilter } from '../services/projects'
+import { PROJECT_PAGE_SIZE, projectsApi, type ProjectFilter, type ProjectSort } from '../services/projects'
 import { projectFilterStatusLabels } from '../presentation'
 import type { LocationQuery } from 'vue-router'
 
 export function projectFilter(query: LocationQuery): ProjectFilter {
   const rawPage = typeof query.page === 'string' ? Number(query.page) : 1
+  const sort: ProjectSort = query.sort === 'updated' ? 'updated' : 'created'
   return {
     page: Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1,
     search: typeof query.search === 'string' ? query.search.trim().slice(0, 200) : '',
     status: typeof query.status === 'string' && Object.hasOwn(projectFilterStatusLabels, query.status) ? query.status : 'all',
+    sort,
   }
 }
 export function filterQuery(filter: ProjectFilter) {
@@ -18,6 +20,7 @@ export function filterQuery(filter: ProjectFilter) {
     page: filter.page > 1 ? String(filter.page) : undefined,
     search: filter.search || undefined,
     status: filter.status !== 'all' ? filter.status : undefined,
+    sort: filter.sort === 'updated' ? 'updated' : undefined,
   }
 }
 const emptyCounts = () => ({ all: 0, processing: 0, attention: 0, paused: 0, failed: 0, pending: 0, completed: 0, cancelled: 0 })
@@ -26,7 +29,7 @@ export const useProjectsStore = defineStore('projects', () => {
     items: [], total: 0, page: 1, page_size: PROJECT_PAGE_SIZE, pages: 1,
     status_counts: emptyCounts(), pending_imports: [],
   })
-  const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all' }), loading = ref(false), error = ref('')
+  const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all', sort: 'created' }), loading = ref(false), error = ref('')
   let request = 0
   async function load(next: ProjectFilter) {
     const current = ++request; filter.value = { ...next }; loading.value = true; error.value = ''

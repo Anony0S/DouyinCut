@@ -10,7 +10,7 @@
 | --- | --- |
 | `POST /auth` | 本地会话 Cookie |
 | `GET /health` | 认证的桌面会话就绪检查，返回 status / version；处理时只返回固定状态 |
-| `GET /projects` | page（默认 1）、page_size（默认 24，最大 100）、search（匹配文件名、商品名、来源直播间）、status（`all` / `pending` / `processing` / `paused` / `failed` / `attention` / `completed` / `cancelled`）；返回 items（含来源直播间、最新封面 ID、方案数、草稿标记、任务数与 `primary_job`）/ total / page / page_size / pages / `status_counts` / `pending_imports` |
+| `GET /projects` | page（默认 1）、page_size（默认 24，最大 100）、search（匹配文件名、商品名、来源直播间）、status（`all` / `pending` / `processing` / `paused` / `failed` / `attention` / `completed` / `cancelled`）、sort（`created` 默认按添加时间倒序 / `updated` 按最近更新倒序）；返回 items（含 `created_at`、`updated_at`、来源直播间、最新封面 ID、方案数、草稿标记、任务数与 `primary_job`）/ total / page / page_size / pages / `status_counts` / `pending_imports` |
 | `GET /projects/{asset_id}` | 当前视频、资料草稿、同源方案 / 候选 / 产物 / 相关任务及最新分析。同源方案返回各自最新修订，按首次创建时间和方案 ID 倒序排列 |
 | `PATCH /projects/{asset_id}` | 保存 product_name、prompt_id、prompt_name、instructions、supplement（可选本视频补充要求，最多 1000 字符）、target_duration_us（15000000–120000000，默认 60000000）、duration_tolerance_us（0–30000000，默认 15000000） |
 | `DELETE /projects/{asset_id}` | 删除项目及本地专属数据；活动任务时拒绝，OSS 临时音频保留 |
@@ -110,7 +110,7 @@
 | 路径 | 页面 | 说明 |
 | --- | --- | --- |
 | `#/`、未知路径 | 默认入口 | 跳转 `#/live-monitoring`；已知页面直接链接按对应路由打开 |
-| `#/projects` | 视频项目 | 等高卡片网格（含内嵌任务控制）与右侧双态任务栏（抽屉 / 固定分栏）；`page`、`search`、`status` 作为可恢复的查询参数 |
+| `#/projects` | 视频项目 | 等高卡片网格（含内嵌任务控制）与右侧双态任务栏（抽屉 / 固定分栏）；`page`、`search`、`status`、`sort` 作为可恢复的查询参数 |
 | `#/projects/{asset_id}/edit` | 素材与粗剪 | 只加载当前源视频及其关联方案、产物、候选和任务 |
 | `#/live-monitoring` | 直播监控 | 管理抖音直播间，查看检测状态、录制场次、商品讲解区间及商品视频片段。切换路由时在应用内保留[直播监控页状态](live-monitoring.md#页面) |
 | `#/publish` | 抖音发布 | 多账号创作者窗口入口、剪映成片导出目录扫描、按草稿名反查商品/主播/封面及发布状态管理 |

@@ -37,7 +37,8 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([len(p['items']) for p in (first, second, third)], [24, 24, 7])
         self.assertEqual(len({r['id'] for p in (first, second, third) for r in p['items']}), 55)
         save_draft(self.store, 'video-00', ProjectDraft(product_name='奶黄千层'))
-        self.assertEqual(project_list(self.store)['items'][0]['id'], 'video-00')
+        self.assertEqual(project_list(self.store)['items'][0]['id'], 'video-54')
+        self.assertEqual(project_list(self.store, sort='updated')['items'][0]['id'], 'video-00')
         found = project_list(self.store, search='奶黄')
         self.assertEqual([r['id'] for r in found['items']], ['video-00'])
         self.assertEqual(project_list(self.store, search='VIDEO-01')['total'], 1)
@@ -311,7 +312,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/v1/projects').status_code, 401)
         self.assertEqual(self.client.get('/api/v1/projects/a').status_code, 401)
         self.assertEqual(self.client.patch('/api/v1/projects/a', json={}).status_code, 401)
-        for query in ('page=0', 'page_size=101', 'status=bad'):
+        for query in ('page=0', 'page_size=101', 'status=bad', 'sort=bad'):
             self.assertEqual(self.client.get('/api/v1/projects?' + query, headers=self.headers).status_code, 422)
         saved = self.client.patch('/api/v1/projects/a', headers=self.headers,
                                   json={'product_name': '测试商品', 'instructions': '去掉价格'})

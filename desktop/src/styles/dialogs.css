@@ -19,10 +19,23 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   border: 0;
-  background: var(--overlay-scrim);
-  backdrop-filter: blur(3px);
+  background: transparent;
+  backdrop-filter: none;
   color: var(--text);
   transition: none;
+}
+.modal:is([open], .modal-open) {
+  background: transparent;
+  transition: none;
+}
+.modal::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
 }
 .modal > .modal-backdrop {
   position: absolute;
@@ -106,33 +119,27 @@
 .modal-box .prompt-markdown { border-radius: 10px; }
 
 /* Explicitly reset daisyUI's initial opacity, scale and independent translate.
-   Keep native dialogs in the top layer until the close transition finishes. */
+   Keep the backdrop blur immediate on its own ::before layer (no opacity/backdrop
+   transition on .modal), and animate only the dialog panel (.modal-box) from frame 1. */
 .modal:is([open], .modal-open), .modal > .modal-box { opacity: 1; }
-.modal:not([open], .modal-open), .modal.app-modal-enter-from, .modal.app-modal-leave-to {
-  opacity: 0;
-}
+.modal:not([open], .modal-open) { opacity: 0; }
 .modal.app-modal-leave-active, .app-popover-leave-active { pointer-events: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .modal {
-    transition: opacity var(--overlay-leave) ease-in, visibility 0s linear var(--overlay-leave),
-      overlay var(--overlay-leave) allow-discrete;
+@keyframes app-modal-box-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(.985);
   }
-  .modal > .modal-box {
-    transform: translateY(8px) scale(.985);
-    transition: transform var(--overlay-leave) ease-in;
-  }
-  .modal:is([open], .modal-open):not(.app-modal-leave-active) {
-    transition: opacity var(--overlay-enter) ease-out;
-  }
-  .modal:is([open], .modal-open):not(.app-modal-enter-from, .app-modal-leave-to) > .modal-box {
+  to {
+    opacity: 1;
     transform: none;
-    transition: transform var(--overlay-enter) var(--overlay-ease);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .modal:is([open], .modal-open) > .modal-box {
+    animation: app-modal-box-enter 160ms var(--overlay-ease) both;
   }
   @starting-style {
-    dialog.modal[open] { opacity: 0; }
-    dialog.modal[open]:not(.app-modal-enter-from, .app-modal-leave-to) > .modal-box {
-      transform: translateY(10px) scale(.985);
-    }
+    .modal:is([open], .modal-open) { opacity: 1; }
   }
   .app-popover-enter-active { transition: opacity 150ms ease-out, transform 150ms var(--overlay-ease); }
   .app-popover-leave-active { transition: opacity 110ms ease-in, transform 110ms ease-in; }

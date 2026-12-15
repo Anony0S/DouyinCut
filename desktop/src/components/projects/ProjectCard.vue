@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { duration, seconds, type ProjectPrimaryJob, type VideoProject } from '../../api'
 import { kindLabels, projectStatusLabels, stateLabels, updatedTime } from '../../presentation'
+import type { ProjectSort } from '../../services/projects'
 import ConfirmPopover from '../ConfirmPopover.vue'
 import JobErrorDetails from '../JobErrorDetails.vue'
 import LiveIcon from '../live/LiveIcon.vue'
 
 const props = defineProps<{
   project: VideoProject
+  sort?: ProjectSort
   busy: boolean
   loading: boolean
   highlighted: boolean
@@ -100,6 +102,21 @@ const idleSummary = computed(() => {
   }
   if (props.project.status === 'cancelled') return '上次任务已取消，可重新开始粗剪'
   return '已导入素材 · 尚未开始 ASR 粗剪'
+})
+
+const displayTime = computed(() =>
+  props.sort === 'updated'
+    ? props.project.updated_at
+    : (props.project.created_at ?? props.project.updated_at),
+)
+
+const displayTimeTitle = computed(() => {
+  const created = props.project.created_at ?? props.project.updated_at
+  const parts = [`添加于 ${updatedTime(created)}`]
+  if (props.project.updated_at && props.project.updated_at !== created) {
+    parts.push(`最近更新 ${updatedTime(props.project.updated_at)}`)
+  }
+  return parts.join(' · ')
 })
 
 function onCardClick() {
@@ -291,7 +308,7 @@ function onCardClick() {
 
     <div class="project-card-foot" @click.stop>
       <div class="project-card-foot-meta">
-        <time :datetime="new Date(project.updated_at * 1000).toISOString()">{{ updatedTime(project.updated_at) }}</time>
+        <time :datetime="new Date(displayTime * 1000).toISOString()" :title="displayTimeTitle">{{ updatedTime(displayTime) }}</time>
         <button
           type="button"
           class="project-task-count-btn"

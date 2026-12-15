@@ -387,8 +387,12 @@ async function verifyEditingControls() {
     assert.deepEqual(all(root, el => /^删除方案 \d/.test(el.props['data-confirm-title']))
       .map(el => el.props['data-confirm-title']), ['删除方案 2（修订 1）？', `删除方案 1（修订 ${oldPlan.revision}）？`])
     project.selectedPlan = copy(oldPlan)
+    await settle()
+    const savePlanBtn = () => all(root, el => el.type === 'button' && text(el).trim() === '保存并重新预览')[0]
+    assert.equal(savePlanBtn().props.disabled, true, 'Save & preview button stays disabled when plan has no unsaved edits')
     project.selectedPlan.clips[0].source_end_us += 1
     await settle()
+    assert.equal(savePlanBtn().props.disabled, false, 'Save & preview button enables once clips are modified')
     const switchDialog = all(root, el => el.props['aria-labelledby'] === 'switch-plan-title')[0]
     const chooseNewPlan = () => all(planRows[0], el => el.type === 'button')[0].props.onClick()
     chooseNewPlan()

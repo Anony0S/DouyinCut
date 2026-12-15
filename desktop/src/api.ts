@@ -15,7 +15,7 @@ export type CloudConfig = { region: 'cn'; base_url: string; planner_model: strin
 
 export type ProjectDraft = { product_name: string; prompt_id?: string | null; prompt_name?: string; instructions: string; supplement?: string; target_duration_us: number; duration_tolerance_us: number }
 export type VideoProject = {
-  id: string; name: string; product_name: string; duration_us: number; width: number; height: number; status: string; updated_at: number;
+  id: string; name: string; product_name: string; duration_us: number; width: number; height: number; status: string; created_at: number; updated_at: number;
   plan_id: string | null; output_duration_us: number | null;
   source_monitor_id: string | null; source_monitor_name: string | null;
   latest_cover_id: string | null; plan_count: number; latest_plan_prompt_name: string;

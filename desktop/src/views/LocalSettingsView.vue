@@ -170,7 +170,7 @@ async function openWorkDirectory() {
             </div>
             <div class="min-w-0">
               <h2>外观与显示</h2>
-              <p>主题、主题色与缩放同步应用于主窗口、星动力商品窗口及独立弹窗，更改后即时生效。</p>
+              <p>更改主题、背景和卡片透明度后，主窗口与应用内独立窗口同步更新。</p>
             </div>
           </div>
         </div>
@@ -270,29 +270,32 @@ async function openWorkDirectory() {
       </section>
     </div>
 
-    <div v-if="dialog" class="modal modal-open local-settings-dialog" role="presentation">
-      <section
-        class="modal-box"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="local-settings-dialog-title"
-        aria-describedby="local-settings-dialog-message">
-        <h2 id="local-settings-dialog-title">{{ dialog.title }}</h2>
-        <p id="local-settings-dialog-message">{{ dialog.message }}</p>
-        <div class="modal-action">
-          <button v-if="dialog.action" class="btn btn-ghost" type="button" :disabled="dialogBusy" @click="closeDialog">取消</button>
-          <button
-            v-if="dialog.action"
-            class="btn btn-error"
-            type="button"
-            data-autofocus
-            :disabled="dialogBusy"
-            @click="runDialogAction">{{ dialogBusy ? "处理中…" : "确认" }}</button>
-          <button v-else class="btn btn-primary" type="button" data-autofocus @click="closeDialog">知道了</button>
-        </div>
-      </section>
-      <button class="modal-backdrop" type="button" aria-label="关闭提示" @click="closeDialog"></button>
-    </div>
+    <Transition name="app-modal">
+      <div v-if="dialog" class="modal modal-open local-settings-dialog" role="presentation">
+        <section
+          class="modal-box"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="local-settings-dialog-title"
+          aria-describedby="local-settings-dialog-message">
+          <h2 id="local-settings-dialog-title" class="dialog-title" :class="{ 'is-danger': dialog.kind !== 'info' }">
+            <LiveIcon :name="dialog.kind === 'info' ? 'check' : 'alert'" />{{ dialog.title }}</h2>
+          <p id="local-settings-dialog-message" class="dialog-description">{{ dialog.message }}</p>
+          <div class="modal-action">
+            <button v-if="dialog.action" class="btn btn-ghost" type="button" :disabled="dialogBusy" @click="closeDialog">取消</button>
+            <button
+              v-if="dialog.action"
+              class="btn btn-error"
+              type="button"
+              data-autofocus
+              :disabled="dialogBusy"
+              @click="runDialogAction">{{ dialogBusy ? "处理中…" : "确认" }}</button>
+            <button v-else class="btn btn-primary" type="button" data-autofocus @click="closeDialog">知道了</button>
+          </div>
+        </section>
+        <button class="modal-backdrop" type="button" aria-label="关闭提示" @click="closeDialog"></button>
+      </div>
+    </Transition>
   </section>
 </template>
 
@@ -413,20 +416,6 @@ async function openWorkDirectory() {
 
 .local-settings-dialog .modal-box {
   max-width: 480px;
-}
-
-.local-settings-dialog .modal-box h2 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.local-settings-dialog .modal-box p {
-  margin: 12px 0 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 680px) {

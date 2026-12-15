@@ -633,8 +633,12 @@ const listenerNote = computed(() => {
         </div>
       </section>
     </div>
-    <ProductSearchDialog v-if="queryProductName" :keyword="queryProductName" :monitor-id="monitorId"
-      @searched="$emit('product-searched')"
-      @close="queryProductName = ''" />
+    <Teleport to="body">
+      <Transition name="app-modal">
+        <ProductSearchDialog v-if="queryProductName" :keyword="queryProductName" :monitor-id="monitorId"
+          @searched="$emit('product-searched')"
+          @close="queryProductName = ''" />
+      </Transition>
+    </Teleport>
   </div>
 </template>

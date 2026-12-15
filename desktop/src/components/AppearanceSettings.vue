@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from "vue";
 import { DEFAULT_ACCENT, normalizeAccent } from "../accent";
 import {
   accent, appearance, appearanceReady, activityPreferences,
+  defaultSurface, gradients, maxTransparency, previewTransparency, setSurface, surfacePreferences,
   setAccent, setAppearance, setActivityOption, setFloatingOpacity, type Appearance,
 } from "../appearance";
 import { useWindowPreferences } from "../composables/useWindowPreferences";
@@ -70,6 +71,13 @@ const resettingFloating = ref(false);
 const floatingResetDone = ref(false);
 let floatingResetTimer: number | undefined;
 const opacity = ref(activityPreferences.value.floatingOpacity);
+const transparency = ref(surfacePreferences.value.transparency);
+watch(() => surfacePreferences.value.transparency, value => { transparency.value = value; });
+
+function previewCards(event: Event) {
+  transparency.value = (event.target as HTMLInputElement).valueAsNumber;
+  previewTransparency(transparency.value);
+}
 const hiddenUntil = ref(0);
 let snoozeTimer: number | undefined;
 
@@ -97,6 +105,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  previewTransparency(surfacePreferences.value.transparency);
   window.clearTimeout(floatingResetTimer);
   window.clearTimeout(snoozeTimer);
   window.removeEventListener("focus", refreshSnooze);
@@ -189,6 +198,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
             </span>
             <input
               v-model="draft"
+              autocomplete="off"
               class="accent-hex"
               aria-label="主题色十六进制值"
               :aria-invalid="invalid"
@@ -212,6 +222,43 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
           </button>
           <span v-if="invalid" class="accent-error" role="alert">请输入六位十六进制色值，如 #2563EB</span>
         </div>
+      </div>
+    </li>
+
+    <li class="list-row">
+      <div class="local-setting-copy">
+        <h3 id="gradient-label">窗口背景</h3>
+        <p>选择渐变或纯色背景，随深浅主题切换。</p>
+      </div>
+      <div class="local-setting-actions">
+        <button class="btn btn-sm btn-ghost surface-reset" type="button"
+          :disabled="!appearanceReady || (surfacePreferences.gradient === defaultSurface.gradient && transparency === defaultSurface.transparency)"
+          @click="setSurface(defaultSurface)">恢复背景和透明度</button>
+      </div>
+      <fieldset class="local-setting-extra gradient-options" aria-labelledby="gradient-label" :disabled="!appearanceReady">
+        <label v-for="item in gradients" :key="item.value" class="gradient-choice">
+          <input class="gradient-radio" type="radio" name="window-gradient" :value="item.value"
+            :checked="surfacePreferences.gradient === item.value" @change="setSurface({ gradient: item.value })" />
+          <span class="canvas-swatch" :data-gradient="item.value" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m3.5 8 3 3 6-6" />
+            </svg>
+          </span>
+          {{ item.label }}
+        </label>
+      </fieldset>
+    </li>
+
+    <li class="list-row">
+      <div class="local-setting-copy">
+        <h3 id="card-transparency-label">卡片透明度</h3>
+        <p>数值越高，背景越明显。文字和按钮保持清晰。</p>
+      </div>
+      <div class="local-setting-actions card-transparency">
+        <input id="card-transparency" aria-labelledby="card-transparency-label" class="range range-primary range-xs" type="range"
+          min="0" :max="maxTransparency" step="1" :value="transparency" :aria-valuetext="transparency + '%'"
+          :disabled="!appearanceReady" @input="previewCards" @change="setSurface({ transparency })" />
+        <output for="card-transparency">{{ transparency }}%</output>
       </div>
     </li>
 
@@ -309,6 +356,69 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 </template>
 
 <style scoped>
+.gradient-options {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0;
+  border: 0;
+}
+.gradient-choice {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.gradient-radio {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+.canvas-swatch {
+  height: 56px;
+  border-radius: 10px;
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--sidebar-border);
+}
+.gradient-choice:hover .canvas-swatch { box-shadow: inset 0 0 0 1px var(--accent-border); }
+.gradient-choice:has(:checked) { color: var(--accent-ink); font-weight: 600; }
+.gradient-choice :checked + .canvas-swatch { box-shadow: inset 0 0 0 2px var(--accent); }
+.gradient-choice :focus-visible + .canvas-swatch { outline: 2px solid var(--accent); outline-offset: 3px; }
+.canvas-swatch svg {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 17px;
+  height: 17px;
+  padding: 2px;
+  border-radius: 50%;
+  color: var(--color-primary-content);
+  background: var(--accent);
+}
+.gradient-choice :checked + .canvas-swatch svg { display: block; }
+.surface-reset { color: var(--accent-ink); font-size: 12px; }
+.card-transparency { width: clamp(190px, 27vw, 342px); }
+.card-transparency .range { flex: 1; min-width: 0; }
+.card-transparency output {
+  width: 44px;
+  text-align: right;
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+@media (max-width: 620px) {
+  .gradient-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 .activity-extra {
   display: grid;
   gap: 12px;

@@ -118,7 +118,7 @@
 | `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题、主题色和窗口偏好 |
 | `#/logs` | 运行日志 | 查看、搜索、跟随和清理应用运行日志、直播录制日志与任务日志 |
 
-本地设置的外观偏好通过 Tauri 命令读写。`get_appearance_preference` 返回 `{ appearance, accent }`，`set_appearance_preference` 接收同名参数。模式为 `system`、`light` 或 `dark`，主题色为 `#RRGGBB`，写入前校验并统一小写。保存后其他应用内 WebView 收到 `douyincut-appearance-change` 事件，`detail` 携带上述两个字段。外部登录页仅同步原生窗口深浅主题。
+本地设置的外观偏好通过 Tauri 命令读写。`get_appearance_preference` 返回 `{ appearance, accent, activity, surface }`，`set_appearance_preference` 接收同名参数。模式为 `system`、`light` 或 `dark`，主题色为 `#RRGGBB`，写入前校验并统一小写。`surface` 包含 `gradient`（`classic`、`lagoon`、`lilac`、`peach`、`meadow`、`plain`）和 `transparency`（0–60 的整数百分比）。旧配置缺少 `surface` 时使用 `classic` 和 28。`activity` 字段见[设置与日志](settings.md)。保存后其他应用内 WebView 收到 `douyincut-appearance-change` 事件，`detail` 携带上述四个字段。外部登录页仅同步原生窗口深浅主题。
 
 主工作台通过 Tauri 命令 `main_window_content_size` 读取原生客户区的物理像素尺寸 `[width, height]`。窗口隐藏、最小化或尺寸为零时返回 `null`。前端按设备像素比换算后校验视口尺寸。Windows 托盘收起前发送 `douyincut-window-hiding`，从托盘或单实例唤回隐藏或最小化的窗口后发送 `douyincut-window-restored`。两者均是窗口内的 DOM 事件。
 

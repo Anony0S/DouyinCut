@@ -132,7 +132,11 @@ onUnmounted(() => { disposed = true })
       </div>
     </div>
 
-    <XingdongliLoginDialog v-if="showLogin" :cooldown-until="cooldownUntil" @close="showLogin = false"
-      @code-sent="cooldownUntil = $event" @logged-in="loggedIn" />
+    <Teleport to="body">
+      <Transition name="app-modal">
+        <XingdongliLoginDialog v-if="showLogin" :cooldown-until="cooldownUntil" @close="showLogin = false"
+          @code-sent="cooldownUntil = $event" @logged-in="loggedIn" />
+      </Transition>
+    </Teleport>
   </div>
 </template>

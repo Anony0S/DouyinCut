@@ -33,7 +33,8 @@ function load(file) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   new Function('require', 'module', 'exports', code)(name => {
-    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {}, vModelSelect: {}, vShow }
+    // The in-memory renderer has no DOM classList or CSS transition events.
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelCheckbox: {}, vModelSelect: {}, vShow }
     if (name === 'vue-router') return router
     if (!name.startsWith('.')) return require(name)
     const dep = path.resolve(path.dirname(file), name)
@@ -503,19 +504,25 @@ async function verifyAssistantSidebar() {
 }
 
 async function verifyMainPublishList() {
+  const data = makeOverview()
+  data.accounts.push({ ...data.accounts[0], id: 'second', name: '备用账号', monitor_ids: [], monitor_names: [] })
+  data.folders.push({ ...data.folders[0], id: 'missing', name: '离线目录', exists: false })
+  data.videos[3].matched_account_id = null
   const copied = []
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: { writeText: async value => copied.push(value) },
   })
   respond = url => {
-    if (url.endsWith('/publish/overview')) return makeOverview()
+    if (url.endsWith('/publish/overview')) return data
+    if (url.endsWith('/publish/videos/status')) return {}
     throw new Error(`Unexpected request ${url}`)
   }
 
   const mounted = await mount('views/DouyinPublishView.vue')
   try {
-    const rows = all(mounted.root, el => el.type === 'li' && el.props.class === 'publish-video-row')
+    const cards = () => all(mounted.root, el => el.type === 'li' && el.props.class === 'video-card')
+    const rows = cards()
     assert.equal(rows.length, 4)
     assert.ok(text(rows[0]).includes('商品链接：'))
     assert.ok(text(rows[1]).includes('9988776655'))
@@ -532,6 +539,53 @@ async function verifyMainPublishList() {
     await click(copyIdBtn)
     assert.equal(copied.at(-1), '9988776655')
     assert.ok(mounted.session.message.includes('已复制商品 ID'))
+
+    const { root } = mounted
+    const tab = label => all(root, el => el.type === 'button' && text(el).trim().startsWith(label))[0]
+    await click(tab('未匹配账号'))
+    assert.equal(cards().length, 1)
+    assert.ok(text(cards()[0]).includes('plain.mp4'))
+    await click(tab('全部账号'))
+    const search = all(root, el => el.props['aria-label'] === '搜索成片')[0]
+    search.props['onUpdate:modelValue']('9988776655')
+    await settle()
+    assert.equal(cards().length, 1)
+    search.props['onUpdate:modelValue']('')
+    await settle()
+    await click(button(cards()[0], '更多操作'))
+    assert.ok(button(root, '查看项目'))
+    await click(button(root, '复制视频路径'))
+    assert.equal(copied.at(-1), data.videos[0].path)
+    const select = all(cards()[0], el => el.type === 'select')[0]
+    const target = { value: 'second' }
+    select.props.onChange({ target })
+    await settle()
+    assert.equal(target.value, 'acc_main')
+    await click(button(root, '确认切换'))
+    await click(tab('备用账号'))
+    assert.equal(cards().length, 1)
+    const before = calls.length
+    await click(button(cards()[0], '标记已发布'))
+    assert.equal(calls.length, before)
+    await click(button(body, '确认已发布'))
+    assert.deepEqual(calls[before].body, { path: data.videos[0].path, status: 'published', account_id: 'second' })
+    await click(button(root, '发布设置'))
+    assert.ok(button(root, '添加账号'))
+    await click(tab('导出目录'))
+    assert.ok(button(root, '添加目录'))
+    await click(button(root, '关闭设置'))
+    await click(button(root, '检查目录'))
+    assert.ok(text(root).includes('离线目录'))
+    await click(button(root, '添加目录'))
+    assert.ok(button(root, '选择目录'))
+    await click(button(root, '关闭设置'))
+    data.accounts = []
+    data.folders = []
+    data.videos = []
+    await click(button(root, '刷新扫描'))
+    assert.ok(text(root).includes('准备好第一条成片'))
+    await click(button(root, '添加账号'))
+    assert.ok(text(root).includes('账号备注名'))
   } finally {
     mounted.app.unmount()
     delete navigator.clipboard
@@ -555,7 +609,7 @@ async function main() {
     await verifyAssistantSidebar()
     await verifyMainPublishList()
     assert.ok(calls.every(call => call.url.startsWith('/api/v1/')), 'All publish requests stay on authenticated local API')
-    console.log('Publish assistant UI checks passed: cart info copy, AI title generation/refresh/error, full-text formatting, and main publish list product ID copy.')
+    console.log('Publish UI checks passed: cards, filters, confirmations, settings, onboarding, product links and title suggestions.')
   } finally {
     global.fetch = originalFetch
     global.window = originalWindow

@@ -504,7 +504,7 @@ async function resetToAuto() {
         </div>
       </template>
 
-      <form v-if="editing" class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center" @submit.prevent="submitManualEdit">
+      <form v-if="editing" class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center" autocomplete="off" @submit.prevent="submitManualEdit">
         <input
           ref="inputEl"
           v-model="draftInput"
@@ -699,7 +699,7 @@ async function resetToAuto() {
         </div>
 
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-base-100 px-3.5 py-3">
+          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-[var(--card-bg)] px-3.5 py-3">
             <div class="flex items-center justify-between gap-2">
               <label for="jy-subtitle-border-enabled" class="m-0 text-xs font-semibold text-base-content">文字描边</label>
               <input
@@ -748,7 +748,7 @@ async function resetToAuto() {
             </p>
           </div>
 
-          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-base-100 px-3.5 py-3">
+          <div class="flex flex-col gap-2.5 rounded-[9px] border border-[var(--app-border)] bg-[var(--card-bg)] px-3.5 py-3">
             <div class="flex items-center justify-between gap-2">
               <label for="jy-subtitle-bg-enabled" class="m-0 text-xs font-semibold text-base-content">背景底色</label>
               <input
@@ -817,7 +817,8 @@ async function resetToAuto() {
   padding: 10px 12px;
   border: 1px solid var(--app-border);
   border-radius: 9px;
-  background: var(--color-base-100);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
 }
 
 .subtitle-val-pill {

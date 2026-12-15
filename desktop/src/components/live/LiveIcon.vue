@@ -1,6 +1,8 @@
 <script setup lang="ts">
 defineProps<{ name: string }>()
 const paths: Record<string, string> = {
+  person: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-1q0-6 8-6t8 6v1',
+  more: 'M4 12h.1 M12 12h.1 M20 12h.1',
   rooms: 'M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v5H3z M14 15h7v5h-7z',
   radio: 'M5 4a11 11 0 0 0 0 16 M19 4a11 11 0 0 1 0 16 M8 7a7 7 0 0 0 0 10 M16 7a7 7 0 0 1 0 10 M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
   record: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',

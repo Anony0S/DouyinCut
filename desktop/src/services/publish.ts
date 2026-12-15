@@ -75,6 +75,11 @@ export function formatTitleSuggestionFullText(suggestion: PublishTitleSuggestion
   return title ? `${title} ${tags.join(' ')}` : tags.join(' ')
 }
 
+export function formatPublishDuration(us: number): string {
+  const seconds = Math.max(0, Math.round(us / 1_000_000))
+  return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+}
+
 export type PublishVideo = {
   file_key: string
   path: string

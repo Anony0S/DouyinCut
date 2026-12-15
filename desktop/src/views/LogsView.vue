@@ -503,6 +503,7 @@ onDeactivated(() => {
             <LiveIcon name="search" class="logs-explorer-search-icon" />
             <input
               v-model="fileQuery"
+              autocomplete="off"
               class="logs-explorer-search"
               type="text"
               aria-label="筛选日志文件"
@@ -708,6 +709,7 @@ onDeactivated(() => {
               ref="searchInput"
               v-model="search"
               class="logs-search-input"
+              autocomplete="off"
               type="search"
               aria-label="搜索日志内容"
               placeholder="搜索当前日志（不区分大小写）…"
@@ -953,7 +955,7 @@ onDeactivated(() => {
   --logs-info-bg: color-mix(in oklab, var(--color-primary) 11%, transparent);
   --logs-ok-fg: color-mix(in oklab, var(--color-success) 82%, var(--color-base-content));
   --logs-ok-bg: color-mix(in oklab, var(--color-success) 13%, transparent);
-  --logs-stream-bg: color-mix(in oklab, var(--color-base-100) 84%, var(--color-base-200));
+  --logs-stream-bg: color-mix(in srgb, var(--color-base-200) 16%, transparent);
 
   display: flex;
   flex: 1;
@@ -1106,7 +1108,7 @@ onDeactivated(() => {
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--app-border);
-  background: var(--surface-soft);
+  background: color-mix(in srgb, var(--color-base-200) 36%, transparent);
 }
 
 .logs-explorer-top {
@@ -1116,7 +1118,7 @@ onDeactivated(() => {
   gap: 8px;
   padding: 10px 10px 8px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--color-base-100);
+  background: transparent;
 }
 
 .logs-cat-segment,
@@ -1433,7 +1435,7 @@ onDeactivated(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--color-base-100);
+  background: transparent;
 }
 
 /* Tier 1: File Identity & Primary Actions */
@@ -1446,7 +1448,7 @@ onDeactivated(() => {
   gap: 8px 12px;
   padding: 9px 16px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--color-base-100);
+  background: transparent;
 }
 
 .logs-filebar-identity {
@@ -2145,7 +2147,11 @@ onDeactivated(() => {
   }
 
   .logs-files {
-    display: none;
+    background: var(--surface-soft);
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(-8px);
     position: absolute;
     inset: 0 0 auto 0;
     z-index: 25;
@@ -2156,7 +2162,18 @@ onDeactivated(() => {
   }
 
   .logs-body.is-mobile-open .logs-files {
-    display: flex;
+    visibility: visible;
+    pointer-events: auto;
+    opacity: 1;
+    transform: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .logs-files {
+      transition: opacity var(--overlay-leave), transform var(--overlay-leave), visibility 0s var(--overlay-leave);
+    }
+    .logs-body.is-mobile-open .logs-files {
+      transition: opacity var(--overlay-enter), transform var(--overlay-enter) var(--overlay-ease);
+    }
   }
 
   .logs-logger,

@@ -17,6 +17,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build",
     "test:appearance": "node scripts/verify-appearance.cjs",
+    "test:publish": "node scripts/verify-publish-assistant.cjs",
     "test:titlebar": "node scripts/verify-titlebar.cjs",
     "test:activity": "node scripts/verify-activity.cjs",
     "test:window-preferences": "node scripts/verify-window-preferences.cjs",

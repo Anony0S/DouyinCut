@@ -343,36 +343,41 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
         </button>
       </div>
     </div>
-    <div v-if="exitPrompt" class="modal modal-open exit-modal" role="presentation">
-      <section class="modal-box" role="dialog" aria-modal="true" aria-labelledby="exit-title" aria-describedby="exit-description">
-        <h2 id="exit-title">{{ exitPrompt==='drafts'?'有未保存的修改':exitPrompt==='update'?'退出并安装更新？':activeCloudJobs?'退出并暂停当前任务？':'退出并暂停本地任务？' }}</h2>
-        <p id="exit-description" v-if="exitPrompt==='drafts'">当前项目、片段方案或设置中有未保存内容。可以返回保存，或明确放弃这些修改后退出。</p>
-        <template v-else-if="exitPrompt==='update'">
-          <p id="exit-description">应用将安全退出并自动覆盖安装新版本，安装完成后将自动重新打开应用。项目数据、原始视频和云端连接设置会保留。</p>
-          <p v-if="updateActiveJobs">当前有 {{ updateActiveJobs }} 项后台任务。退出会暂停本地工作并中断本机等待；未完成的云端请求重新打开后可能直接重发，产生额外费用。</p>
-        </template>
-        <template v-else>
-          <p v-if="activeLocalJobs">当前有 {{ activeLocalJobs }} 项本地导入、预览或导出工作。退出后会在安全检查点暂停，重新打开应用后可手动恢复。</p>
-          <p v-if="activeCloudJobs" id="exit-description">当前有 {{ activeCloudJobs }} 项后台分析任务。退出会中断本机等待，但不等于撤销已到达云端的请求；重新打开后会直接重发未完成阶段，可能重复执行并产生费用。</p>
-          <p v-else id="exit-description">退出后本地任务会在安全检查点暂停，重新打开应用后可手动恢复。</p>
-        </template>
-        <div class="modal-action">
-          <button v-if="exitPrompt==='drafts'" class="btn btn-primary" autofocus @click="returnToSave">返回保存</button>
-          <button v-else class="btn" @click="cancelExit">继续使用</button>
-          <button v-if="exitPrompt==='drafts' && exitIntent==='update'" class="btn btn-error" @click="continueExit">放弃并继续更新</button>
-          <button v-else-if="exitPrompt==='drafts'" class="btn btn-error" @click="continueExit">放弃并退出</button>
-          <button v-else-if="exitPrompt==='update'" class="btn btn-primary" @click="beginExit">退出并安装</button>
-          <button v-else class="btn btn-error" @click="beginExit">退出并暂停</button>
-        </div>
-        <p v-if="exitPrompt==='drafts'" class="hint">选择“返回保存”不会自动保存或清除草稿。</p>
-      </section>
-    </div>
-    <div v-if="exiting" class="modal modal-open exit-modal" role="status" aria-live="polite">
-      <section class="modal-box exit-progress">
-        <span class="loading loading-spinner loading-md" aria-hidden="true"></span>
-        <h2>正在安全退出</h2>
-        <p>正在暂停本地任务并关闭应用自己的后台进程。</p>
-      </section>
-    </div>
+    <Transition name="app-modal">
+      <div v-if="exitPrompt" class="modal modal-open exit-modal" role="presentation">
+        <section class="modal-box" role="dialog" aria-modal="true" aria-labelledby="exit-title" aria-describedby="exit-description">
+          <h2 id="exit-title" class="dialog-title" :class="{ 'is-danger': exitPrompt !== 'update' }">
+            <LiveIcon :name="exitPrompt === 'update' ? 'refresh' : 'alert'" />{{ exitPrompt==='drafts'?'有未保存的修改':exitPrompt==='update'?'退出并安装更新？':activeCloudJobs?'退出并暂停当前任务？':'退出并暂停本地任务？' }}</h2>
+          <p id="exit-description" v-if="exitPrompt==='drafts'">当前项目、片段方案或设置中有未保存内容。可以返回保存，或明确放弃这些修改后退出。</p>
+          <template v-else-if="exitPrompt==='update'">
+            <p id="exit-description">应用将安全退出并自动覆盖安装新版本，安装完成后将自动重新打开应用。项目数据、原始视频和云端连接设置会保留。</p>
+            <p v-if="updateActiveJobs">当前有 {{ updateActiveJobs }} 项后台任务。退出会暂停本地工作并中断本机等待；未完成的云端请求重新打开后可能直接重发，产生额外费用。</p>
+          </template>
+          <template v-else>
+            <p v-if="activeLocalJobs">当前有 {{ activeLocalJobs }} 项本地导入、预览或导出工作。退出后会在安全检查点暂停，重新打开应用后可手动恢复。</p>
+            <p v-if="activeCloudJobs" id="exit-description">当前有 {{ activeCloudJobs }} 项后台分析任务。退出会中断本机等待，但不等于撤销已到达云端的请求；重新打开后会直接重发未完成阶段，可能重复执行并产生费用。</p>
+            <p v-else id="exit-description">退出后本地任务会在安全检查点暂停，重新打开应用后可手动恢复。</p>
+          </template>
+          <div class="modal-action">
+            <button v-if="exitPrompt==='drafts'" class="btn btn-primary" autofocus @click="returnToSave">返回保存</button>
+            <button v-else class="btn" @click="cancelExit">继续使用</button>
+            <button v-if="exitPrompt==='drafts' && exitIntent==='update'" class="btn btn-error" @click="continueExit">放弃并继续更新</button>
+            <button v-else-if="exitPrompt==='drafts'" class="btn btn-error" @click="continueExit">放弃并退出</button>
+            <button v-else-if="exitPrompt==='update'" class="btn btn-primary" @click="beginExit">退出并安装</button>
+            <button v-else class="btn btn-error" @click="beginExit">退出并暂停</button>
+          </div>
+          <p v-if="exitPrompt==='drafts'" class="hint">选择“返回保存”不会自动保存或清除草稿。</p>
+        </section>
+      </div>
+    </Transition>
+    <Transition name="app-modal">
+      <div v-if="exiting" class="modal modal-open exit-modal" role="status" aria-live="polite">
+        <section class="modal-box exit-progress">
+          <span class="loading loading-spinner loading-md" aria-hidden="true"></span>
+          <h2 class="dialog-title">正在安全退出</h2>
+          <p>正在暂停本地任务并关闭应用自己的后台进程。</p>
+        </section>
+      </div>
+    </Transition>
   </div>
 </template>

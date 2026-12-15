@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LiveIcon from "../live/LiveIcon.vue"
 import { computed, onMounted, onUnmounted, ref, useId } from 'vue'
 import { productPlatformApi, type XingdongliStatus } from '../../services/productPlatform'
 
@@ -71,40 +72,38 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <dialog ref="dialog" class="modal" :aria-labelledby="`${id}-title`" @cancel.prevent="close">
-      <div class="modal-box max-w-md">
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <h2 :id="`${id}-title`" class="text-lg font-semibold">登录星动力</h2>
-            <p class="mt-2 text-sm text-base-content/60">使用星动力账号的手机号和短信验证码登录。</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0" aria-label="关闭登录弹窗" :disabled="working" @click="close">✕</button>
+  <dialog ref="dialog" class="modal" :aria-labelledby="`${id}-title`" @cancel.prevent="close">
+    <div class="modal-box max-w-md">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h2 :id="`${id}-title`" class="dialog-title"><LiveIcon name="shield" />登录星动力</h2>
+          <p class="dialog-description">使用星动力账号的手机号和短信验证码登录。</p>
         </div>
-        <form class="mt-6" @submit.prevent="login">
-          <label :for="`${id}-mobile`" class="mb-2 block text-sm">手机号</label>
-          <input :id="`${id}-mobile`" v-model="mobile" class="input w-full" type="tel" inputmode="numeric" autocomplete="tel"
-            maxlength="11" pattern="1[2-9][0-9]{9}" required autofocus :disabled="working" placeholder="请输入手机号" />
-          <label :for="`${id}-code`" class="mb-2 mt-4 block text-sm">短信验证码</label>
-          <div class="flex items-center gap-2">
-            <input :id="`${id}-code`" v-model="code" class="input min-w-0 flex-1" type="text" inputmode="numeric" autocomplete="one-time-code"
-              maxlength="8" pattern="[0-9]{4,8}" required :disabled="working" placeholder="请输入验证码" />
-            <button type="button" class="btn shrink-0" :disabled="!validMobile || working || secondsLeft > 0" @click="sendCode">
-              {{ sending ? '发送中…' : secondsLeft ? `${secondsLeft} 秒后重发` : '获取验证码' }}
-            </button>
-          </div>
-          <p v-if="notice" role="status" class="mt-4 text-sm text-success">{{ notice }}</p>
-          <div v-if="error" role="alert" class="alert alert-soft alert-error mt-4 text-sm"><span>{{ error }}</span></div>
-          <div class="modal-action">
-            <button type="button" class="btn" :disabled="working" @click="close">取消</button>
-            <button class="btn btn-primary" :disabled="working || !validMobile || !validCode">
-              <span v-if="pending" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-              {{ pending ? '登录中…' : '登录' }}
-            </button>
-          </div>
-        </form>
+        <button type="button" class="btn btn-ghost btn-sm btn-square shrink-0 dialog-close" aria-label="关闭登录弹窗" :disabled="working" @click="close"><LiveIcon name="close" /></button>
       </div>
-      <form method="dialog" class="modal-backdrop" @submit.prevent="close"><button :disabled="working">关闭</button></form>
-    </dialog>
-  </Teleport>
+      <form class="mt-6" autocomplete="off" novalidate @submit.prevent="login">
+        <label :for="`${id}-mobile`" class="mb-2 block text-sm">手机号</label>
+        <input :id="`${id}-mobile`" v-model="mobile" class="input w-full" type="tel" inputmode="numeric"
+          maxlength="11" pattern="1[2-9][0-9]{9}" required autofocus :disabled="working" placeholder="请输入手机号" />
+        <label :for="`${id}-code`" class="mb-2 mt-4 block text-sm">短信验证码</label>
+        <div class="flex items-center gap-2">
+          <input :id="`${id}-code`" v-model="code" class="input min-w-0 flex-1" type="text" inputmode="numeric" autocomplete="one-time-code"
+            maxlength="8" pattern="[0-9]{4,8}" required :disabled="working" placeholder="请输入验证码" />
+          <button type="button" class="btn shrink-0" :disabled="!validMobile || working || secondsLeft > 0" @click="sendCode">
+            {{ sending ? '发送中…' : secondsLeft ? `${secondsLeft} 秒后重发` : '获取验证码' }}
+          </button>
+        </div>
+        <p v-if="notice" role="status" class="mt-4 text-sm text-success">{{ notice }}</p>
+        <div v-if="error" role="alert" class="alert alert-soft alert-error mt-4 text-sm"><span>{{ error }}</span></div>
+        <div class="modal-action">
+          <button type="button" class="btn" :disabled="working" @click="close">取消</button>
+          <button class="btn btn-primary" :disabled="working || !validMobile || !validCode">
+            <span v-if="pending" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+            {{ pending ? '登录中…' : '登录' }}
+          </button>
+        </div>
+      </form>
+    </div>
+    <form method="dialog" class="modal-backdrop" @submit.prevent="close"><button :disabled="working">关闭</button></form>
+  </dialog>
 </template>

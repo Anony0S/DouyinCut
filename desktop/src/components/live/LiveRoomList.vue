@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { validateForm } from "../../utils/formValidation";
 import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { liveMonitoringApi, type LiveMonitor, type LiveMonitorSettings } from "../../services/liveMonitoring";
 import { needsPlatformIp, type RoomPlatformBinding } from "../../services/productPlatform";
@@ -319,6 +320,7 @@ onUnmounted(closeSettings);
         v-model="search"
         class="input input-sm w-full"
         type="search"
+        autocomplete="off"
         aria-label="搜索直播间"
         placeholder="搜索名称或直播间链接" />
     </div>
@@ -517,56 +519,60 @@ onUnmounted(closeSettings);
     </div>
 
     <Teleport to="body">
-      <div
-        v-if="settingsMonitor"
-        ref="settingsPanel"
-        class="live-room-settings-panel"
-        role="dialog"
-        :aria-label="`${settingsMonitor.name || '抖音直播间'}设置`"
-        :style="{ top: `${anchor.top}px`, left: `${anchor.left}px` }">
-        <div class="live-room-settings-title">直播间设置</div>
-        <label v-for="item in settingToggles" :key="item.key" class="live-room-setting">
-          <input
-            class="toggle toggle-sm"
-            type="checkbox"
-            :data-setting="item.key"
-            :checked="settingsMonitor[item.key]"
-            :disabled="busy"
-            @change="changeSetting(settingsMonitor, item.key, $event)" />
-          <span>
-            {{ item.name }}
-            <small>{{ item.hint }}</small>
-          </span>
-        </label>
-        <div class="mt-2 border-t border-base-300 px-1.5 pt-2">
-          <button type="button" class="btn btn-sm w-full justify-start" aria-haspopup="dialog"
-            :disabled="busy" @click="openBinding(settingsMonitor)">
-            {{ settingsMonitor.product_platform ? "修改绑定" : "绑定平台" }}
-          </button>
+      <Transition name="app-popover">
+        <div
+          v-if="settingsMonitor"
+          ref="settingsPanel"
+          class="live-room-settings-panel"
+          role="dialog"
+          :aria-label="`${settingsMonitor.name || '抖音直播间'}设置`"
+          :style="{ top: `${anchor.top}px`, left: `${anchor.left}px` }">
+          <div class="live-room-settings-title">直播间设置</div>
+          <label v-for="item in settingToggles" :key="item.key" class="live-room-setting">
+            <input
+              class="toggle toggle-sm"
+              type="checkbox"
+              :data-setting="item.key"
+              :checked="settingsMonitor[item.key]"
+              :disabled="busy"
+              @change="changeSetting(settingsMonitor, item.key, $event)" />
+            <span>
+              {{ item.name }}
+              <small>{{ item.hint }}</small>
+            </span>
+          </label>
+          <div class="mt-2 border-t border-base-300 px-1.5 pt-2">
+            <button type="button" class="btn btn-sm w-full justify-start" aria-haspopup="dialog"
+              :disabled="busy" @click="openBinding(settingsMonitor)">
+              {{ settingsMonitor.product_platform ? "修改绑定" : "绑定平台" }}
+            </button>
+          </div>
         </div>
-      </div>
-      <dialog v-if="bindingMonitor" ref="bindingDialog" class="modal" :aria-labelledby="bindingTitleId"
-        @cancel.prevent="closeBinding" @close="resetBinding">
-        <div class="modal-box max-w-sm">
-          <h2 :id="bindingTitleId" class="text-lg font-semibold">
-            {{ bindingMonitor.product_platform ? "修改绑定" : "绑定平台" }} · {{ bindingMonitor.name || "抖音直播间" }}
-          </h2>
-          <form class="pt-4" @submit.prevent="saveBinding">
-            <fieldset :disabled="savingBinding">
-              <RoomPlatformFields v-model="bindingDraft" />
-            </fieldset>
-            <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
-            <div class="modal-action">
-              <button type="button" class="btn btn-sm" :disabled="savingBinding" @click="closeBinding">取消</button>
-              <button class="btn btn-primary btn-sm"
-                :disabled="savingBinding || needsPlatformIp(bindingDraft)">保存绑定</button>
-            </div>
+      </Transition>
+      <Transition name="app-modal">
+        <dialog v-if="bindingMonitor" ref="bindingDialog" class="modal" :aria-labelledby="bindingTitleId"
+          @cancel.prevent="closeBinding" @close="resetBinding">
+          <div class="modal-box max-w-sm">
+            <h2 :id="bindingTitleId" class="dialog-title">
+              <LiveIcon name="store" />{{ bindingMonitor.product_platform ? "修改绑定" : "绑定平台" }} · {{ bindingMonitor.name || "抖音直播间" }}
+            </h2>
+            <form class="pt-4" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveBinding()">
+              <fieldset :disabled="savingBinding">
+                <RoomPlatformFields v-model="bindingDraft" />
+              </fieldset>
+              <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
+              <div class="modal-action">
+                <button type="button" class="btn btn-sm" :disabled="savingBinding" @click="closeBinding">取消</button>
+                <button class="btn btn-primary btn-sm"
+                  :disabled="savingBinding || needsPlatformIp(bindingDraft)">保存绑定</button>
+              </div>
+            </form>
+          </div>
+          <form method="dialog" class="modal-backdrop" @submit.prevent="closeBinding">
+            <button :disabled="savingBinding" aria-label="关闭平台绑定弹窗">关闭</button>
           </form>
-        </div>
-        <form method="dialog" class="modal-backdrop" @submit.prevent="closeBinding">
-          <button :disabled="savingBinding" aria-label="关闭平台绑定弹窗">关闭</button>
-        </form>
-      </dialog>
+        </dialog>
+      </Transition>
     </Teleport>
   </section>
 </template>

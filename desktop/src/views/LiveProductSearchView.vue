@@ -498,7 +498,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
-            <form class="flex items-center gap-2" @submit.prevent="loadPeriods(0)">
+            <form class="flex items-center gap-2" autocomplete="off" @submit.prevent="loadPeriods(0)">
               <label for="cross-search-keyword" class="sr-only">搜索商品名或商品 ID</label>
               <div class="input input-sm min-w-0 flex-1 gap-2 border-base-300 bg-base-200/70">
                 <LiveIcon name="search" class="size-4 shrink-0 text-base-content/55" />
@@ -596,7 +596,7 @@ onBeforeUnmount(() => {
                 class="flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors"
                 :class="selectedMap[item.id]
                   ? 'border-primary/50 bg-primary/5'
-                  : 'border-base-300 bg-base-100 hover:bg-base-200/40'">
+                  : 'border-base-300 bg-[var(--card-bg)] hover:bg-base-200/40'">
                 <input
                   type="checkbox"
                   class="checkbox checkbox-sm mt-1 shrink-0"
@@ -728,6 +728,7 @@ onBeforeUnmount(() => {
               <label for="cross-merge-name" class="sr-only">成品商品名称</label>
               <input
                 id="cross-merge-name"
+                autocomplete="off"
                 :value="mergeName"
                 type="text"
                 maxlength="200"
@@ -775,7 +776,7 @@ onBeforeUnmount(() => {
               <article
                 v-for="clip in merges"
                 :key="clip.id"
-                class="flex flex-col gap-2 rounded-xl border border-base-300 bg-base-100 p-3">
+                class="flex flex-col gap-2 rounded-xl border border-base-300 bg-[var(--card-bg)] p-3">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-1.5">

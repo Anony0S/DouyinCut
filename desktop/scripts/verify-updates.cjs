@@ -50,7 +50,7 @@ function compile(relative, mocks, development = false) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
   new Function('require', 'module', 'exports', '__APP_VERSION__', 'setTimeout', 'clearTimeout', code)(
-    name => name === 'vue' ? vue : mocks[name] || (() => { throw new Error(`Missing mock ${name}`) })(),
+    name => name === 'vue' ? { ...vue, Transition: vue.BaseTransition } : mocks[name] || (() => { throw new Error(`Missing mock ${name}`) })(),
     module, module.exports, '0.2.137', setTimer, clearTimer)
   return module.exports.default
 }

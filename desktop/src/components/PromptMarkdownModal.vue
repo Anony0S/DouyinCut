@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import LiveIcon from './live/LiveIcon.vue'
 import { renderPromptMarkdown } from '../utils/markdown'
 
 export type PromptModalMode = 'view' | 'edit' | 'new' | 'delete'
@@ -75,9 +76,11 @@ defineExpose({ open, close })
 <template>
   <dialog ref="dialog" class="modal" :aria-labelledby="`${idPrefix}-editor-title`" @cancel.stop.prevent="requestClose">
     <div class="modal-box"
-      :class="mode === 'edit' || mode === 'new' ? 'w-[min(920px,calc(100vw-2rem))] max-w-4xl' : 'max-w-2xl'">
+      :class="mode === 'edit' || mode === 'new' ? 'w-[min(920px,calc(100vw-2rem))] max-w-4xl' : mode === 'delete' ? 'max-w-md' : 'max-w-2xl'">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 :id="`${idPrefix}-editor-title`" class="text-lg font-semibold">{{ titles[mode] }}</h3>
+        <h3 :id="`${idPrefix}-editor-title`" class="dialog-title" :class="{ 'is-danger': mode === 'delete' }">
+          <LiveIcon :name="mode === 'delete' ? 'trash' : 'document'" />{{ titles[mode] }}
+        </h3>
         <span v-if="mode === 'view' && allowDefault && draft.is_default" class="badge badge-soft badge-primary badge-sm">默认</span>
       </div>
 
@@ -92,7 +95,7 @@ defineExpose({ open, close })
       </template>
 
       <template v-else-if="mode === 'delete'">
-        <p class="mt-3 break-words">确定删除「{{ draft.name }}」？</p>
+        <p class="dialog-description">确定删除「{{ draft.name }}」？</p>
         <p v-if="error" class="mt-2 text-sm text-error" role="alert">{{ error }}</p>
         <div class="modal-action">
           <button type="button" class="btn" :disabled="busy" @click="requestClose">取消</button>
@@ -100,7 +103,7 @@ defineExpose({ open, close })
         </div>
       </template>
 
-      <form v-else class="mt-4 grid gap-3" @submit.prevent="submit">
+      <form v-else class="mt-4 grid gap-3" autocomplete="off" novalidate @submit.prevent="submit">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
           <label class="grid min-w-0 flex-1 gap-1 text-sm" :for="`${idPrefix}-name`">
             名称
@@ -137,7 +140,7 @@ defineExpose({ open, close })
         </div>
 
         <p v-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
-        <div class="modal-action mt-1">
+        <div class="modal-action">
           <button type="button" class="btn" :disabled="busy" @click="requestClose">取消</button>
           <button type="submit" class="btn btn-primary" :disabled="!canSave">保存</button>
         </div>

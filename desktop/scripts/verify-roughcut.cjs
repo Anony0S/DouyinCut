@@ -323,7 +323,8 @@ async function verifyEditingControls() {
     new Function('require', 'module', 'exports', code)(name => {
       const resolved = resolver?.(name)
       if (resolved !== undefined) return resolved
-      if (name === 'vue') return { ...vue, vModelText: {}, vModelSelect: {}, vModelCheckbox: {} }
+      if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelSelect: {}, vModelCheckbox: {} }
+      if (name.endsWith('LiveIcon.vue')) return { __esModule: true, default: empty }
       if (name.startsWith('../services/')) return loaded.load(name.slice(3) + '.ts')
       if (name.startsWith('../stores/')) return loaded.load(name.slice(3) + '.ts')
       if (name.startsWith('../utils/') || name.startsWith('../composables/')) return loaded.load(name.slice(3) + '.ts')
@@ -356,7 +357,9 @@ async function verifyEditingControls() {
     type,props:{},children:[],parent:null,text:'',open:false,
     showModal(){this.open=true},close(){this.open=false},
   })
+  const body=element('body')
   const native=vue.createRenderer({
+    querySelector:()=>body,
     createElement:element,createText:text=>({...element('text'),text}),createComment:()=>element('comment'),
     setText(el,text){el.text=text},setElementText(el,text){el.text=text;el.children=[]},
     patchProp(el,key,previous,value){el.props[key]=value},
@@ -383,6 +386,23 @@ async function verifyEditingControls() {
       ['删除方案 2', '删除方案 1'])
     assert.deepEqual(all(root, el => /^删除方案 \d/.test(el.props['data-confirm-title']))
       .map(el => el.props['data-confirm-title']), ['删除方案 2（修订 1）？', `删除方案 1（修订 ${oldPlan.revision}）？`])
+    project.selectedPlan = copy(oldPlan)
+    project.selectedPlan.clips[0].source_end_us += 1
+    await settle()
+    const switchDialog = all(root, el => el.props['aria-labelledby'] === 'switch-plan-title')[0]
+    const chooseNewPlan = () => all(planRows[0], el => el.type === 'button')[0].props.onClick()
+    chooseNewPlan()
+    assert.equal(switchDialog.open, true)
+    switchDialog.props.onCancel({preventDefault(){}})
+    assert.equal(switchDialog.open, false)
+    assert.equal(project.selectedPlan.id, oldPlan.id)
+    assert.equal(project.planDirty, true)
+    chooseNewPlan()
+    all(switchDialog, el => el.type === 'button' && text(el) === '放弃调整并切换')[0].props.onClick()
+    await settle()
+    assert.equal(project.selectedPlan.id, newPlan.id)
+    assert.equal(project.planDirty, false)
+    project.selectedPlan = copy(oldPlan)
     project.plans = [oldPlan]
     project.jobs = ['running', 'succeeded', 'failed', 'paused', 'cancelled'].map(state => ({
       id: state, kind: 'analyze', state, progress: 0.4, payload: { asset_id: project.assetId },
@@ -417,10 +437,21 @@ async function verifyEditingControls() {
     const editingEditor=all(root,el=>el.props['aria-labelledby']==='editing-prompt-editor-title')[0]
     const editingField=id=>all(editingEditor,el=>el.props.id===id)[0]
     const editingEditorButton=label=>all(editingEditor,el=>el.type==='button'&&text(el).trim()===label)[0]
-    const submitEditingPrompt=()=>all(editingEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0].props.onSubmit({preventDefault(){}})
+    const editingForm=()=>all(editingEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0]
+    const submitEditingPrompt=()=>editingForm().props.onSubmit({preventDefault(){}})
     await button('新增模板').props.onClick()
     await settle()
     assert.equal(editingEditor.open,true)
+    assert.equal(editingForm().props.autocomplete,'off')
+    assert.ok('novalidate' in editingForm().props)
+    assert.ok(editingEditorButton('保存').props.disabled)
+    editingField('editing-prompt-name').props['onUpdate:modelValue']('   ')
+    editingField('editing-prompt-content').props['onUpdate:modelValue']('内容')
+    await settle()
+    await submitEditingPrompt()
+    await settle()
+    assert.equal(editingEditor.open,true)
+    assert.ok(editingEditorButton('保存').props.disabled)
     editingField('editing-prompt-name').props['onUpdate:modelValue']('强卖点模板')
     editingField('editing-prompt-content').props['onUpdate:modelValue']('# 卖点优先\n\n- 突出面料')
     await settle()

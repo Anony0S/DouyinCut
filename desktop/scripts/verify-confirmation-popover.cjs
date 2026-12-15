@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '../src/components/ConfirmPo
 const compiled = compileScript(parse(source).descriptor, { id: 'confirm-popover-check', inlineTemplate: true })
 const code = ts.transpileModule(compiled.content, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 const componentModule = { exports: {} }
-new Function('require', 'module', 'exports', code)(name => name === 'vue' ? vue : require(name), componentModule, componentModule.exports)
+new Function('require', 'module', 'exports', code)(name => name === 'vue' ? { ...vue, Transition: vue.BaseTransition } : require(name), componentModule, componentModule.exports)
 const component = componentModule.exports.default
 
 const node = type => {

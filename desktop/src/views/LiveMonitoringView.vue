@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSessionStore } from "../stores/session";
 import { useWorkspace } from "../workspace";
+import { validateForm } from "../utils/formValidation";
 import {
   liveMonitoringApi,
   openLiveProductSearch,
@@ -499,20 +500,19 @@ onDeactivated(() => {
       @close="showCreate = false">
       <div class="modal-box">
         <div class="live-add-heading">
-          <span class="live-section-icon"><LiveIcon name="plus" /></span>
           <div>
-            <h2 id="live-create-title">添加抖音直播间</h2>
-            <p>支持直播间链接或分享短链，备注留空时自动获取主播名称。</p>
+            <h2 id="live-create-title" class="dialog-title"><LiveIcon name="radio" />添加抖音直播间</h2>
+            <p class="dialog-description">支持直播间链接或分享短链，备注留空时自动获取主播名称。</p>
           </div>
           <button
-            class="btn btn-ghost btn-square btn-sm live-add-close"
+            class="btn btn-ghost btn-square btn-sm dialog-close live-add-close"
             type="button"
             aria-label="关闭"
             @click="closeCreate">
             <LiveIcon name="close" />
           </button>
         </div>
-        <form @submit.prevent="addMonitor">
+        <form autocomplete="off" novalidate @submit.prevent="validateForm($event) && addMonitor()">
           <div class="live-add-fields">
             <label>
               直播间链接

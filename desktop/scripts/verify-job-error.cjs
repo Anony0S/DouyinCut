@@ -15,7 +15,7 @@ const mockApi = (url) => {
   return new Promise((resolve, reject) => { pending = resolve; rejectPending = reject })
 }
 new Function('require', 'module', 'exports', code)(
-  name => name === 'vue' ? vue : name === '../api' ? { api: mockApi } : require(name),
+  name => name === 'vue' ? { ...vue, Transition: vue.BaseTransition } : name === '../api' ? { api: mockApi } : require(name),
   componentModule, componentModule.exports,
 )
 const component = componentModule.exports.default

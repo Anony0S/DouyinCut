@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { duration, seconds } from '../api'
+import { validateForm } from '../utils/formValidation'
 import type { Clip, Plan } from '../api'
 import { useTranscriptWindow } from '../composables/useTranscriptWindow'
 import { transcriptSelection, findMatchingTranscriptIndices, isTranscriptSentenceCoveredByClip, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
@@ -716,9 +717,29 @@ function addTranscriptSentence(sentence: TranscriptSentence, atIndex?: number) {
     session.message = '已插入片段（Ctrl+Z 可撤回），请点击保存调整'
   }
 }
+const switchPlanDialog = ref<HTMLDialogElement>()
+const pendingPlanId = ref<Plan['id']>()
 function selectPlan(plan: Plan) {
-  if(plan.id===selectedPlan.value?.id) return
-  if(planDirty.value&&!window.confirm('当前方案有未保存的片段调整，切换后将丢失这些调整。继续切换吗？')) return
+  if (busy.value || plan.id === selectedPlan.value?.id) return
+  if (planDirty.value) {
+    pendingPlanId.value = plan.id
+    switchPlanDialog.value?.showModal()
+    return
+  }
+  applyPlan(plan)
+}
+function cancelPlanSwitch() {
+  pendingPlanId.value = undefined
+  if (switchPlanDialog.value?.open) switchPlanDialog.value.close()
+}
+watch([assetId, () => selectedPlan.value?.id], cancelPlanSwitch)
+function confirmPlanSwitch() {
+  if (busy.value) return
+  const plan = assetPlans.value.find(item => item.id === pendingPlanId.value)
+  cancelPlanSwitch()
+  if (plan) applyPlan(plan)
+}
+function applyPlan(plan: Plan) {
   closeClipContextMenu()
   selectedPlan.value=JSON.parse(JSON.stringify(plan))
   clearClipHistory()
@@ -790,6 +811,7 @@ function onClipMenuGlobalPointerDown(event: PointerEvent) {
   closeClipContextMenu()
 }
 function onClipGlobalKeyDown(event: KeyboardEvent) {
+  if (switchPlanDialog.value?.open) return
   if (event.key === 'Escape') {
     if (clipContextMenu.value) {
       event.preventDefault()
@@ -1349,7 +1371,8 @@ onUnmounted(()=>{
             <section ref="controlsPanelRef" class="panel roughcut-controls" :class="{ 'is-task-resizing': taskListResizing }">
               <div class="roughcut-config-top">
                 <div class="panel-title"><h2 class="editor-title"><span class="editor-emblem"><LiveIcon name="bag" /></span>商品资料与要求</h2></div>
-                <form id="roughcut-analysis-form" class="hidden" @submit.prevent="submitAnalysis"></form>
+                <form id="roughcut-analysis-form" class="hidden" autocomplete="off" novalidate
+                  @submit.prevent="validateForm($event) && submitAnalysis()"></form>
                 <div class="product-name-field">
                   <label for="product-name" class="field-section-title m-0!">商品名称</label>
                   <input id="product-name" form="roughcut-analysis-form" v-model="productName" required maxlength="200" placeholder="独束分身型微定制【奶黄千层】假两件针织开衫"/>
@@ -1701,10 +1724,21 @@ onUnmounted(()=>{
       </template>
 <section v-else class="panel empty">项目暂未加载，请刷新状态或返回视频项目。<button class="secondary" @click="workspace.goProjects()">返回视频项目</button></section>
 
+<dialog ref="switchPlanDialog" class="modal" aria-labelledby="switch-plan-title" aria-describedby="switch-plan-description" @cancel.prevent="cancelPlanSwitch">
+  <div class="modal-box max-w-md">
+    <h2 id="switch-plan-title" class="dialog-title is-danger"><LiveIcon name="alert" />切换粗剪方案？</h2>
+    <p id="switch-plan-description" class="dialog-description">当前方案有未保存的片段调整，切换后将丢失这些调整。</p>
+    <div class="modal-action">
+      <button type="button" class="btn" autofocus @click="cancelPlanSwitch">取消</button>
+      <button type="button" class="btn btn-error" :disabled="busy" @click="confirmPlanSwitch">放弃调整并切换</button>
+    </div>
+  </div>
+  <form method="dialog" class="modal-backdrop" @submit.prevent="cancelPlanSwitch"><button>取消</button></form>
+</dialog>
 <dialog ref="coverDialog" class="modal" aria-labelledby="cover-dialog-title" @cancel.prevent="closeCoverDraftDialog">
   <div class="modal-box cover-dialog-box">
-    <h3 id="cover-dialog-title">生成带封面剪映草稿</h3>
-    <form class="cover-image-search" @submit.prevent="loadCoverImages(true)">
+    <h3 id="cover-dialog-title" class="dialog-title"><LiveIcon name="image" />生成带封面剪映草稿</h3>
+    <form class="cover-image-search" autocomplete="off" @submit.prevent="loadCoverImages(true)">
       <label for="cover-image-keyword" class="sr-only">用于获取图片的商品标题</label>
       <input id="cover-image-keyword" v-model="coverImageKeyword" class="input input-sm w-full"
         type="text" maxlength="200" placeholder="输入商品标题" :disabled="loadingCoverImages" />
@@ -1773,7 +1807,7 @@ onUnmounted(()=>{
 </dialog>
 <dialog ref="originalDialog" class="modal" aria-labelledby="original-dialog-title" @cancel.prevent="closeOriginal">
   <div class="modal-box cover-original-box">
-    <div class="cover-original-heading"><h3 id="original-dialog-title">封面原图</h3><button type="button" class="btn btn-sm" @click="closeOriginal">关闭</button></div>
+    <div class="cover-original-heading"><h3 id="original-dialog-title" class="dialog-title"><LiveIcon name="image" />封面原图</h3><button type="button" class="btn btn-sm" @click="closeOriginal">关闭</button></div>
     <div class="cover-original-content" :aria-busy="originalState==='loading'">
       <p v-if="originalState==='loading'" class="hint">原图加载中…</p>
       <p v-else-if="originalState==='error'" class="error-text" role="alert">原图不可用，请重新生成封面。</p>
@@ -1797,30 +1831,32 @@ onUnmounted(()=>{
     </div>
     <p class="clip-script-text">{{ activeDrag.text }}</p>
   </div>
-  <div
-    v-if="clipContextMenu && selectedPlan"
-    ref="clipContextMenuRef"
-    class="clip-context-menu"
-    role="menu"
-    aria-label="片段操作菜单"
-    :style="{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }"
-  >
-    <button type="button" role="menuitem" class="clip-context-menu-item" @click="playFromContextMenu">
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-      <span>播放源片段</span>
-    </button>
-    <div class="clip-context-menu-divider" role="separator"></div>
-    <button
-      type="button"
-      role="menuitem"
-      class="clip-context-menu-item is-danger"
-      :disabled="selectedPlan.clips.length <= 1"
-      :title="selectedPlan.clips.length <= 1 ? '至少需要保留 1 个片段' : '从当前方案草稿中移除该片段（支持撤回）'"
-      @click="deleteFromContextMenu"
+  <Transition name="app-popover">
+    <div
+      v-if="clipContextMenu && selectedPlan"
+      ref="clipContextMenuRef"
+      class="clip-context-menu"
+      role="menu"
+      aria-label="片段操作菜单"
+      :style="{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }"
     >
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M9 6V4h6v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-      <span>删除片段</span>
-    </button>
-  </div>
+      <button type="button" role="menuitem" class="clip-context-menu-item" @click="playFromContextMenu">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span>播放源片段</span>
+      </button>
+      <div class="clip-context-menu-divider" role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        class="clip-context-menu-item is-danger"
+        :disabled="selectedPlan.clips.length <= 1"
+        :title="selectedPlan.clips.length <= 1 ? '至少需要保留 1 个片段' : '从当前方案草稿中移除该片段（支持撤回）'"
+        @click="deleteFromContextMenu"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M9 6V4h6v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+        <span>删除片段</span>
+      </button>
+    </div>
+  </Transition>
 </Teleport>
 </template>

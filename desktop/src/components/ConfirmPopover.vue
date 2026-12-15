@@ -132,27 +132,29 @@ onUnmounted(() => {
     <slot :open="open" :expanded="opened" :popover-id="popoverId" />
   </span>
   <Teleport to="body">
-    <div
-      v-if="opened"
-      :id="popoverId"
-      ref="popover"
-      class="confirm-popover"
-      :style="position"
-      role="dialog"
-      aria-modal="false"
-      :aria-labelledby="`${popoverId}-title`"
-      :aria-describedby="`${popoverId}-message`"
-      @keydown.esc="close()">
-      <strong :id="`${popoverId}-title`" class="confirm-popover-title">{{ title }}</strong>
-      <p :id="`${popoverId}-message`" class="confirm-popover-message">{{ message }}</p>
-      <div class="confirm-popover-actions">
-        <button ref="cancelButton" type="button" class="btn btn-ghost btn-sm" :disabled="pending" :aria-label="cancelLabel" @click="close()">
-          {{ cancelLabel }}
-        </button>
-        <button type="button" class="btn btn-sm" :class="confirmColor === 'error' ? 'btn-error' : 'btn-neutral'" :disabled="pending || disabled" :aria-label="confirmLabel" @click="confirm">
-          {{ pending ? "处理中…" : confirmLabel }}
-        </button>
+    <Transition name="app-popover">
+      <div
+        v-if="opened"
+        :id="popoverId"
+        ref="popover"
+        class="confirm-popover"
+        :style="position"
+        role="dialog"
+        aria-modal="false"
+        :aria-labelledby="`${popoverId}-title`"
+        :aria-describedby="`${popoverId}-message`"
+        @keydown.esc="close()">
+        <strong :id="`${popoverId}-title`" class="confirm-popover-title">{{ title }}</strong>
+        <p :id="`${popoverId}-message`" class="confirm-popover-message">{{ message }}</p>
+        <div class="confirm-popover-actions">
+          <button ref="cancelButton" type="button" class="btn btn-ghost btn-sm" :disabled="pending" :aria-label="cancelLabel" @click="close()">
+            {{ cancelLabel }}
+          </button>
+          <button type="button" class="btn btn-sm" :class="confirmColor === 'error' ? 'btn-error' : 'btn-neutral'" :disabled="pending || disabled" :aria-label="confirmLabel" @click="confirm">
+            {{ pending ? "处理中…" : confirmLabel }}
+          </button>
+        </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from "../components/SelectionSlider.vue";
+import { validateForm } from "../utils/formValidation";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRoute } from "vue-router";
@@ -511,7 +512,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="settings-card-body">
-          <form class="settings-form" @submit.prevent="saveModelConnection">
+          <form class="settings-form" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveModelConnection()">
             <div class="settings-field">
               <label for="model-base-url">
                 <span>Base URL</span>
@@ -643,7 +644,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="settings-card-body">
-          <form class="settings-form" @submit.prevent="saveImageConnection">
+          <form class="settings-form" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveImageConnection()">
             <div class="settings-field">
               <label for="image-base-url">
                 <span>Base URL</span>
@@ -739,7 +740,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="settings-card-body">
-          <form class="settings-form" @submit.prevent="saveAsrConnection">
+          <form class="settings-form" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveAsrConnection()">
             <div class="settings-field">
               <label for="asr-base-url">
                 <span>Base URL</span>
@@ -855,7 +856,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="settings-card-body">
-          <form class="settings-form" @submit.prevent="saveSettings">
+          <form class="settings-form" autocomplete="off" @submit.prevent="saveSettings">
             <div class="settings-oss-grid">
               <div class="settings-field">
                 <label for="oss-endpoint">
@@ -1145,7 +1146,8 @@ onUnmounted(() => {
   padding: 9px 12px;
   border: 1px solid var(--app-border);
   border-radius: 9px;
-  background: var(--color-base-100);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
   color: var(--text-secondary);
   text-align: left;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;

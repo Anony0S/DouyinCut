@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 127
-- **Last Active**: 2026-12-14
+- **Total Sessions**: 132
+- **Last Active**: 2026-12-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1256 | Active |
+| `journal-2.md` | ~1381 | Active |
 | `journal-1.md` | ~1985 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,11 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 132 | 2026-12-15 | 卡片透明度与窗口背景偏好 | - | `master` |
+| 131 | 2026-12-15 | 统一应用内弹窗与开合动效 | - | `master` |
+| 130 | 2026-12-15 | 关闭输入历史与原生校验弹窗 | - | `master` |
+| 129 | 2026-12-15 | 发布设置动效与全局下拉选项 | - | `master` |
+| 128 | 2026-12-15 | 抖音发布卡片与发布设置抽屉 | - | `master` |
 | 127 | 2026-12-14 | v0.26.0 原目录手动升级通过 | - | `master` |
 | 126 | 2026-12-14 | 官方旧版首次原目录覆盖升级 | - | `master` |
 | 125 | 2026-12-14 | DouyinCut v0.27.0 签名构建与发布核验 | - | `master` |

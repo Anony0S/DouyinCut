@@ -588,12 +588,14 @@ async function confirmPartial() {
     </div>
     <div class="live-product-rail-track" :class="{ 'has-selection': Boolean(selected) && !isZoomedEdit, 'is-zoomed-edit': isZoomedEdit }" role="group" aria-label="选择商品讲解区间" @contextmenu="openContext" @pointermove="previewAtPointer" @pointerleave="hover = null" @pointercancel="hover = null">
       <Teleport to="body">
-      <ul v-if="context" ref="contextMenu" class="menu menu-sm fixed z-[90] w-64 max-w-[calc(100vw-1rem)] rounded-box border border-base-300 bg-base-100 text-base-content shadow-lg" :style="{ left: context.x + 'px', top: context.y + 'px' }" aria-label="片段操作" @contextmenu.prevent>
-        <li class="menu-title">{{ formatOffset(context.at, session.started) }}</li>
-        <li><button ref="contextButton" type="button" :disabled="busy || !!contextUnavailable" @click="viewContextSource"><LiveIcon name="play" />查看所在录制片段</button></li>
-        <li v-if="!contextUnavailable" class="menu-title text-xs font-normal">系统播放器打开，从文件开头播放</li>
-        <li v-if="contextUnavailable" class="menu-title text-xs font-normal">{{ contextUnavailable }}</li>
-      </ul>
+      <Transition name="app-popover">
+        <ul v-if="context" ref="contextMenu" class="menu menu-sm live-context-menu fixed z-[90] w-64 max-w-[calc(100vw-1rem)] text-base-content" :style="{ left: context.x + 'px', top: context.y + 'px' }" aria-label="片段操作" @contextmenu.prevent>
+          <li class="menu-title">{{ formatOffset(context.at, session.started) }}</li>
+          <li><button ref="contextButton" type="button" :disabled="busy || !!contextUnavailable" @click="viewContextSource"><LiveIcon name="play" />查看所在录制片段</button></li>
+          <li v-if="!contextUnavailable" class="menu-title text-xs font-normal">系统播放器打开，从文件开头播放</li>
+          <li v-if="contextUnavailable" class="menu-title text-xs font-normal">{{ contextUnavailable }}</li>
+        </ul>
+      </Transition>
       <div v-if="hover" class="card border border-base-300 bg-base-100 text-base-content shadow-lg live-product-hover-preview" :style="previewLayout" role="tooltip">
         <div class="live-product-hover-image bg-neutral">
           <img v-if="hoverImage" :src="hoverImage" alt="鼠标所在时间的录制画面" @load="frameLoaded" />

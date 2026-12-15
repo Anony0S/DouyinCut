@@ -58,7 +58,7 @@ onUnmounted(() => {
       {{ value || max }}
       <span aria-hidden="true">▾</span>
     </summary>
-    <div class="dropdown-content z-50 mt-2 w-max max-w-[calc(100vw-2rem)] rounded-box border border-base-300 bg-base-100 p-2 shadow-lg"
+    <div class="dropdown-content recording-calendar z-50 mt-2 w-max max-w-[calc(100vw-2rem)] p-2"
       :inert="disabled || undefined" :aria-busy="disabled">
       <calendar-date class="cally" aria-label="录制日期" locale="zh-CN"
         :value="value || max" :max="max" :focused-date="value || max" :first-day-of-week="1"

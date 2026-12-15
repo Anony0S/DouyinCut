@@ -75,7 +75,7 @@ function load(target) {
   const result = { exports: {} }; cache.set(target, result)
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'module', 'exports', code)(name => {
-    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {} }
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelCheckbox: {} }
     if (!name.startsWith('.')) return require(name)
     const dep = path.resolve(path.dirname(target), name)
     return load(path.extname(dep) ? dep : `${dep}.ts`)

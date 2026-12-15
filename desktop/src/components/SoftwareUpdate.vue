@@ -227,7 +227,8 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
   margin-top: 10px;
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  background: var(--color-base-100);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
 }
 
 .update-notes-summary {

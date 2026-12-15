@@ -76,7 +76,7 @@ const load = file => {
       apiRequest: async () => { previewRequests++; return new Response(new Blob(['frame'], { type: 'image/jpeg' })) },
       duration: us => `${Math.floor(us / 60_000_000)}:${String(Math.floor((us / 1_000_000) % 60)).padStart(2, '0')}`,
     }
-    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {} }
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelCheckbox: {} }
     if (name.endsWith('.css')) return {}
     if (!name.startsWith('.')) return require(name)
     const dependency = path.resolve(path.dirname(file), name)

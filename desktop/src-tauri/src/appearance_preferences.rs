@@ -90,11 +90,44 @@ impl Default for ActivityPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Gradient {
+    #[default]
+    Classic,
+    Lagoon,
+    Lilac,
+    Peach,
+    Meadow,
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfacePreferences {
+    gradient: Gradient,
+    transparency: u8,
+}
+
+impl Default for SurfacePreferences {
+    fn default() -> Self {
+        Self { gradient: Gradient::Classic, transparency: 28 }
+    }
+}
+
+impl SurfacePreferences {
+    fn normalized(mut self) -> Self {
+        self.transparency = self.transparency.min(60);
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AppearancePreference {
     appearance: Appearance,
     accent: String,
     activity: ActivityPreferences,
+    surface: SurfacePreferences,
 }
 
 pub struct AppearanceHost {
@@ -126,12 +159,18 @@ impl AppearanceHost {
             .get("activity")
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default();
+        let surface = saved
+            .get("surface")
+            .and_then(|value| serde_json::from_value::<SurfacePreferences>(value.clone()).ok())
+            .unwrap_or_default()
+            .normalized();
         Ok(Self {
             path,
             preference: Mutex::new(AppearancePreference {
                 appearance,
                 accent,
                 activity,
+                surface,
             }),
         })
     }
@@ -219,6 +258,7 @@ impl AppearanceHost {
         value: &str,
         accent: &str,
         activity: ActivityPreferences,
+        surface: SurfacePreferences,
     ) -> Result<(), String> {
         let appearance =
             Appearance::parse(value).ok_or_else(|| "请选择有效的外观主题。".to_owned())?;
@@ -229,6 +269,7 @@ impl AppearanceHost {
             appearance,
             accent: accent.to_ascii_lowercase(),
             activity,
+            surface: surface.normalized(),
         };
         let mut current = self
             .preference
@@ -277,9 +318,10 @@ pub async fn set_appearance_preference(
     appearance: String,
     accent: String,
     activity: ActivityPreferences,
+    surface: SurfacePreferences,
 ) -> Result<(), String> {
     crate::window_preferences::ensure_settings_window(&window)?;
-    preferences.set(&appearance, &accent, activity)?;
+    preferences.set(&appearance, &accent, activity, surface)?;
     preferences.apply_to_app(window.app_handle(), Some(window.label()));
     crate::floating_island::on_preferences_changed(window.app_handle());
     Ok(())
@@ -287,7 +329,7 @@ pub async fn set_appearance_preference(
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityPreferences, Appearance, AppearanceHost};
+    use super::{ActivityPreferences, Appearance, AppearanceHost, Gradient, SurfacePreferences};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
@@ -321,19 +363,22 @@ mod tests {
         let mut input = serde_json::to_value(activity).unwrap();
         input["floatingOpacity"] = serde_json::json!(0);
         assert_eq!(serde_json::from_value::<ActivityPreferences>(input).unwrap().floating_opacity, 40);
-        preferences.set("dark", "#21AB45", activity).unwrap();
+        assert_eq!(preferences.get().unwrap().surface, SurfacePreferences::default());
+        let surface = SurfacePreferences { gradient: Gradient::Lagoon, transparency: 46 };
+        preferences.set("dark", "#21AB45", activity, surface).unwrap();
         assert_eq!(preferences.window_theme(), Some(Theme::Dark));
         drop(preferences);
         let reloaded = AppearanceHost::load(path.clone()).unwrap();
         assert_eq!(reloaded.get().unwrap().appearance, Appearance::Dark);
         assert_eq!(reloaded.get().unwrap().accent, "#21ab45");
         assert_eq!(reloaded.get().unwrap().activity, activity);
-        reloaded.set("light", "#ffffff", activity).unwrap();
+        assert_eq!(reloaded.get().unwrap().surface, surface);
+        reloaded.set("light", "#ffffff", activity, surface).unwrap();
         assert_eq!(reloaded.window_theme(), Some(Theme::Light));
         assert_eq!(Appearance::System.tauri_theme(), None);
-        assert!(reloaded.set("invalid", "#abcdef", activity).is_err());
+        assert!(reloaded.set("invalid", "#abcdef", activity, surface).is_err());
         for invalid in ["", "123456", "#123", "#xyz123", "#11223344", "颜色!"] {
-            assert!(reloaded.set("dark", invalid, activity).is_err());
+            assert!(reloaded.set("dark", invalid, activity, surface).is_err());
         }
         assert_eq!(reloaded.get().unwrap().accent, "#ffffff");
         assert_eq!(

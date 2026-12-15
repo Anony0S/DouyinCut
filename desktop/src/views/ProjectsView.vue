@@ -196,7 +196,7 @@ onUnmounted(() => {
           <div class="projects-toolbar-top">
             <h1 class="page-title"><LiveIcon name="folder" />视频项目</h1>
 
-            <form class="project-toolbar-actions" @submit.prevent="filterProjects">
+            <form class="project-toolbar-actions" autocomplete="off" @submit.prevent="filterProjects">
               <div class="project-search-box">
                 <LiveIcon name="search" />
                 <input

@@ -105,7 +105,7 @@ onMounted(() => { void search(); void updatePin() })
     <template v-else>
       <div class="card card-border shrink-0 rounded-2xl border-base-300 bg-base-100">
         <div class="card-body gap-3 p-3 sm:gap-4 sm:p-4 lg:p-5">
-          <form class="flex items-center gap-2.5 sm:gap-3.5" @submit.prevent="search()">
+          <form class="flex items-center gap-2.5 sm:gap-3.5" autocomplete="off" @submit.prevent="search()">
             <label for="xingdongli-query" class="sr-only m-0 shrink-0 text-sm text-base-content/70 sm:not-sr-only">关键词</label>
             <div class="input input-sm min-w-0 flex-1 gap-2.5 border-base-300 bg-base-200 lg:input-md">
               <LiveIcon name="search" class="size-4 shrink-0 text-base-content/55" />

@@ -280,43 +280,45 @@ onUnmounted(() => {
       @open-workbench="handleOpenWorkbench"
       @context-menu="onContextMenu" />
 
-    <div
-      v-if="menu"
-      ref="menuRef"
-      class="floating-menu"
-      role="menu"
-      aria-label="桌面悬浮菜单"
-      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
-      @contextmenu.prevent>
-      <button type="button" class="floating-menu-item" role="menuitem" @click="handleOpenWorkbench({ kind: 'restore' })">
-        <LiveIcon name="external" />
-        <span>打开主窗口</span>
-      </button>
-      <button type="button" class="floating-menu-item" role="menuitem" @click="handleResetPosition">
-        <LiveIcon name="layers" />
-        <span>重置悬浮位置</span>
-      </button>
-      <button type="button" class="floating-menu-item" role="menuitemcheckbox"
-        :aria-checked="activityPreferences.floatingOnlyActive"
-        @click="handleToggleOnlyActive">
-        <LiveIcon :name="activityPreferences.floatingOnlyActive ? 'check' : 'radio'" />
-        <span>仅在有活动时显示</span>
-      </button>
-      <div class="floating-menu-divider" role="separator"></div>
-      <button type="button" class="floating-menu-item" role="menuitem" @click="handleSnooze(15)">
-        <LiveIcon name="clock" />
-        <span>隐藏 15 分钟</span>
-      </button>
-      <button type="button" class="floating-menu-item" role="menuitem" @click="handleSnooze(60)">
-        <LiveIcon name="clock" />
-        <span>隐藏 1 小时</span>
-      </button>
-      <div class="floating-menu-divider" role="separator"></div>
-      <button type="button" class="floating-menu-item danger" role="menuitem" @click="handleDisableFloating">
-        <LiveIcon name="close" />
-        <span>关闭桌面悬浮</span>
-      </button>
-    </div>
+    <Transition name="app-popover">
+      <div
+        v-if="menu"
+        ref="menuRef"
+        class="floating-menu"
+        role="menu"
+        aria-label="桌面悬浮菜单"
+        :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+        @contextmenu.prevent>
+        <button type="button" class="floating-menu-item" role="menuitem" @click="handleOpenWorkbench({ kind: 'restore' })">
+          <LiveIcon name="external" />
+          <span>打开主窗口</span>
+        </button>
+        <button type="button" class="floating-menu-item" role="menuitem" @click="handleResetPosition">
+          <LiveIcon name="layers" />
+          <span>重置悬浮位置</span>
+        </button>
+        <button type="button" class="floating-menu-item" role="menuitemcheckbox"
+          :aria-checked="activityPreferences.floatingOnlyActive"
+          @click="handleToggleOnlyActive">
+          <LiveIcon :name="activityPreferences.floatingOnlyActive ? 'check' : 'radio'" />
+          <span>仅在有活动时显示</span>
+        </button>
+        <div class="floating-menu-divider" role="separator"></div>
+        <button type="button" class="floating-menu-item" role="menuitem" @click="handleSnooze(15)">
+          <LiveIcon name="clock" />
+          <span>隐藏 15 分钟</span>
+        </button>
+        <button type="button" class="floating-menu-item" role="menuitem" @click="handleSnooze(60)">
+          <LiveIcon name="clock" />
+          <span>隐藏 1 小时</span>
+        </button>
+        <div class="floating-menu-divider" role="separator"></div>
+        <button type="button" class="floating-menu-item danger" role="menuitem" @click="handleDisableFloating">
+          <LiveIcon name="close" />
+          <span>关闭桌面悬浮</span>
+        </button>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -354,16 +356,8 @@ body.floating-island-page .vue-devtools__anchor {
   max-height: min(var(--island-room), 100dvh - 16px);
   overflow-y: auto;
   padding: 5px;
-  border-radius: 12px;
-  background: #f9fbff;
   color: var(--text);
-  box-shadow: inset 0 0 0 1px rgb(30 58 115 / 18%), 0 12px 32px rgb(8 22 48 / 24%), 0 2px 8px rgb(8 22 48 / 12%);
   font-size: 12px;
-}
-
-:root[data-theme="dark"] .floating-menu {
-  background: #14192a;
-  box-shadow: inset 0 0 0 1px rgb(183 202 255 / 22%), 0 14px 36px rgb(0 0 0 / 50%), 0 2px 8px rgb(0 0 0 / 32%);
 }
 
 .floating-menu-item {

@@ -386,7 +386,7 @@ async function remove() {
       <div class="workspace-collapse" :class="{ 'is-open': supplementOpen }">
         <div id="roughcut-supplement-panel" class="workspace-collapse-inner">
           <div class="pt-2">
-            <textarea id="roughcut-supplement" v-model="supplement"
+            <textarea id="roughcut-supplement" v-model="supplement" autocomplete="off"
               class="textarea textarea-sm w-full text-xs! leading-relaxed"
               maxlength="1000" rows="3" :disabled="disabled"
               placeholder="仅对本条视频生效，例如：跳过主播说错尺码的部分，重点保留显瘦对比"></textarea>

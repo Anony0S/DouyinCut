@@ -1254,3 +1254,128 @@ Topics: [.trellis/spec/project/acceptance.md](../../spec/project/acceptance.md)
 ### Status
 
 [OK] **Completed**
+
+
+## Session 128: 抖音发布卡片与发布设置抽屉
+<!-- trellis-session: v=2 fp=58de395aa283f496 -->
+
+**Date**: 2026-12-15
+**Task**: 抖音发布卡片与发布设置抽屉
+**Branch**: `master`
+
+### Summary
+
+按用户确认的画布实现成片卡片和发布助手，将管理账号与导出目录合并到发布设置，保留切换账号和发布状态二次确认。已同步工作区规格及未发布记录。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、test:publish、确认弹窗、路由与 5 项后端发布测试通过。浏览器检查本地主页面与隔离样例的 352px 助手。未进行真实创作者窗口上传、发布或云端验收。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 129: 发布设置动效与全局下拉选项
+<!-- trellis-session: v=2 fp=04619243fc23a548 -->
+
+**Date**: 2026-12-15
+**Task**: 发布设置动效与全局下拉选项
+**Branch**: `master`
+
+### Summary
+
+抽屉标题与内容共用主题渐变，开合滑动、遮罩渐变尊重减少动态效果。13 处单选下拉框沿用原生绑定，共享展开面板样式与主题选中标记，旧内核保留系统选项。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建及发布、外观、窗口偏好、商品平台测试通过。浏览器确认发布页抽屉与菜单两次 Esc 依次关闭，隔离页面复核动画、深色分组及长文本。未实测 Windows 原生 WebView2。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 130: 关闭输入历史与原生校验弹窗
+<!-- trellis-session: v=2 fp=5c4073c48c129617 -->
+
+**Date**: 2026-12-15
+**Task**: 关闭输入历史与原生校验弹窗
+**Branch**: `master`
+
+### Summary
+
+剪辑要求、封面提示词以及其他普通输入框关闭历史建议，必填表单关闭原生气泡。保留短信验证码填充、空白检查、格式和数值范围校验。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建及粗剪、发布、日志、密钥、商品平台、删除、直播时间线、路由和外观测试通过。浏览器隔离验证模板保存状态和无效字段聚焦，未实测带历史记录的 Windows WebView2。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 131: 统一应用内弹窗与开合动效
+<!-- trellis-session: v=2 fp=e927af9cc22d5688 -->
+
+**Date**: 2026-12-15
+**Task**: 统一应用内弹窗与开合动效
+**Branch**: `master`
+
+### Summary
+
+统一居中弹窗、锚定浮层、右键菜单和抽屉的明暗主题外观与开合过渡，跟随减少动态效果偏好。未保存片段切换方案改用应用内确认，取消保留调整。
+Topics: [.trellis/spec/project/workspace.md](../../spec/project/workspace.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建和 23 组前端测试通过。浏览器检查直播间、账号切换及发布设置，隔离页面验证深色模板、登录和确认浮层的进出动画、窄窗口、连续开关与 Esc。未实测 Windows 桌面 WebView2。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 132: 卡片透明度与窗口背景偏好
+<!-- trellis-session: v=2 fp=71796f755b7e8f60 -->
+
+**Date**: 2026-12-15
+**Task**: 卡片透明度与窗口背景偏好
+**Branch**: `master`
+
+### Summary
+
+各页与独立窗口内容卡片使用可调背景。外观与显示提供六种背景、默认 28% 的透明度滑块和独立恢复，沿用现有外观设置保存和同步。
+Topics: [.trellis/spec/project/settings.md](../../spec/project/settings.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 前端构建、13 组前端回归和 Rust 外观持久化测试通过。浏览器验证深浅主题、跨页、刷新、窄窗口与重置。未实测 Windows 桌面多窗口同步。
+
+### Status
+
+[OK] **Completed**

@@ -1,0 +1,159 @@
+/* Native dialogs and conditionally mounted Vue overlays use the same surface. */
+:root {
+  --overlay-scrim: rgb(15 23 42 / 34%);
+  --overlay-ease: cubic-bezier(.2, .8, .2, 1);
+  --overlay-enter: 210ms;
+  --overlay-leave: 150ms;
+  --overlay-surface: radial-gradient(ellipse 580px 230px at 0 0,
+    color-mix(in srgb, var(--accent-ink) 8%, transparent), transparent 85%), var(--color-base-100);
+  --overlay-shadow: 0 10px 32px -6px rgb(12 22 48 / 18%), 0 2px 6px rgb(12 22 48 / 6%);
+}
+:root[data-theme="dark"] {
+  --overlay-scrim: rgb(3 6 16 / 58%);
+  --overlay-shadow: 0 12px 40px rgb(0 0 0 / 38%);
+}
+
+.modal {
+  --dialog-inset: clamp(16px, 2vw, 24px);
+  padding: calc(var(--titlebar-height) + 12px) 12px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  border: 0;
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(3px);
+  color: var(--text);
+  transition: none;
+}
+.modal > .modal-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.modal > .modal-box {
+  box-sizing: border-box;
+  min-width: 0;
+  max-height: min(92dvh, 100%);
+  padding: var(--dialog-inset);
+  border: 1px solid color-mix(in srgb, var(--app-border) 80%, var(--accent-ink) 20%);
+  border-radius: 18px;
+  background: var(--overlay-surface);
+  box-shadow: var(--overlay-shadow), 0 24px 80px -24px rgb(8 16 38 / 24%);
+  overflow-wrap: anywhere;
+  scale: none;
+  translate: none;
+  transition: none;
+}
+.modal-box .dialog-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 650;
+}
+.dialog-title > .live-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+  border-radius: 11px;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, currentColor 11%, var(--color-base-100));
+}
+.dialog-title.is-danger > .live-icon { color: var(--color-error); }
+.modal-box .dialog-description, .exit-modal .modal-box:not(.exit-progress) > p {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+.modal-box .dialog-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--text-muted);
+}
+.modal-box .dialog-close:hover { color: var(--text); background: var(--surface-secondary); }
+.modal-box .modal-action {
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--app-border);
+}
+.modal-box .modal-action > .btn {
+  min-height: 34px;
+  height: auto;
+  min-width: 76px;
+  padding: 6px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.modal-box .modal-action > .btn:not(.btn-primary, .btn-error, .btn-soft, .btn-outline, :hover) {
+  background: var(--color-base-100);
+  border-color: var(--app-border);
+  color: var(--text-secondary);
+}
+.modal-box :is(.input, .textarea, .select) { border-radius: 9px; }
+.modal-box .dialog-title + img { margin-top: 14px; }
+.modal-box .prompt-markdown { border-radius: 10px; }
+
+/* Explicitly reset daisyUI's initial opacity, scale and independent translate.
+   Keep native dialogs in the top layer until the close transition finishes. */
+.modal:is([open], .modal-open), .modal > .modal-box { opacity: 1; }
+.modal:not([open], .modal-open), .modal.app-modal-enter-from, .modal.app-modal-leave-to {
+  opacity: 0;
+}
+.modal.app-modal-leave-active, .app-popover-leave-active { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .modal {
+    transition: opacity var(--overlay-leave) ease-in, visibility 0s linear var(--overlay-leave),
+      overlay var(--overlay-leave) allow-discrete;
+  }
+  .modal > .modal-box {
+    transform: translateY(8px) scale(.985);
+    transition: transform var(--overlay-leave) ease-in;
+  }
+  .modal:is([open], .modal-open):not(.app-modal-leave-active) {
+    transition: opacity var(--overlay-enter) ease-out;
+  }
+  .modal:is([open], .modal-open):not(.app-modal-enter-from, .app-modal-leave-to) > .modal-box {
+    transform: none;
+    transition: transform var(--overlay-enter) var(--overlay-ease);
+  }
+  @starting-style {
+    dialog.modal[open] { opacity: 0; }
+    dialog.modal[open]:not(.app-modal-enter-from, .app-modal-leave-to) > .modal-box {
+      transform: translateY(10px) scale(.985);
+    }
+  }
+  .app-popover-enter-active { transition: opacity 150ms ease-out, transform 150ms var(--overlay-ease); }
+  .app-popover-leave-active { transition: opacity 110ms ease-in, transform 110ms ease-in; }
+  .app-popover-enter-from, .app-popover-leave-to { opacity: 0; }
+  :is(.app-popover-enter-from, .app-popover-leave-to):not(.menu-shade) { transform: scale(.975); }
+  .menu-shade.app-popover-enter-active .file-menu { transition: transform 150ms var(--overlay-ease); }
+  .menu-shade.app-popover-leave-active .file-menu { transition: transform 110ms ease-in; }
+  :is(.app-popover-enter-from, .app-popover-leave-to) .file-menu { transform: scale(.975); }
+}
+
+:is(.workspace-popover, .confirm-popover, .job-error-popover, .live-room-settings-panel, .clip-context-menu,
+    .file-menu, .floating-menu, .live-context-menu, .recording-calendar) {
+  border: 1px solid var(--app-border);
+  border-radius: 13px;
+  background: var(--overlay-surface);
+  box-shadow: var(--overlay-shadow);
+}
+.confirm-popover, .job-error-popover { padding: 16px; }
+.confirm-popover-title, .job-error-heading strong { font-size: 14px; font-weight: 650; }
+
+.recording-calendar { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .recording-calendar { transition: opacity 150ms ease-out, scale 150ms var(--overlay-ease); }
+}

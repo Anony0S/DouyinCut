@@ -20,7 +20,7 @@ function load(file) {
   const module = { exports: {} }; cache.set(file, module)
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'module', 'exports', code)(name => {
-    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {}, vModelSelect: {}, vShow }
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelCheckbox: {}, vModelSelect: {}, vShow }
     if (name === 'vue-router') return router
     if (!name.startsWith('.')) return require(name)
     const dep = path.resolve(path.dirname(file), name)
@@ -55,9 +55,9 @@ const status = { platform: 'xingdou', logged_in: false, mobile: '', member_name:
 const loggedIn = { ...status, logged_in: true, mobile: '138****0000', member_name: '测试账号', member_id: '123',
   main_ip_id: '11', main_ip_name: '店铺 A', scopes: [{ id: '11', name: '店铺 A' }], last_validated_at: 12345 }
 let respond
-async function mount(file, props = {}) {
+async function mount(file, props = {}, root = node('root')) {
   const pinia = createPinia(); setActivePinia(pinia)
-  const root = node('root'), app = renderer.createApp(load(file).default, props)
+  const app = renderer.createApp(load(file).default, props)
   app.use(pinia); app.mount(root); await settle()
   return { root, app, session: load('stores/session.ts').useSessionStore(pinia) }
 }
@@ -171,7 +171,10 @@ async function verifyDaduoduoControls() {
     await settle()
     assert.ok(!button(dialog, '保存绑定').props.disabled)
     const [form] = all(dialog, el => el.type === 'form')
-    await form.props.onSubmit({ preventDefault() {} }); await settle()
+    await form.props.onSubmit({ currentTarget: { checkValidity: () => false, elements: [] }, preventDefault() {} }); await settle()
+    assert.equal(saved, 0)
+    assert.ok(dialog.open)
+    await form.props.onSubmit({ currentTarget: { checkValidity: () => true }, preventDefault() {} }); await settle()
     assert.deepEqual(calls.find(call => call.url.endsWith('/monitor-b/product-platform')).body,
       { binding: { platform: 'daduoduo', ip_id: 'test-ip' } })
     assert.equal(dialog.open, false)
@@ -195,7 +198,7 @@ async function verifySearch() {
     cover: 'javascript:alert(1)' }
   const xingdouResult = { product: { ...firstProduct, promotion_url: null }, scope_name: '店铺 A', can_add_to_showcase: true }
   respond = () => xingdouResult
-  const mountSearch = keyword => mount('components/product/ProductSearchDialog.vue', { keyword, monitorId: 'monitor' })
+  const mountSearch = keyword => mount('components/product/ProductSearchDialog.vue', { keyword, monitorId: 'monitor' }, body)
   let mounted = await mountSearch(' 测试商品 ')
   try {
     assert.ok(text(body).includes('测试商品'))
@@ -362,7 +365,7 @@ async function verifyXingdongli() {
     scope.props['onUpdate:modelValue']('42'); await settle()
     assert.ok(!button(dialog, '保存绑定').props.disabled)
     const [form] = all(dialog, el => el.type === 'form')
-    await form.props.onSubmit({ preventDefault() {} }); await settle()
+    await form.props.onSubmit({ currentTarget: { checkValidity: () => true }, preventDefault() {} }); await settle()
     assert.deepEqual(calls.at(-1).body, { binding: { platform: 'xingdongli', ip_id: '42' } })
   } finally { mounted.app.unmount() }
   respond = (url, options) => {
@@ -439,7 +442,7 @@ async function verifyXingdongli() {
     mounted.app.unmount()
     delete window.__TAURI_INTERNALS__
   }
-  mounted = await mount('components/product/ProductSearchDialog.vue', { keyword: '商品', monitorId: 'monitor' })
+  mounted = await mount('components/product/ProductSearchDialog.vue', { keyword: '商品', monitorId: 'monitor' }, body)
   assert.equal(all(body, el => el.type === 'article').length, 1, 'lecture search shows the first result even when the API returns a page')
   assert.ok(text(body).includes(first.title))
   assert.ok(!text(body).includes(second.title))
@@ -449,7 +452,7 @@ async function verifyXingdongli() {
   assert.deepEqual(calls.at(-1).body, { keyword: '商品', monitor_id: 'monitor' })
   mounted.app.unmount()
   respond = () => ({ status: 401, body: { detail: { code: 'XINGDONGLI_AUTH_REQUIRED', message: '已失效' } } })
-  mounted = await mount('components/product/ProductSearchDialog.vue', { keyword: '商品', monitorId: 'monitor' })
+  mounted = await mount('components/product/ProductSearchDialog.vue', { keyword: '商品', monitorId: 'monitor' }, body)
   assert.deepEqual(navigation.at(-1), { path: '/settings', query: { cloudTab: 'product-platform', platform: 'xingdongli' } })
   mounted.app.unmount()
   const navigationCount = navigation.length

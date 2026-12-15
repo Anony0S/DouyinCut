@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LiveIcon from "./live/LiveIcon.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, ApiError } from "../api";
 import { useProjectStore } from "../stores/project";
@@ -467,326 +468,329 @@ onUnmounted(() => {
   </li>
 
   <!-- 宽版存储分析与清理弹窗 -->
-  <div v-if="modalOpen" class="modal modal-open" role="presentation">
-    <section
-      class="modal-box flex max-h-[88dvh] w-full max-w-3xl flex-col gap-4 p-5"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="storage-cleanup-title">
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <h2 id="storage-cleanup-title" class="text-lg font-semibold">存储分析与清理</h2>
-          <p class="mt-0.5 text-xs text-base-content/65">
-            按时间范围与业务类型自主勾选清理，所有删除操作不可撤销。
-          </p>
-        </div>
-        <button
-          type="button"
-          class="btn btn-ghost btn-sm btn-square"
-          aria-label="关闭窗口"
-          :disabled="busy"
-          @click="closeCleanupModal">
-          ✕
-        </button>
-      </div>
-
-      <!-- 清理结果反馈 -->
-      <template v-if="resultSummary">
-        <div class="alert alert-soft text-sm" :class="resultSummary.partial ? 'alert-warning' : 'alert-success'">
+  <Transition name="app-modal">
+    <div v-if="modalOpen" class="modal modal-open" role="presentation">
+      <section
+        class="modal-box flex max-h-[88dvh] w-full max-w-3xl flex-col gap-4 p-5"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="storage-cleanup-title">
+        <div class="flex items-start justify-between gap-3">
           <div>
-            <p class="font-semibold">{{ resultSummary.title }}</p>
-            <p class="mt-1">{{ resultSummary.message }}</p>
+            <h2 id="storage-cleanup-title" class="dialog-title"><LiveIcon name="database" />存储分析与清理</h2>
+            <p class="dialog-description">
+              按时间范围与业务类型自主勾选清理，所有删除操作不可撤销。
+            </p>
           </div>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm btn-square dialog-close"
+            aria-label="关闭窗口"
+            :disabled="busy"
+            @click="closeCleanupModal">
+            <LiveIcon name="close" />
+          </button>
         </div>
-        <div class="modal-action mt-0">
-          <button type="button" class="btn btn-sm btn-ghost" @click="resultSummary = null">继续清理其他分类</button>
-          <button type="button" class="btn btn-sm btn-primary" @click="closeCleanupModal">完成</button>
-        </div>
-      </template>
 
-      <template v-else>
-        <!-- 时间范围与快捷预设 -->
-        <div class="flex flex-col gap-2.5 rounded-xl border border-base-300 bg-base-200/50 p-3">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="mr-1 text-xs font-medium text-base-content/75">清理范围</span>
-            <button
-              v-for="preset in DAY_PRESETS"
-              :key="preset.value"
-              type="button"
-              class="btn btn-xs rounded-full"
-              :class="retentionDays === preset.value ? 'btn-primary' : 'btn-ghost bg-base-100 border-base-300'"
-              :disabled="busy"
-              @click="setRetentionDays(preset.value)">
-              {{ preset.label }}
-            </button>
-            <label class="ml-auto inline-flex items-center gap-1.5 text-xs text-base-content/75">
-              <span>自定义</span>
-              <input
-                type="number"
-                min="0"
-                step="1"
-                class="input input-xs w-16 border-base-300 bg-base-100 text-center tabular-nums"
-                :aria-invalid="!validRetentionDays"
-                :value="Number.isNaN(retentionDays) ? '' : retentionDays"
+        <!-- 清理结果反馈 -->
+        <template v-if="resultSummary">
+          <div class="alert alert-soft text-sm" :class="resultSummary.partial ? 'alert-warning' : 'alert-success'">
+            <div>
+              <p class="font-semibold">{{ resultSummary.title }}</p>
+              <p class="mt-1">{{ resultSummary.message }}</p>
+            </div>
+          </div>
+          <div class="modal-action">
+            <button type="button" class="btn btn-sm btn-ghost" @click="resultSummary = null">继续清理其他分类</button>
+            <button type="button" class="btn btn-sm btn-primary" @click="closeCleanupModal">完成</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <!-- 时间范围与快捷预设 -->
+          <div class="flex flex-col gap-2.5 rounded-xl border border-base-300 bg-base-200/50 p-3">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="mr-1 text-xs font-medium text-base-content/75">清理范围</span>
+              <button
+                v-for="preset in DAY_PRESETS"
+                :key="preset.value"
+                type="button"
+                class="btn btn-xs rounded-full"
+                :class="retentionDays === preset.value ? 'btn-primary' : 'btn-ghost bg-base-100 border-base-300'"
                 :disabled="busy"
-                @input="onCustomDaysInput(($event.target as HTMLInputElement).value)" />
-              <span>天前（0 = 全部）</span>
-            </label>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-1.5 border-t border-base-300/70 pt-2">
-            <span class="mr-1 text-xs font-medium text-base-content/75">快捷勾选</span>
-            <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('safe')">
-              仅清安全缓存
-            </button>
-            <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('live')">
-              清直播旧录像（保留项目）
-            </button>
-            <button
-              type="button"
-              class="btn btn-xs"
-              :class="isAllManagedSelected ? 'btn-error btn-soft' : 'btn-ghost border-base-300 bg-base-100 text-error'"
-              :disabled="busy"
-              @click="applyPreset('all')">
-              一键全选（清理{{ retentionDays === 0 ? "全部" : `${retentionDays}天前` }}所有业务数据与记录）
-            </button>
-          </div>
-        </div>
-
-        <p v-if="!validRetentionDays" class="text-xs text-error">请输入大于或等于 0 的整数天数（0 表示全部）。</p>
-        <div v-if="errorMessage" role="alert" class="alert alert-soft alert-error py-2 text-xs">
-          <span>{{ errorMessage }}</span>
-          <button type="button" class="btn btn-xs" :disabled="loading" @click="fetchOverview(retentionDays)">重试</button>
-        </div>
-
-        <!-- 主体：左环形图 + 右分类勾选列表 -->
-        <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden md:grid-cols-[232px_minmax(0,1fr)]">
-          <!-- 左侧环形图 -->
-          <div class="flex flex-col items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 p-3.5">
-            <div class="join w-full">
-              <button
-                type="button"
-                class="btn btn-xs join-item flex-1"
-                :class="chartMode === 'total' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
-                @click="chartMode = 'total'">
-                总占用分布
+                @click="setRetentionDays(preset.value)">
+                {{ preset.label }}
               </button>
-              <button
-                type="button"
-                class="btn btn-xs join-item flex-1"
-                :class="chartMode === 'eligible' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
-                @click="chartMode = 'eligible'">
-                可清理分布
-              </button>
-            </div>
-
-            <div class="relative grid size-48 place-items-center">
-              <div v-if="loading" class="loading loading-spinner loading-md text-primary" />
-              <svg v-else viewBox="0 0 180 180" class="size-48 -rotate-90" role="img" aria-label="存储占用环形图">
-                <circle
-                  cx="90"
-                  cy="90"
-                  :r="DONUT_RADIUS"
-                  fill="none"
-                  class="stroke-base-300/70"
-                  stroke-width="20" />
-                <circle
-                  v-for="slice in donutSlices"
-                  :key="slice.id"
-                  cx="90"
-                  cy="90"
-                  :r="DONUT_RADIUS"
-                  fill="none"
-                  :stroke="slice.color"
-                  :stroke-width="hoveredCategory === slice.id ? 24 : 20"
-                  :stroke-dasharray="slice.dasharray"
-                  :stroke-dashoffset="slice.dashoffset"
-                  class="cursor-pointer transition-all duration-150"
-                  :style="{
-                    opacity: hoveredCategory && hoveredCategory !== slice.id ? 0.35 : 1,
-                  }"
-                  @mouseenter="hoveredCategory = slice.id"
-                  @mouseleave="hoveredCategory = null" />
-              </svg>
-
-              <div v-if="!loading && overview" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
-                <template v-if="hoveredSlice">
-                  <span class="max-w-full truncate text-[11px] font-medium text-base-content/70">{{ hoveredSlice.label }}</span>
-                  <strong class="mt-0.5 text-base font-bold tabular-nums">{{ formatBytes(hoveredSlice.value) }}</strong>
-                  <span class="text-[11px] text-base-content/55 tabular-nums">{{ hoveredSlice.percent.toFixed(1) }}%</span>
-                </template>
-                <template v-else>
-                  <span class="text-[11px] text-base-content/60">
-                    {{ chartMode === "total" ? "工作目录总占用" : `${retentionDays === 0 ? "全部" : `${retentionDays}天前`}可清理` }}
-                  </span>
-                  <strong class="mt-0.5 text-base font-bold tabular-nums">
-                    {{ formatBytes(chartMode === "total" ? overview.managed_total_bytes : defaultEligibleBytes) }}
-                  </strong>
-                  <span class="mt-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success tabular-nums">
-                    预计释放 {{ formatBytes(selectedSummary.bytes) }}
-                  </span>
-                </template>
-              </div>
-            </div>
-
-            <div v-if="overview && overview.disk_total_bytes > 0" class="w-full rounded-lg bg-base-200/60 px-2.5 py-2 text-[11px] text-base-content/75 tabular-nums">
-              <div class="flex items-center justify-between">
-                <span>所在磁盘剩余</span>
-                <strong>{{ formatBytes(overview.disk_free_bytes) }}</strong>
-              </div>
-              <div v-if="selectedSummary.bytes > 0" class="mt-1 flex items-center justify-between text-success">
-                <span>清理后预计剩余</span>
-                <strong>{{ formatBytes(overview.disk_free_bytes + selectedSummary.bytes) }}</strong>
-              </div>
-            </div>
-          </div>
-
-          <!-- 右侧分类自主勾选列表 -->
-          <div class="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]">
-            <div v-if="loading && !overview" class="py-12 text-center text-sm text-base-content/60">
-              正在扫描工作目录文件分布…
-            </div>
-            <template v-else-if="overview">
-              <label
-                v-for="cat in overview.categories"
-                :key="cat.id"
-                class="flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors"
-                :class="[
-                  cat.cleanable ? 'cursor-pointer' : 'cursor-default opacity-80',
-                  hoveredCategory === cat.id
-                    ? 'border-primary/60 bg-primary/5'
-                    : cat.cleanable && selectedCategories.has(cat.id as CleanableCategoryId)
-                      ? 'border-base-300 bg-base-200/45'
-                      : 'border-base-300/80 bg-base-100 hover:bg-base-200/30',
-                ]"
-                @mouseenter="hoveredCategory = cat.id"
-                @mouseleave="hoveredCategory = null">
+              <label class="ml-auto inline-flex items-center gap-1.5 text-xs text-base-content/75">
+                <span>自定义</span>
                 <input
-                  v-if="cat.cleanable"
-                  type="checkbox"
-                  class="checkbox checkbox-sm mt-0.5 shrink-0"
-                  :checked="selectedCategories.has(cat.id as CleanableCategoryId)"
+                  type="number"
+                  autocomplete="off"
+                  min="0"
+                  step="1"
+                  class="input input-xs w-16 border-base-300 bg-base-100 text-center tabular-nums"
+                  :aria-invalid="!validRetentionDays"
+                  :value="Number.isNaN(retentionDays) ? '' : retentionDays"
                   :disabled="busy"
-                  @change="toggleCategory(cat.id as CleanableCategoryId, ($event.target as HTMLInputElement).checked)" />
-                <span v-else class="mt-1 size-4 shrink-0 text-center text-xs text-base-content/40">—</span>
+                  @input="onCustomDaysInput(($event.target as HTMLInputElement).value)" />
+                <span>天前（0 = 全部）</span>
+              </label>
+            </div>
 
-                <span
-                  class="mt-1.5 size-2.5 shrink-0 rounded-full"
-                  :style="{ backgroundColor: cat.color }"
-                  aria-hidden="true" />
+            <div class="flex flex-wrap items-center gap-1.5 border-t border-base-300/70 pt-2">
+              <span class="mr-1 text-xs font-medium text-base-content/75">快捷勾选</span>
+              <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('safe')">
+                仅清安全缓存
+              </button>
+              <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('live')">
+                清直播旧录像（保留项目）
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs"
+                :class="isAllManagedSelected ? 'btn-error btn-soft' : 'btn-ghost border-base-300 bg-base-100 text-error'"
+                :disabled="busy"
+                @click="applyPreset('all')">
+                一键全选（清理{{ retentionDays === 0 ? "全部" : `${retentionDays}天前` }}所有业务数据与记录）
+              </button>
+            </div>
+          </div>
 
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="text-sm font-semibold">{{ cat.label }}</span>
-                    <span class="badge badge-xs badge-soft" :class="riskBadge(cat.risk).cls">
-                      {{ riskBadge(cat.risk).label }}
-                    </span>
-                  </div>
-                  <p class="mt-0.5 text-xs leading-relaxed text-base-content/65">
-                    {{ cat.description }}
-                  </p>
-                </div>
+          <p v-if="!validRetentionDays" class="text-xs text-error">请输入大于或等于 0 的整数天数（0 表示全部）。</p>
+          <div v-if="errorMessage" role="alert" class="alert alert-soft alert-error py-2 text-xs">
+            <span>{{ errorMessage }}</span>
+            <button type="button" class="btn btn-xs" :disabled="loading" @click="fetchOverview(retentionDays)">重试</button>
+          </div>
 
-                <div class="shrink-0 text-right tabular-nums">
-                  <template v-if="cat.cleanable">
-                    <div class="text-sm font-semibold" :class="(cat.eligible_bytes > 0 || cat.eligible_records > 0) ? 'text-base-content' : 'text-base-content/40'">
-                      <template v-if="cat.id === 'live_history_records'">
-                        {{ cat.eligible_items > 0 ? `${cat.eligible_items} 场` : "无到期" }}
-                      </template>
-                      <template v-else>
-                        {{ cat.eligible_bytes > 0 ? formatBytes(cat.eligible_bytes) : "无可清理" }}
-                      </template>
-                    </div>
-                    <div class="text-[11px] text-base-content/60">
-                      {{ categoryItemLabel(cat) }}
-                    </div>
-                    <div v-if="cat.total_bytes > 0 && cat.total_bytes !== cat.eligible_bytes" class="text-[11px] text-base-content/45">
-                      总计 {{ formatBytes(cat.total_bytes) }}
-                    </div>
+          <!-- 主体：左环形图 + 右分类勾选列表 -->
+          <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden md:grid-cols-[232px_minmax(0,1fr)]">
+            <!-- 左侧环形图 -->
+            <div class="flex flex-col items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 p-3.5">
+              <div class="join w-full">
+                <button
+                  type="button"
+                  class="btn btn-xs join-item flex-1"
+                  :class="chartMode === 'total' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
+                  @click="chartMode = 'total'">
+                  总占用分布
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs join-item flex-1"
+                  :class="chartMode === 'eligible' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
+                  @click="chartMode = 'eligible'">
+                  可清理分布
+                </button>
+              </div>
+
+              <div class="relative grid size-48 place-items-center">
+                <div v-if="loading" class="loading loading-spinner loading-md text-primary" />
+                <svg v-else viewBox="0 0 180 180" class="size-48 -rotate-90" role="img" aria-label="存储占用环形图">
+                  <circle
+                    cx="90"
+                    cy="90"
+                    :r="DONUT_RADIUS"
+                    fill="none"
+                    class="stroke-base-300/70"
+                    stroke-width="20" />
+                  <circle
+                    v-for="slice in donutSlices"
+                    :key="slice.id"
+                    cx="90"
+                    cy="90"
+                    :r="DONUT_RADIUS"
+                    fill="none"
+                    :stroke="slice.color"
+                    :stroke-width="hoveredCategory === slice.id ? 24 : 20"
+                    :stroke-dasharray="slice.dasharray"
+                    :stroke-dashoffset="slice.dashoffset"
+                    class="cursor-pointer transition-all duration-150"
+                    :style="{
+                      opacity: hoveredCategory && hoveredCategory !== slice.id ? 0.35 : 1,
+                    }"
+                    @mouseenter="hoveredCategory = slice.id"
+                    @mouseleave="hoveredCategory = null" />
+                </svg>
+
+                <div v-if="!loading && overview" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
+                  <template v-if="hoveredSlice">
+                    <span class="max-w-full truncate text-[11px] font-medium text-base-content/70">{{ hoveredSlice.label }}</span>
+                    <strong class="mt-0.5 text-base font-bold tabular-nums">{{ formatBytes(hoveredSlice.value) }}</strong>
+                    <span class="text-[11px] text-base-content/55 tabular-nums">{{ hoveredSlice.percent.toFixed(1) }}%</span>
                   </template>
                   <template v-else>
-                    <div class="text-sm font-semibold text-base-content/75">
-                      {{ formatBytes(cat.total_bytes) }}
-                    </div>
-                    <div class="text-[11px] text-base-content/50">
-                      {{ cat.total_files }} 个文件
-                    </div>
+                    <span class="text-[11px] text-base-content/60">
+                      {{ chartMode === "total" ? "工作目录总占用" : `${retentionDays === 0 ? "全部" : `${retentionDays}天前`}可清理` }}
+                    </span>
+                    <strong class="mt-0.5 text-base font-bold tabular-nums">
+                      {{ formatBytes(chartMode === "total" ? overview.managed_total_bytes : defaultEligibleBytes) }}
+                    </strong>
+                    <span class="mt-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success tabular-nums">
+                      预计释放 {{ formatBytes(selectedSummary.bytes) }}
+                    </span>
                   </template>
                 </div>
-              </label>
+              </div>
 
-              <!-- 外部原始视频独立核对区 -->
-              <div
-                v-if="overview.external_originals.length > 0"
-                class="rounded-xl border border-error/35 bg-error/5 p-3 text-xs">
-                <label class="flex cursor-pointer items-start gap-2.5">
+              <div v-if="overview && overview.disk_total_bytes > 0" class="w-full rounded-lg bg-base-200/60 px-2.5 py-2 text-[11px] text-base-content/75 tabular-nums">
+                <div class="flex items-center justify-between">
+                  <span>所在磁盘剩余</span>
+                  <strong>{{ formatBytes(overview.disk_free_bytes) }}</strong>
+                </div>
+                <div v-if="selectedSummary.bytes > 0" class="mt-1 flex items-center justify-between text-success">
+                  <span>清理后预计剩余</span>
+                  <strong>{{ formatBytes(overview.disk_free_bytes + selectedSummary.bytes) }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- 右侧分类自主勾选列表 -->
+            <div class="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]">
+              <div v-if="loading && !overview" class="py-12 text-center text-sm text-base-content/60">
+                正在扫描工作目录文件分布…
+              </div>
+              <template v-else-if="overview">
+                <label
+                  v-for="cat in overview.categories"
+                  :key="cat.id"
+                  class="flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors"
+                  :class="[
+                    cat.cleanable ? 'cursor-pointer' : 'cursor-default opacity-80',
+                    hoveredCategory === cat.id
+                      ? 'border-primary/60 bg-primary/5'
+                      : cat.cleanable && selectedCategories.has(cat.id as CleanableCategoryId)
+                        ? 'border-base-300 bg-base-200/45'
+                        : 'border-base-300/80 bg-base-100 hover:bg-base-200/30',
+                  ]"
+                  @mouseenter="hoveredCategory = cat.id"
+                  @mouseleave="hoveredCategory = null">
                   <input
+                    v-if="cat.cleanable"
                     type="checkbox"
-                    class="checkbox checkbox-sm checkbox-error mt-0.5 shrink-0"
-                    :checked="selectedCategories.has('external_originals')"
+                    class="checkbox checkbox-sm mt-0.5 shrink-0"
+                    :checked="selectedCategories.has(cat.id as CleanableCategoryId)"
                     :disabled="busy"
-                    @change="toggleCategory('external_originals', ($event.target as HTMLInputElement).checked)" />
+                    @change="toggleCategory(cat.id as CleanableCategoryId, ($event.target as HTMLInputElement).checked)" />
+                  <span v-else class="mt-1 size-4 shrink-0 text-center text-xs text-base-content/40">—</span>
+
+                  <span
+                    class="mt-1.5 size-2.5 shrink-0 rounded-full"
+                    :style="{ backgroundColor: cat.color }"
+                    aria-hidden="true" />
+
                   <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="font-semibold text-error">
-                        同时删除外部登记的原始视频（工作目录之外）
-                      </span>
-                      <span class="font-semibold text-error tabular-nums">
-                        {{ overview.external_originals.length }} 个 · {{ formatBytes(overview.external_originals_bytes) }}
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-sm font-semibold">{{ cat.label }}</span>
+                      <span class="badge badge-xs badge-soft" :class="riskBadge(cat.risk).cls">
+                        {{ riskBadge(cat.risk).label }}
                       </span>
                     </div>
-                    <p class="mt-0.5 text-base-content/70">
-                      本地导入时登记的原件路径，勾选后将随对应到期项目一并从原位置删除，请逐条核对。
+                    <p class="mt-0.5 text-xs leading-relaxed text-base-content/65">
+                      {{ cat.description }}
                     </p>
+                  </div>
+
+                  <div class="shrink-0 text-right tabular-nums">
+                    <template v-if="cat.cleanable">
+                      <div class="text-sm font-semibold" :class="(cat.eligible_bytes > 0 || cat.eligible_records > 0) ? 'text-base-content' : 'text-base-content/40'">
+                        <template v-if="cat.id === 'live_history_records'">
+                          {{ cat.eligible_items > 0 ? `${cat.eligible_items} 场` : "无到期" }}
+                        </template>
+                        <template v-else>
+                          {{ cat.eligible_bytes > 0 ? formatBytes(cat.eligible_bytes) : "无可清理" }}
+                        </template>
+                      </div>
+                      <div class="text-[11px] text-base-content/60">
+                        {{ categoryItemLabel(cat) }}
+                      </div>
+                      <div v-if="cat.total_bytes > 0 && cat.total_bytes !== cat.eligible_bytes" class="text-[11px] text-base-content/45">
+                        总计 {{ formatBytes(cat.total_bytes) }}
+                      </div>
+                    </template>
+                    <template v-else>
+                      <div class="text-sm font-semibold text-base-content/75">
+                        {{ formatBytes(cat.total_bytes) }}
+                      </div>
+                      <div class="text-[11px] text-base-content/50">
+                        {{ cat.total_files }} 个文件
+                      </div>
+                    </template>
                   </div>
                 </label>
 
-                <ul
-                  v-if="selectedCategories.has('external_originals')"
-                  class="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-lg bg-base-100/90 p-2 font-mono text-[11px] text-error break-all">
-                  <li v-for="ext in activeExternalOriginals" :key="ext.path" class="flex justify-between gap-2">
-                    <span>{{ ext.path }}</span>
-                    <span class="shrink-0 text-base-content/60">{{ formatBytes(ext.size_bytes) }}</span>
-                  </li>
-                </ul>
-              </div>
-            </template>
-          </div>
-        </div>
+                <!-- 外部原始视频独立核对区 -->
+                <div
+                  v-if="overview.external_originals.length > 0"
+                  class="rounded-xl border border-error/35 bg-error/5 p-3 text-xs">
+                  <label class="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      class="checkbox checkbox-sm checkbox-error mt-0.5 shrink-0"
+                      :checked="selectedCategories.has('external_originals')"
+                      :disabled="busy"
+                      @change="toggleCategory('external_originals', ($event.target as HTMLInputElement).checked)" />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-semibold text-error">
+                          同时删除外部登记的原始视频（工作目录之外）
+                        </span>
+                        <span class="font-semibold text-error tabular-nums">
+                          {{ overview.external_originals.length }} 个 · {{ formatBytes(overview.external_originals_bytes) }}
+                        </span>
+                      </div>
+                      <p class="mt-0.5 text-base-content/70">
+                        本地导入时登记的原件路径，勾选后将随对应到期项目一并从原位置删除，请逐条核对。
+                      </p>
+                    </div>
+                  </label>
 
-        <!-- 保留边界说明 -->
-        <p v-if="hasHighRiskSelection" class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-base-content/80">
-          安全保护：云端与本地设置、系统凭据（API Key / 登录态）、直播间监控配置与平台绑定、独立剪映草稿目录，以及正在进行的录制与后台任务均会保留。
-        </p>
+                  <ul
+                    v-if="selectedCategories.has('external_originals')"
+                    class="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-lg bg-base-100/90 p-2 font-mono text-[11px] text-error break-all">
+                    <li v-for="ext in activeExternalOriginals" :key="ext.path" class="flex justify-between gap-2">
+                      <span>{{ ext.path }}</span>
+                      <span class="shrink-0 text-base-content/60">{{ formatBytes(ext.size_bytes) }}</span>
+                    </li>
+                  </ul>
+                </div>
+              </template>
+            </div>
+          </div>
 
-        <!-- 底部汇总与操作 -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-base-300 pt-3">
-          <div class="text-xs text-base-content/75 tabular-nums">
-            <template v-if="overview">
-              预计清理 <strong>{{ selectedSummary.files }}</strong> 个文件
-              <template v-if="selectedSummary.records > 0">、<strong>{{ selectedSummary.records }}</strong> 条记录</template>，
-              释放 <strong class="text-sm text-base-content">{{ formatBytes(selectedSummary.bytes) }}</strong>
-            </template>
+          <!-- 保留边界说明 -->
+          <p v-if="hasHighRiskSelection" class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-base-content/80">
+            安全保护：云端与本地设置、系统凭据（API Key / 登录态）、直播间监控配置与平台绑定、独立剪映草稿目录，以及正在进行的录制与后台任务均会保留。
+          </p>
+
+          <!-- 底部汇总与操作 -->
+          <div class="flex flex-wrap items-center justify-between gap-3 border-t border-base-300 pt-3">
+            <div class="text-xs text-base-content/75 tabular-nums">
+              <template v-if="overview">
+                预计清理 <strong>{{ selectedSummary.files }}</strong> 个文件
+                <template v-if="selectedSummary.records > 0">、<strong>{{ selectedSummary.records }}</strong> 条记录</template>，
+                释放 <strong class="text-sm text-base-content">{{ formatBytes(selectedSummary.bytes) }}</strong>
+              </template>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || busy" @click="fetchOverview(retentionDays)">
+                重新扫描
+              </button>
+              <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="closeCleanupModal">
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-error"
+                :disabled="!canConfirmCleanup"
+                @click="runCleanup">
+                <span v-if="busy" class="loading loading-spinner loading-xs" aria-hidden="true" />
+                {{ busy ? "清理中…" : hasHighRiskSelection ? "确认彻底清理" : "确认清理" }}
+              </button>
+            </div>
           </div>
-          <div class="flex items-center gap-2">
-            <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || busy" @click="fetchOverview(retentionDays)">
-              重新扫描
-            </button>
-            <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="closeCleanupModal">
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm btn-error"
-              :disabled="!canConfirmCleanup"
-              @click="runCleanup">
-              <span v-if="busy" class="loading loading-spinner loading-xs" aria-hidden="true" />
-              {{ busy ? "清理中…" : hasHighRiskSelection ? "确认彻底清理" : "确认清理" }}
-            </button>
-          </div>
-        </div>
-      </template>
-    </section>
-    <button class="modal-backdrop" type="button" aria-label="关闭存储清理弹窗" @click="closeCleanupModal" />
-  </div>
+        </template>
+      </section>
+      <button class="modal-backdrop" type="button" aria-label="关闭存储清理弹窗" @click="closeCleanupModal" />
+    </div>
+  </Transition>
 </template>

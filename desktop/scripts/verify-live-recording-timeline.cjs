@@ -88,7 +88,7 @@ function load(file) {
   const result = { exports: {} }; cache.set(file, result)
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'module', 'exports', code)(name => {
-    if (name === 'vue') return { ...vue, vModelText: {}, vModelCheckbox: {} }
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelCheckbox: {} }
     if (name === '@tauri-apps/plugin-opener') return { openUrl: async url => openedUrls.push(url) }
     if (!name.startsWith('.')) return require(name)
     const dep = path.resolve(path.dirname(file), name)

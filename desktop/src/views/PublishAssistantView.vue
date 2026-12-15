@@ -4,6 +4,7 @@ import { writeClipboard } from '../clipboard'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import {
+  formatPublishDuration,
   formatTitleSuggestionFullText,
   injectCreatorVideo,
   notifyPublishUpdated,
@@ -121,12 +122,6 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function formatDuration(us: number): string {
-  const totalSeconds = Math.max(0, Math.round(us / 1_000_000))
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return minutes > 0 ? `${minutes}分${String(seconds).padStart(2, '0')}秒` : `${seconds}秒`
-}
 
 function chooseDefaultVideo(preferredKey?: string) {
   const key = (preferredKey ?? selectedVideoKey.value).trim()
@@ -270,6 +265,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('douyincut-publish-select', onSelectEvent)
 })
+const previewDialog = ref<HTMLDialogElement>()
+watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 </script>
 
 <template>
@@ -294,8 +291,11 @@ onUnmounted(() => {
     <template v-else>
       <header class="assistant-header">
         <div class="assistant-account-chip" :style="currentAccount?.color ? { '--account-color': currentAccount.color } : {}">
-          <i aria-hidden="true"></i>
-          <strong class="truncate">{{ currentAccount?.name || '抖音发布助手' }}</strong>
+          <LiveIcon name="person" />
+          <div class="min-w-0">
+            <strong class="block truncate text-sm">{{ currentAccount?.name || '抖音发布助手' }}</strong>
+            <p class="text-xs opacity-70">发布助手 · {{ accountPendingVideos.length }} 条待发布</p>
+          </div>
         </div>
         <div class="flex items-center gap-1 shrink-0">
           <button type="button" class="btn btn-ghost btn-square btn-xs" title="刷新扫描视频" aria-label="刷新扫描视频" :disabled="loading" @click="loadOverview()">
@@ -321,36 +321,32 @@ onUnmounted(() => {
         </div>
 
         <!-- 选择发布视频 -->
-        <section class="assistant-section">
-          <div class="assistant-section-head">
-            <span>当前发布视频</span>
-            <span class="text-[11px] opacity-65">本号待发 {{ accountPendingVideos.length }}</span>
-          </div>
-          <select
-            v-model="selectedVideoKey"
-            class="select select-sm w-full"
-            :disabled="!videos.length"
-            :title="currentVideo ? (currentVideo.product_name || currentVideo.filename) : undefined"
-            aria-label="切换当前发布视频">
-            <option v-if="!videos.length" value="">暂无已扫描视频</option>
-            <optgroup v-if="accountPendingVideos.length" label="当前账号 · 待发布">
-              <option v-for="video in accountPendingVideos" :key="video.file_key" :value="video.file_key">
-                {{ video.product_name || video.filename }}
-              </option>
-            </optgroup>
-            <optgroup v-if="otherPendingVideos.length" label="其他待发布视频">
-              <option v-for="video in otherPendingVideos" :key="video.file_key" :value="video.file_key">
-                {{ video.product_name || video.filename }}{{ video.matched_account_name ? `（${video.matched_account_name}）` : '' }}
-              </option>
-            </optgroup>
-            <optgroup v-if="publishedVideos.length" label="已发布视频">
-              <option v-for="video in publishedVideos" :key="video.file_key" :value="video.file_key">
-                [已发] {{ video.product_name || video.filename }}
-              </option>
-            </optgroup>
-          </select>
+        <select
+          v-model="selectedVideoKey"
+          class="select select-sm w-full"
+          :disabled="!videos.length"
+          :title="currentVideo ? (currentVideo.product_name || currentVideo.filename) : undefined"
+          aria-label="切换当前发布视频">
+          <option v-if="!videos.length" value="">暂无已扫描视频</option>
+          <optgroup v-if="accountPendingVideos.length" label="当前账号 · 待发布">
+            <option v-for="video in accountPendingVideos" :key="video.file_key" :value="video.file_key">
+              {{ video.product_name || video.filename }}
+            </option>
+          </optgroup>
+          <optgroup v-if="otherPendingVideos.length" label="其他待发布视频">
+            <option v-for="video in otherPendingVideos" :key="video.file_key" :value="video.file_key">
+              {{ video.product_name || video.filename }}{{ video.matched_account_name ? `（${video.matched_account_name}）` : '' }}
+            </option>
+          </optgroup>
+          <optgroup v-if="publishedVideos.length" label="已发布视频">
+            <option v-for="video in publishedVideos" :key="video.file_key" :value="video.file_key">
+              [已发] {{ video.product_name || video.filename }}
+            </option>
+          </optgroup>
+        </select>
 
-          <div v-if="currentVideo" class="assistant-video-card">
+        <section v-if="currentVideo" class="assistant-section">
+          <div class="assistant-video-card">
             <button
               type="button"
               class="assistant-cover"
@@ -358,11 +354,12 @@ onUnmounted(() => {
               :title="currentVideo.cover_url ? '点击预览 3:4 封面' : '暂无封面'"
               @click="coverPreviewOpen = true">
               <img v-if="currentVideo.cover_url" :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" />
-              <LiveIcon v-else name="video" class="size-4 opacity-45" />
+              <LiveIcon v-else name="video" class="size-5 opacity-45" />
+              <span v-if="currentVideo.draft_duration_us">{{ formatPublishDuration(currentVideo.draft_duration_us) }}</span>
             </button>
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-1.5 min-w-0">
-                <strong class="text-xs font-semibold truncate" :title="currentVideo.product_name || currentVideo.filename">
+                <strong class="text-sm font-semibold truncate" :title="currentVideo.product_name || currentVideo.filename">
                   {{ currentVideo.product_name || currentVideo.filename }}
                 </strong>
                 <span class="badge badge-xs badge-soft shrink-0" :class="currentVideo.status === 'published' ? 'badge-success' : 'badge-info'">
@@ -373,9 +370,8 @@ onUnmounted(() => {
               <div class="text-[11px] opacity-65 flex flex-wrap gap-x-2">
                 <span v-if="currentVideo.monitor_name">{{ currentVideo.monitor_name }}</span>
                 <span>{{ formatSize(currentVideo.size_bytes) }}</span>
-                <span v-if="currentVideo.draft_duration_us">{{ formatDuration(currentVideo.draft_duration_us) }}</span>
               </div>
-              <div class="flex flex-wrap gap-1 pt-0.5">
+              <div class="assistant-quick">
                 <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="revealCurrentVideo">定位</button>
                 <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.path, '视频路径')">复制路径</button>
                 <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.cover_path, '封面路径')">复制封面</button>
@@ -383,11 +379,6 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
-          <p v-else class="text-xs opacity-65 m-0">请先在主窗口「抖音发布 → 导出目录」中添加剪映导出文件夹并刷新扫描。</p>
-        </section>
-
-        <!-- 一键选入视频 -->
-        <section v-if="currentVideo" class="assistant-section">
           <button
             type="button"
             class="btn btn-sm btn-primary w-full"
@@ -398,10 +389,12 @@ onUnmounted(() => {
           </button>
         </section>
 
+        <p v-else class="text-xs opacity-65 m-0">请先在主窗口「抖音发布 → 发布设置 → 导出目录」中添加成片目录并刷新扫描。</p>
+
         <!-- 挂车商品信息 -->
         <section v-if="currentVideo && currentVideo.product_cart" class="assistant-section" aria-label="挂车商品信息">
           <div class="assistant-section-head">
-            <span>挂车商品</span>
+            <span><LiveIcon name="bag" />挂车商品</span>
             <div class="flex items-center gap-1.5">
               <span
                 v-if="currentVideo.product_cart.platform_label"
@@ -475,7 +468,7 @@ onUnmounted(() => {
         <!-- AI 推荐标题与话题 -->
         <section v-if="currentVideo" class="assistant-section" aria-label="推荐标题与话题">
           <div class="assistant-section-head">
-            <span>推荐标题与话题</span>
+            <span><LiveIcon name="sparkles" />推荐标题与话题</span>
             <button
               type="button"
               class="btn btn-xs"
@@ -497,7 +490,7 @@ onUnmounted(() => {
                 <span
                   v-for="tag in item.hashtags"
                   :key="tag"
-                  class="badge badge-xs badge-soft badge-neutral">
+                  class="text-xs text-[var(--accent-ink)] break-all">
                   {{ tag }}
                 </span>
               </div>
@@ -524,6 +517,7 @@ onUnmounted(() => {
       </div>
 
       <footer v-if="currentVideo" class="assistant-footer">
+        <p v-if="currentVideo.status !== 'published'" class="text-xs opacity-70 text-center mb-2">在抖音完成发布后，再更新这条成片的状态。</p>
         <span class="assistant-status-wrap">
           <ConfirmPopover
             v-slot="{ open }"
@@ -537,12 +531,11 @@ onUnmounted(() => {
             :confirm-action="togglePublishedStatus">
             <button
               type="button"
-              class="btn btn-sm w-full"
-              :class="currentVideo.status === 'published' ? 'btn-outline border-[var(--app-border)]' : 'btn-success btn-soft'"
+              class="btn btn-sm btn-outline border-[var(--app-border)] w-full"
               :disabled="actionBusy === 'status'"
               @click="open">
               <LiveIcon name="check" class="size-4" />
-              {{ currentVideo.status === 'published' ? '已发布（点击恢复待发）' : '已发完，标记为已发布' }}
+              {{ currentVideo.status === 'published' ? '已发布（点击恢复待发）' : '标记已发布' }}
             </button>
           </ConfirmPopover>
         </span>
@@ -550,18 +543,21 @@ onUnmounted(() => {
     </template>
 
     <!-- 封面预览 -->
-    <div v-if="coverPreviewOpen && currentVideo?.cover_url" class="modal modal-open" role="presentation" @keydown.esc="coverPreviewOpen = false">
-      <section class="modal-box p-4 max-w-[300px]" role="dialog" aria-modal="true" aria-label="3:4 封面预览">
-        <img :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" class="w-full rounded-lg object-contain" />
-        <div class="modal-action mt-3">
-          <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-outline border-[var(--app-border)]" @click="copyValue(currentVideo.cover_path, '封面路径')">
-            复制封面
-          </button>
-          <button type="button" class="btn btn-xs" @click="coverPreviewOpen = false">关闭</button>
-        </div>
-      </section>
-      <button type="button" class="modal-backdrop" aria-label="关闭封面预览" @click="coverPreviewOpen = false"></button>
-    </div>
+    <Transition name="app-modal">
+      <dialog v-if="coverPreviewOpen && currentVideo?.cover_url" ref="previewDialog" class="modal" aria-label="3:4 封面预览" @cancel.prevent="coverPreviewOpen = false">
+        <section class="modal-box p-4 max-w-[300px]">
+          <h2 class="dialog-title"><LiveIcon name="image" />封面预览</h2>
+          <img :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" class="max-h-[62dvh] w-full rounded-lg object-contain" />
+          <div class="modal-action mt-3">
+            <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-outline border-[var(--app-border)]" @click="copyValue(currentVideo.cover_path, '封面路径')">
+              复制封面
+            </button>
+            <button type="button" class="btn btn-xs" @click="coverPreviewOpen = false">关闭</button>
+          </div>
+        </section>
+        <button type="button" class="modal-backdrop" aria-label="关闭封面预览" @click="coverPreviewOpen = false"></button>
+      </dialog>
+    </Transition>
   </div>
 </template>
 
@@ -590,101 +586,86 @@ onUnmounted(() => {
   border-radius: 9999px;
 }
 
-.assistant-header {
+.assistant-header, .assistant-footer {
+  flex: none;
+  margin: 0;
+  padding: 13px 15px;
+  background: var(--card-bg);
+}
+.assistant-header { border-bottom: 1px solid var(--app-border); }
+.assistant-footer { border-top: 1px solid var(--app-border); }
+.assistant-account-chip, .assistant-video-card {
   display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--sidebar-border);
-}
-
-.assistant-account-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   min-width: 0;
-  padding: 3px 10px;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in oklab, var(--account-color, var(--app-border)) 38%, transparent);
-  background: color-mix(in oklab, var(--account-color, var(--color-base-300)) 14%, var(--color-base-100));
-  font-size: 12px;
+  align-items: center;
+  gap: 10px;
 }
-
-.assistant-account-chip > i {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
+.assistant-account-chip > svg {
+  color: var(--account-color, var(--accent-ink));
+  width: 32px;
+  height: 32px;
   flex: none;
-  background: var(--account-color, var(--accent));
+  padding: 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
-
 .assistant-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
-
+.assistant-body > * { flex: none; }
 .assistant-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  padding: 13px;
+  border: 1px solid var(--app-border);
+  box-shadow: var(--panel-shadow);
+  background: var(--card-bg);
+  border-radius: 13px;
 }
-
-.assistant-section-head {
+.assistant-section-head > span { white-space: nowrap; }
+.assistant-section-head > span svg { width: 16px; height: 16px; flex: none; }
+.assistant-section-head, .assistant-section-head > span {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--text-secondary);
 }
-
-.assistant-video-card {
-  display: flex;
-  gap: 10px;
-  padding: 8px;
-  border-radius: 12px;
-  box-shadow: var(--panel-shadow);
-  border: 1px solid var(--app-border);
-  background: var(--color-base-100);
-}
-
 .assistant-cover {
-  width: 44px;
+  position: relative;
+  width: min(84px, 28vw);
   aspect-ratio: 3 / 4;
   flex: none;
-  padding: 0;
   overflow: hidden;
-  border-radius: 6px;
-  border: 1px solid var(--app-border);
+  border-radius: 9px;
   background: var(--color-base-200);
   display: grid;
   place-items: center;
 }
-
-.assistant-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+.assistant-cover img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.assistant-cover:disabled { opacity: 1; cursor: default; }
+.assistant-cover span {
+  position: absolute;
+  bottom: 5px;
+  right: 5px;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 11px;
+  background: #10151fc2;
+  color: white;
 }
-
-.assistant-cart-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
-  background: var(--color-base-100);
-}
+.assistant-quick { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+.assistant-quick button { background: var(--surface-soft); font-size: 12px; }
+.assistant-quick button:hover { color: var(--accent-ink); }
+.assistant-cart-card { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr); }
 
 .assistant-cart-id-row {
   display: flex;
@@ -706,22 +687,15 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
-  background: var(--color-base-100);
+  background: var(--surface-soft);
 }
 
 .assistant-suggestion-title {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.45;
   overflow-wrap: anywhere;
-}
-
-.assistant-footer {
-  flex: none;
-  padding: 10px 12px;
-  border-top: 1px solid var(--sidebar-border);
-  background: var(--sidebar);
 }
 
 .assistant-status-wrap {

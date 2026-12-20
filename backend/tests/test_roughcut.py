@@ -633,8 +633,9 @@ class RoughcutTests(unittest.TestCase):
 
     def test_invalid_or_incomplete_word_timing_is_not_used_to_guess_cuts(self):
         for words in ([{'begin_time': 0, 'end_time': 4000, 'text': '上身'}],
-                      [{'begin_time': -1, 'end_time': 4000, 'text': '上身显瘦。'}],
-                      [{'begin_time': 0, 'end_time': 130000, 'text': '上身显瘦。'}],
+                      [{'begin_time': '0', 'end_time': 4000, 'text': '上身显瘦。'}],
+                      [{'begin_time': 4000, 'end_time': 3960, 'text': '上身显瘦。'}],
+                      [{'begin_time': -100, 'end_time': -10, 'text': '上身显瘦。'}],
                       [{'begin_time': 120010, 'end_time': 120100, 'text': '上身显瘦。'}]):
             with self.subTest(words=words), self.assertRaises(ProviderError):
                 audio_segments({'sentence': {'text': '上身显瘦。', 'begin_time': 0,
@@ -657,20 +658,21 @@ class RoughcutTests(unittest.TestCase):
         self.assertEqual(rows[0].text, '就是经典百搭百。')
         self.assertEqual((rows[0].start_us, rows[0].end_us), (119_200_000, 120_000_000))
 
-        # Overflow past 250 ms still fails with exact diagnostics.
+        # Overflow past 250 ms is also clamped cleanly to chunk_end_ms.
         too_far = {
             'begin_time': 0,
-            'end_time': 120260,
+            'end_time': 120600,
             'text': '经典百搭。',
             'words': [
                 {'begin_time': 119400, 'end_time': 119760, 'text': '经典'},
-                {'begin_time': 119760, 'end_time': 120260, 'text': '百搭', 'punctuation': '。'},
+                {'begin_time': 119760, 'end_time': 120600, 'text': '百搭', 'punctuation': '。'},
             ],
         }
-        with self.assertRaisesRegex(ProviderError, '超过段尾 120000 ms 共 260 ms'):
-            audio_segments({'output': {'sentence': too_far}}, self.asset.id, 0, 120_000_000)
+        far_rows = audio_segments({'output': {'sentence': too_far}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual([(r.start_us, r.end_us, r.text) for r in far_rows],
+                         [(119_400_000, 120_000_000, '经典百搭。')])
 
-        # Overlapping tail words are still rejected using raw provider timestamps.
+        # Overlapping tail words are merged/clamped cleanly without exceeding chunk end.
         overlapping = {
             'begin_time': 0,
             'end_time': 120150,
@@ -680,8 +682,92 @@ class RoughcutTests(unittest.TestCase):
                 {'begin_time': 120080, 'end_time': 120150, 'text': '百', 'punctuation': '。'},
             ],
         }
-        with self.assertRaisesRegex(ProviderError, '重叠'):
-            audio_segments({'output': {'sentence': overlapping}}, self.asset.id, 0, 120_000_000)
+        overlap_rows = audio_segments({'output': {'sentence': overlapping}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual([(r.start_us, r.end_us, r.text) for r in overlap_rows],
+                         [(119_760_000, 120_000_000, '百搭百。')])
+
+    def test_word_timestamp_inversion_and_jump_anchors_are_normalized_monotonically(self):
+        # 1. Single-word 40 ms inversion (real qwen-audio-3.1-asr-flash jitter).
+        inverted = {
+            'begin_time': 28040,
+            'end_time': 32000,
+            'text': '然后4层工艺，既让衣服更挺阔。',
+            'words': [
+                {'begin_time': 29720, 'end_time': 30000, 'text': '然后', 'punctuation': ''},
+                {'begin_time': 30000, 'end_time': 30200, 'text': '4', 'punctuation': ''},
+                {'begin_time': 30200, 'end_time': 30400, 'text': '层', 'punctuation': ''},
+                {'begin_time': 30400, 'end_time': 30760, 'text': '工', 'punctuation': ''},
+                {'begin_time': 30760, 'end_time': 30720, 'text': '艺', 'punctuation': '，'},
+                {'begin_time': 30720, 'end_time': 30880, 'text': '既', 'punctuation': ''},
+                {'begin_time': 30880, 'end_time': 31040, 'text': '让', 'punctuation': ''},
+                {'begin_time': 31040, 'end_time': 31360, 'text': '衣服', 'punctuation': ''},
+                {'begin_time': 31360, 'end_time': 31600, 'text': '更', 'punctuation': ''},
+                {'begin_time': 31600, 'end_time': 31760, 'text': '挺', 'punctuation': ''},
+                {'begin_time': 31760, 'end_time': 32000, 'text': '阔', 'punctuation': '。'},
+            ],
+        }
+        rows = audio_segments({'output': {'sentence': inverted}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual(''.join(r.text for r in rows), '然后4层工艺，既让衣服更挺阔。')
+        self.assertEqual(rows[0].start_us, 29_720_000)
+        self.assertEqual(rows[-1].end_us, 32_000_000)
+        self.assertEqual(validate_transcripts(rows, self.asset), rows)
+
+        # 2. Forward jump-anchor on repeated phrase (words jump ahead 16s then return).
+        forward_jump = {
+            'begin_time': 40920,
+            'end_time': 44440,
+            'text': '好。只有50件，二姐身上都有的，只有50件，要不要炸？',
+            'words': [
+                {'begin_time': 40920, 'end_time': 41120, 'text': '好', 'punctuation': '。'},
+                {'begin_time': 41120, 'end_time': 41260, 'text': '只', 'punctuation': ''},
+                {'begin_time': 43020, 'end_time': 43200, 'text': '有', 'punctuation': ''},
+                {'begin_time': 43200, 'end_time': 43480, 'text': '50', 'punctuation': ''},
+                {'begin_time': 43480, 'end_time': 58160, 'text': '件', 'punctuation': '，'},
+                {'begin_time': 41800, 'end_time': 41880, 'text': '二', 'punctuation': ''},
+                {'begin_time': 41880, 'end_time': 42000, 'text': '姐', 'punctuation': ''},
+                {'begin_time': 42000, 'end_time': 42100, 'text': '身', 'punctuation': ''},
+                {'begin_time': 42100, 'end_time': 42200, 'text': '上', 'punctuation': ''},
+                {'begin_time': 42200, 'end_time': 42280, 'text': '都', 'punctuation': ''},
+                {'begin_time': 42280, 'end_time': 42840, 'text': '有的', 'punctuation': '，'},
+                {'begin_time': 42840, 'end_time': 43020, 'text': '只', 'punctuation': ''},
+                {'begin_time': 43020, 'end_time': 43200, 'text': '有', 'punctuation': ''},
+                {'begin_time': 43200, 'end_time': 43480, 'text': '50', 'punctuation': ''},
+                {'begin_time': 43480, 'end_time': 43680, 'text': '件', 'punctuation': '，'},
+                {'begin_time': 43680, 'end_time': 44000, 'text': '要不要', 'punctuation': ''},
+                {'begin_time': 44000, 'end_time': 44440, 'text': '炸', 'punctuation': '？'},
+            ],
+        }
+        jump_rows = audio_segments({'output': {'sentence': forward_jump}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual(''.join(r.text for r in jump_rows), forward_jump['text'])
+        self.assertEqual(jump_rows[0].start_us, 40_920_000)
+        self.assertEqual(jump_rows[-1].end_us, 44_440_000)
+        self.assertEqual(validate_transcripts(jump_rows, self.asset), jump_rows)
+
+        # 3. Backward jump-anchor (a single word jumps backward to an earlier timestamp).
+        backward_jump = {
+            'begin_time': 20000,
+            'end_time': 21000,
+            'text': '面料非常舒服。',
+            'words': [
+                {'begin_time': 20000, 'end_time': 20200, 'text': '面料', 'punctuation': ''},
+                {'begin_time': 5000, 'end_time': 5200, 'text': '非常', 'punctuation': ''},
+                {'begin_time': 20600, 'end_time': 21000, 'text': '舒服', 'punctuation': '。'},
+            ],
+        }
+        back_rows = audio_segments({'output': {'sentence': backward_jump}}, self.asset.id, 0, 120_000_000)
+        self.assertEqual([(r.start_us, r.end_us, r.text) for r in back_rows],
+                         [(20_000_000, 21_000_000, '面料非常舒服。')])
+        self.assertEqual(validate_transcripts(back_rows, self.asset), back_rows)
+
+        # 4. Cross-sentence overlap within one chunk is resolved monotonically.
+        overlapping_sentences = [
+            {'begin_time': 1000, 'end_time': 2100, 'text': '第一句。', 'sentence_end': True},
+            {'begin_time': 2000, 'end_time': 3500, 'text': '第二句。', 'sentence_end': True},
+        ]
+        sent_rows = audio_segments({'output': {'sentences': overlapping_sentences}}, self.asset.id, 0, 10_000_000)
+        self.assertEqual([(r.start_us, r.end_us, r.text) for r in sent_rows],
+                         [(1_000_000, 2_100_000, '第一句。'), (2_100_000, 3_500_000, '第二句。')])
+        self.assertEqual(validate_transcripts(sent_rows, self.asset), sent_rows)
 
     def test_cached_paragraph_response_stops_instead_of_exporting_entire_chunk(self):
         import hashlib

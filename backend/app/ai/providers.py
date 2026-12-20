@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import json
+import logging
 import multiprocessing
 import re
 import threading
@@ -491,7 +492,10 @@ def upload_audio(audio: Path, config: CloudConfig, object_id: str, *, operation=
 
 ASR_CHUNK_US = 120_000_000
 ASR_MIN_CHUNK_US = 1_000_000
-ASR_WORD_TAIL_TOLERANCE_MS = 250
+ASR_WORD_FALLBACK_DURATION_MS = 200
+ASR_WORD_TAIL_SNAP_MAX_MS = 1000
+
+logger = logging.getLogger(__name__)
 
 
 class _ChunkAborted(Exception):
@@ -596,6 +600,184 @@ def aggregate_transcript(segment: Transcript) -> bool:
     return duration > 45_000_000 or (duration > 20_000_000 and (stops > 1 or len(segment.text) > 120))
 
 
+def _distribute_word_span(texts: list[str], start_ms: int, end_ms: int) -> list[tuple[int, int, str]]:
+    gap = end_ms - start_ms
+    if len(texts) == 1 or gap < len(texts):
+        return [(start_ms, end_ms, "".join(texts))]
+    weights = [max(1, len(text.strip())) for text in texts]
+    total_weight = sum(weights)
+    extra = gap - len(texts)
+    allocated = [1 + (extra * weight) // total_weight for weight in weights]
+    remainder = gap - sum(allocated)
+    for idx in range(remainder):
+        allocated[idx % len(allocated)] += 1
+    spans: list[tuple[int, int, str]] = []
+    cursor = start_ms
+    for text, duration in zip(texts, allocated):
+        spans.append((cursor, cursor + duration, text))
+        cursor += duration
+    return spans
+
+
+def _select_monotonic_anchors(candidates: list[tuple[int, int, int]]) -> list[int]:
+    """Return candidate indices forming the longest non-overlapping monotonic word chain."""
+    if not candidates:
+        return []
+    coords = sorted({value for _, cb, ce in candidates for value in (cb, ce)})
+    rank = {value: index for index, value in enumerate(coords, start=1)}
+    size = len(coords)
+    tree: list[tuple[int, int, int]] = [(0, -1, -1)] * (size + 1)
+    prev_pos = [-1] * len(candidates)
+    best_overall = (0, -1, -1)
+
+    for pos, (_, cb, ce) in enumerate(candidates):
+        best_key = (0, -1, -1)
+        idx = rank[cb]
+        while idx > 0:
+            if tree[idx] > best_key:
+                best_key = tree[idx]
+            idx -= idx & -idx
+
+        cur_key = (best_key[0] + 1, ce, pos)
+        prev_pos[pos] = best_key[2]
+        if cur_key > best_overall:
+            best_overall = cur_key
+
+        idx = rank[ce]
+        while idx <= size:
+            if cur_key > tree[idx]:
+                tree[idx] = cur_key
+            idx += idx & -idx
+
+    chosen: list[int] = []
+    pos = best_overall[2]
+    while pos != -1:
+        chosen.append(pos)
+        pos = prev_pos[pos]
+    chosen.reverse()
+    return chosen
+
+
+def _normalize_word_tokens(raw_tokens: list[tuple[int, int, str]], chunk_end_ms: int,
+                           *, asset_id: str, start_us: int) -> list[tuple[int, int, str]]:
+    if chunk_end_ms <= 0:
+        raise ProviderError("ASR 音频段时长无效")
+
+    # Fast path: keep completely clean, monotonic, in-range word timings untouched.
+    clean = True
+    prev_end = 0
+    for begin, end, _ in raw_tokens:
+        if not (0 <= begin < end <= chunk_end_ms) or begin < prev_end:
+            clean = False
+            break
+        prev_end = end
+    if clean:
+        return raw_tokens
+
+    candidates: list[tuple[int, int, int]] = []
+    for index, (begin, end, _) in enumerate(raw_tokens):
+        if begin < end:
+            clamped_begin = max(0, min(begin, chunk_end_ms))
+            clamped_end = max(0, min(end, chunk_end_ms))
+            if clamped_begin < clamped_end:
+                candidates.append((index, clamped_begin, clamped_end))
+
+    chosen_positions = _select_monotonic_anchors(candidates)
+    if not chosen_positions:
+        raise ProviderError(
+            f"ASR 词级时间戳全部无效或超出音频段范围（段长 {chunk_end_ms} ms，共 {len(raw_tokens)} 个词）"
+        )
+
+    anchors = [candidates[pos] for pos in chosen_positions]
+    tokens: list[tuple[int, int, str]] = []
+    repaired_words = len(raw_tokens) - len(anchors)
+    clamped_anchors = sum(
+        1 for orig_idx, cb, ce in anchors
+        if cb != raw_tokens[orig_idx][0] or ce != raw_tokens[orig_idx][1]
+    )
+
+    # 1. Leading outliers before the first anchor.
+    first_idx, first_begin, first_end = anchors[0]
+    first_text = raw_tokens[first_idx][2]
+    if first_idx > 0:
+        leading_texts = [raw_tokens[i][2] for i in range(first_idx)]
+        if first_begin > 0:
+            raw_lead_begin = raw_tokens[0][0]
+            lead_limit = max(5000, len(leading_texts) * 1000)
+            if 0 <= raw_lead_begin < first_begin and first_begin - raw_lead_begin <= lead_limit:
+                lead_start = raw_lead_begin
+            else:
+                lead_start = max(0, first_begin - len(leading_texts) * ASR_WORD_FALLBACK_DURATION_MS)
+            tokens.extend(_distribute_word_span(leading_texts, lead_start, first_begin))
+            tokens.append((first_begin, first_end, first_text))
+        else:
+            tokens.append((first_begin, first_end, "".join(leading_texts) + first_text))
+    else:
+        tokens.append((first_begin, first_end, first_text))
+
+    # 2. Anchors and any anomalous outlier runs between consecutive anchors.
+    for (prev_idx, _, prev_anchor_end), (cur_idx, cur_begin, cur_end) in zip(anchors, anchors[1:]):
+        if cur_idx > prev_idx + 1:
+            mid_texts = [raw_tokens[i][2] for i in range(prev_idx + 1, cur_idx)]
+            if cur_begin > prev_anchor_end:
+                tokens.extend(_distribute_word_span(mid_texts, prev_anchor_end, cur_begin))
+            else:
+                pb, pe, pt = tokens[-1]
+                tokens[-1] = (pb, pe, pt + "".join(mid_texts))
+        tokens.append((cur_begin, cur_end, raw_tokens[cur_idx][2]))
+
+    # 3. Trailing outliers after the last anchor.
+    last_idx, _, last_anchor_end = anchors[-1]
+    if last_idx + 1 < len(raw_tokens):
+        tail_texts = [raw_tokens[i][2] for i in range(last_idx + 1, len(raw_tokens))]
+        if last_anchor_end < chunk_end_ms:
+            last_raw_end = raw_tokens[-1][1]
+            remaining_ms = chunk_end_ms - last_anchor_end
+            snap_limit = max(ASR_WORD_TAIL_SNAP_MAX_MS, len(tail_texts) * 500)
+            if last_anchor_end < last_raw_end <= chunk_end_ms:
+                tail_end = last_raw_end
+            elif last_raw_end > chunk_end_ms and remaining_ms <= snap_limit:
+                tail_end = chunk_end_ms
+            else:
+                tail_end = min(chunk_end_ms, last_anchor_end + len(tail_texts) * ASR_WORD_FALLBACK_DURATION_MS)
+            tokens.extend(_distribute_word_span(tail_texts, last_anchor_end, tail_end))
+        else:
+            pb, pe, pt = tokens[-1]
+            tokens[-1] = (pb, pe, pt + "".join(tail_texts))
+
+    logger.warning(
+        "已自动修正 ASR 词级时间戳异常：asset=%s start_ms=%d chunk_ms=%d total_words=%d repaired=%d clamped=%d",
+        asset_id, start_us // 1000, chunk_end_ms, len(raw_tokens), repaired_words, clamped_anchors,
+    )
+    return tokens
+
+
+def _resolve_sentence_overlaps(ordered: list[Transcript]) -> list[Transcript]:
+    """Ensure sorted sentence segments are strictly monotonic and non-overlapping."""
+    if len(ordered) <= 1:
+        return ordered
+    resolved: list[Transcript] = [ordered[0]]
+    adjusted = 0
+    for segment in ordered[1:]:
+        prev = resolved[-1]
+        if segment.start_us >= prev.end_us:
+            resolved.append(segment)
+            continue
+        adjusted += 1
+        if prev.end_us < segment.end_us:
+            resolved.append(segment.model_copy(update={"start_us": prev.end_us}))
+        elif prev.start_us < segment.start_us:
+            resolved[-1] = prev.model_copy(update={"end_us": segment.start_us})
+            resolved.append(segment)
+        else:
+            merged_text = prev.text + segment.text
+            if len(merged_text) <= 5000:
+                resolved[-1] = prev.model_copy(update={"text": merged_text})
+    if adjusted:
+        logger.warning("已自动修正 %d 处 ASR 句级时间重叠（asset=%s）", adjusted, ordered[0].source_asset_id)
+    return resolved
+
+
 def word_timed_sentences(sentence, asset_id, start_us, end_us):
     words = sentence.get("words")
     if not words:
@@ -603,42 +785,25 @@ def word_timed_sentences(sentence, asset_id, start_us, end_us):
     if not isinstance(words, list):
         raise ProviderError("ASR 词级时间戳格式无效")
     chunk_end_ms = (end_us - start_us) // 1000
-    tokens = []
-    last_raw_end = None
-    for word_index, word in enumerate(words, start=1):
+    raw_tokens: list[tuple[int, int, str]] = []
+    for word in words:
         if not isinstance(word, dict):
             raise ProviderError("ASR 词级时间戳格式无效")
         begin, end = word.get("begin_time"), word.get("end_time")
         text, punctuation = word.get("text"), word.get("punctuation", "")
-        if (type(begin) is not int or type(end) is not int or not 0 <= begin < end
-                or not isinstance(text, str) or not isinstance(punctuation, str)
-                or (last_raw_end is not None and begin < last_raw_end)):
-            raise ProviderError("ASR 词级时间戳无效、重叠或超出音频段范围")
+        if (type(begin) is not int or type(end) is not int
+                or not isinstance(text, str) or not isinstance(punctuation, str)):
+            raise ProviderError("ASR 词级时间戳格式无效")
         if word.get("fixed", True) is not True:
             raise ProviderError("ASR 返回未完成的词级结果")
-        has_text = bool(text.strip())
-        raw_end = end
-        if end > chunk_end_ms:
-            overflow_ms = end - chunk_end_ms
-            if overflow_ms > ASR_WORD_TAIL_TOLERANCE_MS or (begin >= chunk_end_ms and not tokens):
-                raise ProviderError(f"ASR 词级时间戳超出音频段范围（句内第 {word_index} 个词，"
-                                    f"返回 {begin}–{end} ms，超过段尾 {chunk_end_ms} ms 共 {overflow_ms} ms）")
-            if has_text:
-                word_text = text + (punctuation if not text.endswith(punctuation) else "")
-                if begin >= chunk_end_ms:
-                    prev_begin, _, prev_text = tokens[-1]
-                    tokens[-1] = (prev_begin, chunk_end_ms, prev_text + word_text)
-                else:
-                    tokens.append((begin, chunk_end_ms, word_text))
-                last_raw_end = raw_end
-            continue
-        if has_text:
-            tokens.append((begin, end, text + (punctuation if not text.endswith(punctuation) else "")))
-            last_raw_end = raw_end
+        if text.strip():
+            word_text = text + (punctuation if not text.endswith(punctuation) else "")
+            raw_tokens.append((begin, end, word_text))
     # Never replace a full paragraph with an incomplete words list.
     normalize = lambda value: re.sub(r"[\W_]", "", value, flags=re.UNICODE).casefold()
-    if not tokens or normalize("".join(t[2] for t in tokens)) != normalize(sentence["text"]):
+    if not raw_tokens or normalize("".join(t[2] for t in raw_tokens)) != normalize(sentence["text"]):
         raise ProviderError("ASR 词级结果与完整转写不一致，无法精确拆分口播")
+    tokens = _normalize_word_tokens(raw_tokens, chunk_end_ms, asset_id=asset_id, start_us=start_us)
     result, group = [], []
 
     def flush():
@@ -689,7 +854,8 @@ def audio_segments(response, asset_id: str, start_us: int, end_us: int) -> list[
                                     end_us=start_us + end * 1000, text=text, timing="sentence"))
     if all_timed:
         unique = {(t.start_us, t.end_us, t.text): t for t in timed}
-        return sorted(unique.values(), key=lambda t: (t.start_us, t.end_us))
+        ordered = sorted(unique.values(), key=lambda t: (t.start_us, t.end_us))
+        return _resolve_sentence_overlaps(ordered)
     text = audio_text(response)
     if len(text) > 5000:
         raise ProviderError("Qwen 语音返回文本过长，请检查模型输出")

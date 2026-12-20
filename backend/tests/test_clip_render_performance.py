@@ -222,6 +222,43 @@ class ClipRenderPerformanceUnitTests(unittest.TestCase):
                 )
         self.assertEqual(len(pause_calls), 1)
 
+    def test_render_clip_hardware_zero_exit_without_video_falls_back_to_cpu(self):
+        hardware = encoding.HARDWARE_ENCODERS[1]
+        clip = self.plan.clips[0]
+        output = self.root / "hw_empty_video.mp4"
+        calls: list[list[str]] = []
+
+        def fake_run(args, checkpoint=None, log_path=None):
+            calls.append(args)
+            output.write_bytes(b"audio-only" if len(calls) == 1 else b"ok-cpu")
+            return ""
+
+        probe_results = [
+            None,
+            {"duration_us": 2_000_000, "width": 720, "height": 1280, "has_audio": True},
+        ]
+
+        with (
+            patch("app.media.exporting.run_process", side_effect=fake_run),
+            patch("app.media.exporting._probe_rendered_clip", side_effect=lambda *_a, **_kw: probe_results.pop(0)),
+        ):
+            media = render_clip(
+                self.source,
+                output,
+                clip=clip,
+                has_audio=True,
+                canvas=Canvas(width=720, height=1280, fps=30),
+                settings=self.settings,
+                stream_timing={"video_start_us": 0, "audio_start_us": 0},
+                encoder=hardware,
+                video_threads=2,
+            )
+
+        self.assertEqual(media["duration_us"], 2_000_000)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][calls[0].index("-c:v") + 1], hardware.name)
+        self.assertEqual(calls[1][calls[1].index("-c:v") + 1], "libx264")
+
     def test_clip_cache_storage_cleanup_protection_and_project_deletion(self):
         store = Store(self.settings.database)
         store.put("asset", self.asset.model_dump())

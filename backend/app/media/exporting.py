@@ -47,26 +47,50 @@ def _run_video_encode(
     output: Path,
     encoder: H264Encoder,
     *,
+    settings: Settings | None = None,
     checkpoint=None,
     log_path: Path | None = None,
     video_threads: int | None = None,
-) -> None:
+) -> dict | None:
     attempts = (encoder,) if encoder.name == "libx264" else (encoder, CLIP_CPU_ENCODER)
-    for candidate in attempts:
-        if checkpoint:
-            checkpoint()
+    try:
+        for candidate in attempts:
+            if checkpoint:
+                checkpoint()
+            output.unlink(missing_ok=True)
+            try:
+                run_process(
+                    [*base_args, *video_options(candidate, threads=video_threads), *tail_args, str(output)],
+                    checkpoint,
+                    log_path=log_path,
+                )
+                if settings is None:
+                    return None
+                if checkpoint:
+                    checkpoint()
+                rendered = _probe_rendered_clip(output, settings)
+                if rendered is not None:
+                    return rendered
+                if candidate.name == "libx264":
+                    return None
+                logger.warning(
+                    "Hardware encoder %s produced no usable video for %s; falling back to CPU libx264",
+                    candidate.name,
+                    output.name,
+                )
+            except MediaError as exc:
+                if candidate.name == "libx264":
+                    raise
+                logger.warning(
+                    "Hardware encoder %s failed for %s (%s); falling back to CPU libx264",
+                    candidate.name,
+                    output.name,
+                    exc,
+                )
+    except BaseException:
         output.unlink(missing_ok=True)
-        try:
-            run_process(
-                [*base_args, *video_options(candidate, threads=video_threads), *tail_args, str(output)],
-                checkpoint,
-                log_path=log_path,
-            )
-            return
-        except MediaError:
-            if candidate.name == "libx264":
-                raise
-            logger.warning("Hardware encoder %s failed for %s; falling back to CPU libx264", candidate.name, output.name)
+        raise
+    return None
 
 
 def _clip_cache_paths(settings: Settings, asset: Asset, clip: Clip, canvas: Canvas) -> tuple[Path, Path] | None:
@@ -210,11 +234,10 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
             args += ["-ss", f"{output_seek_us / 1_000_000:.6f}"]
         args += ["-t", duration, "-map", "0:V:0", "-map", "0:a:0" if has_audio else "1:a:0",
                  "-vf", vf, "-af", af]
-        _run_video_encode(
+        return _run_video_encode(
             args, audio_tail, output, selected_encoder,
-            checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
+            settings=settings, checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
         )
-        return _probe_rendered_clip(output, settings)
 
     # Unindexed containers (e.g. MPEG-TS / FLV) can byte-seek past the preceding
     # keyframe and drop all frames in a short clip; pre-seek from an earlier point.
@@ -254,11 +277,10 @@ def render_clip(source: Path, output: Path, *, clip: Clip, has_audio: bool, canv
                 else:
                     args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
                 args += ["-t", duration, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", af]
-                _run_video_encode(
+                rendered = _run_video_encode(
                     args, audio_tail, output, selected_encoder,
-                    checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
+                    settings=settings, checkpoint=checkpoint, log_path=log_path, video_threads=video_threads,
                 )
-                rendered = _probe_rendered_clip(output, settings)
                 if rendered is not None:
                     return rendered
         finally:
@@ -489,16 +511,17 @@ def export_plan(plan: Plan, assets: dict[str, Asset], settings: Settings, job_id
         concat.write_text("".join(f"file 'clips/{i + 1:03}.mp4'\n" for i in range(len(plan.clips))), encoding="utf-8")
         concat_encoder = _resolve_clip_encoder(None, settings, checkpoint)
         with current_performance().measure("concat"):
-            _run_video_encode(
+            concat_media = _run_video_encode(
                 [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
                  "-f", "concat", "-safe", "1", "-i", str(concat)],
                 ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-fps_mode", "cfr", "-movflags", "+faststart"],
                 stage / "video.mp4",
                 concat_encoder,
+                settings=settings,
                 checkpoint=checkpoint,
                 log_path=settings.data_dir / "logs" / f"{job_id}-concat.log",
             )
-        rendered = probe(stage / "video.mp4", settings)
+        rendered = concat_media if concat_media is not None else probe(stage / "video.mp4", settings)
         tolerance = max(200_000, len(plan.clips) * 2_000_000 // plan.canvas.fps)
         if abs(rendered["duration_us"] - plan.duration_us) > tolerance:
             raise MediaError("输出时长与剪辑方案不一致，请检查源素材时间基准")

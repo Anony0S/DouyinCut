@@ -39,6 +39,41 @@ class ProductPeriodMediaTests(unittest.TestCase):
             self.assertAlmostEqual(probe(output, settings)["duration_us"] / 1_000_000, 1, delta=.1)
             self.assertEqual(list(Path(temporary).glob("selected*.mp4")), [output])
 
+    def test_hardware_audio_only_output_falls_back_to_playable_cpu_video(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = Settings(Path(temporary))
+            source, output = Path(temporary) / "source.mp4", Path(temporary) / "selected.mp4"
+            subprocess.run([
+                settings.ffmpeg, "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=2",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(source),
+            ], check=True, capture_output=True)
+            simulated_hw = H264Encoder("h264_qsv", ("-preset", "medium"), "nv12")
+            encode_codecs = []
+
+            def run_with_videoless_hw(args, **kwargs):
+                if "-c:v" in args:
+                    codec = args[args.index("-c:v") + 1]
+                    encode_codecs.append(codec)
+                    if codec == simulated_hw.name:
+                        # Simulate a hardware encoder that exits 0 while dropping the video track.
+                        return run_process([
+                            settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                            "-ss", "0.5", "-t", "1.0", "-i", str(source),
+                            "-vn", "-c:a", "aac", "-f", "mp4", str(output),
+                        ], checkpoint=kwargs.get("checkpoint"), log_path=kwargs.get("log_path"))
+                return run_process(args, **kwargs)
+
+            with (patch("app.media.encoding.select_h264_encoder", return_value=simulated_hw),
+                  patch("app.media.processing.run_process", side_effect=run_with_videoless_hw)):
+                cut_product_clip([(source, {"clip_start": .5, "clip_end": 1.5})], output, settings)
+
+            self.assertEqual(encode_codecs, [simulated_hw.name, "libx264"])
+            info = probe(output, settings)
+            self.assertEqual((info["width"], info["height"]), (320, 240))
+            self.assertAlmostEqual(info["duration_us"] / 1_000_000, 1.0, delta=.15)
+
     def test_detected_encoder_cuts_single_source_without_audio(self):
         with tempfile.TemporaryDirectory() as temporary:
             settings = Settings(Path(temporary))

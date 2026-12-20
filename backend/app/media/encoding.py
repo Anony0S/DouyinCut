@@ -79,12 +79,20 @@ def select_h264_encoder(settings: Settings, checkpoint=None) -> H264Encoder:
         return CPU_ENCODER
 
 
+def _validate_encoded_mp4(output: Path, settings: Settings) -> dict:
+    if not output.is_file() or output.stat().st_size <= 0:
+        raise processing.MediaError("编码输出文件为空")
+    return processing.probe(output, settings)
+
+
 def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: float,
                 checkpoint=None, log_prefix: Path | None = None) -> str:
     """Encode prepared inputs/filters; retry a failed hardware job once on CPU.
 
-    Pause/cancel exceptions deliberately propagate without a retry. The caller
-    owns atomic publication; an interrupted/failed encode leaves no partial MP4.
+    Both non-zero FFmpeg exits and outputs that fail media probing (e.g. missing
+    video track or invalid duration) trigger a single CPU retry. Pause/cancel
+    exceptions deliberately propagate without a retry. The caller owns atomic
+    publication; an interrupted/failed encode leaves no partial MP4.
     """
     encoder = select_h264_encoder(settings, checkpoint)
     attempts = (encoder,) if encoder == CPU_ENCODER else (encoder, CPU_ENCODER)
@@ -100,11 +108,18 @@ def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: 
                     *args, *_video_options(candidate), "-c:a", "aac", "-b:a", "128k",
                     "-movflags", "+faststart", "-f", "mp4", str(output),
                 ], checkpoint=checkpoint, timeout=max(300, int(duration) + 120), log_path=log_path)
+                if checkpoint:
+                    checkpoint()
+                _validate_encoded_mp4(output, settings)
                 return candidate.name
-            except processing.MediaError:
+            except processing.MediaError as exc:
                 if candidate == CPU_ENCODER:
                     raise
-                logger.warning("Product clip %s failed; retrying with limited CPU threads", candidate.name)
+                logger.warning(
+                    "Product clip %s failed (%s); retrying with limited CPU threads",
+                    candidate.name,
+                    exc,
+                )
     except BaseException:
         output.unlink(missing_ok=True)
         raise

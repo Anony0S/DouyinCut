@@ -15,6 +15,9 @@ MAX_CLIP_DURATION_US = 10_000_000
 # Reasoning models count hidden thinking against this budget, so it must leave room for the JSON answer.
 PLANNER_MAX_TOKENS = 16_000
 _MAX_SELECTION_CORRECTIONS = 2
+_MAX_SUMMARY_ISSUES = 3
+_MAX_FEEDBACK_ITEMS = 20
+_MAX_CONFLICT_SENTENCES = 30
 _FILLER_CHARACTERS = frozenset("嗯啊呃唔哦噢")
 _JSON_FENCE = re.compile(r"^[ \t]*`{3}(?:json)?[ \t]*\r?\n(.*?)^[ \t]*`{3}[ \t]*(?=\r?$)",
                          re.IGNORECASE | re.MULTILINE | re.DOTALL)
@@ -48,10 +51,10 @@ _PLANNER_SYSTEM_PROMPT = (
     "- 中段与收尾：随后按卖点与说明安排成片叙事，保证指代、因果和衔接自然；结尾尽量选择总结性或体验收口句，避免突兀截断或引导切换下一款的语句。用户明确的顺序要求优先。\n"
     "- 防重排重叠：被提前到开头或调整过顺序的句子，不得在后续区间中再次出现或被其他区间包含。\n\n"
     "# 时长与硬约束\n"
-    "- 每段由首句 start_index 和末句 end_index 构成（包含首尾两句，只选一句时两者相同，须满足 0 <= start_index <= end_index < len(transcript)）。\n"
+    "- 每段由首句 start_index 和末句 end_index 构成（闭区间，包含首尾两句；只选一句时两者相同，须满足 0 <= start_index <= end_index < len(transcript)）。\n"
     "- 单段时长 = transcript[end_index].end_ms - transcript[start_index].start_ms，每个连续选片区间最多 10 秒（不超过 max_clip_duration_ms），优先选择 3 至 8 秒、表达完整的独立卖点。\n"
     "- 总时长 = 所有片段单段时长之和，目标时长允许上下 duration_tolerance_ms 偏差，合计不得超过 max_total_duration_ms；优先接近 target_duration_ms，不要以允许上限为目标；素材不足可更短。\n"
-    "- 所有区间不得重叠或重复，且须在源视频范围内；没有可用内容时返回空的 clips 数组。\n"
+    "- 所有区间不得重叠或重复（闭区间约束：任意两段 [a,b] 与 [c,d] 必须满足 b < c 或 d < a，连端点索引也不能共用；每个 index 至多只能被选中一次），且须在源视频范围内；没有可用内容时返回空的 clips 数组。\n"
     "- 请在内部逐段核对单段时长与总时长，并确认无索引越界、倒序或重叠，不要把核对过程写入回复正文。\n\n"
     "# 输出格式\n"
     + _OUTPUT_FORMAT
@@ -68,6 +71,14 @@ class _SelectionIndexError(ValueError):
 
 class _SelectionOverlapError(ValueError):
     """Two parsed clips overlap or repeat the same transcript rows."""
+
+
+class _SelectionIssuesError(ValueError):
+    """Structured retryable validation failure covering index, overlap, and duration issues."""
+
+    def __init__(self, summary: str, correction: str):
+        super().__init__(summary)
+        self.correction = correction
 
 
 class _SelectionFormatError(ValueError):
@@ -228,6 +239,265 @@ def validate_transcripts(transcripts, asset):
     return ordered
 
 
+def _format_invalid_clips_summary(invalid_clips: list[dict], max_index: int) -> str:
+    shown = [
+        f"第 {item['position']} 段索引 {item['start_index']}–{item['end_index']} 无效"
+        for item in invalid_clips[:_MAX_SUMMARY_ISSUES]
+    ]
+    headline = "；".join(shown)
+    if len(invalid_clips) > _MAX_SUMMARY_ISSUES:
+        headline += f"等共 {len(invalid_clips)} 处无效索引"
+    return f"{headline}，请使用 0–{max_index} 内按源时间排列的首尾索引"
+
+
+def _format_overlap_conflicts_summary(overlap_conflicts: list[dict]) -> str:
+    shown = [
+        f"第 {item['position']} 段（索引 {item['start_index']}–{item['end_index']}）"
+        f"与第 {item['conflicts_with_position']} 段（索引 {item['conflicts_with_start_index']}–"
+        f"{item['conflicts_with_end_index']}）重叠或重复"
+        for item in overlap_conflicts[:_MAX_SUMMARY_ISSUES]
+    ]
+    headline = "；".join(shown)
+    if len(overlap_conflicts) > _MAX_SUMMARY_ISSUES:
+        headline += f"（共 {len(overlap_conflicts)} 处重叠）"
+    return headline
+
+
+def _build_conflict_sentences(overlap_conflicts: list[dict], planner_transcripts: list[Transcript]) -> tuple[list[list], bool]:
+    all_indices: set[int] = set()
+    priority_indices: set[int] = set()
+    for conflict in overlap_conflicts[:_MAX_FEEDBACK_ITEMS]:
+        for start_idx, end_idx in (
+            (conflict["start_index"], conflict["end_index"]),
+            (conflict["conflicts_with_start_index"], conflict["conflicts_with_end_index"]),
+        ):
+            all_indices.update(range(start_idx, end_idx + 1))
+            priority_indices.update((start_idx, min(start_idx + 1, end_idx), max(end_idx - 1, start_idx), end_idx))
+        priority_indices.update((conflict["overlap_start_index"], conflict["overlap_end_index"]))
+    sorted_indices = sorted(all_indices)
+    truncated = len(sorted_indices) > _MAX_CONFLICT_SENTENCES
+    selected_indices = sorted(priority_indices)[:_MAX_CONFLICT_SENTENCES] if truncated else sorted_indices
+    rows = [
+        [
+            idx,
+            planner_transcripts[idx].start_us // 1000,
+            planner_transcripts[idx].end_us // 1000,
+            (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
+            planner_transcripts[idx].text,
+        ]
+        for idx in selected_indices
+    ]
+    return rows, truncated
+
+
+def _diagnose_indexed_selection(
+    indexed_selection: _IndexedSelection,
+    planner_transcripts: list[Transcript],
+    transcripts: list[Transcript],
+    request: RoughcutRequest,
+) -> _SelectionIssuesError | None:
+    max_index = len(planner_transcripts) - 1
+    invalid_clips: list[dict] = []
+    valid_clips: list[tuple[int, _IndexedClip]] = []
+    for position, clip in enumerate(indexed_selection.clips, start=1):
+        if not 0 <= clip.start_index <= clip.end_index <= max_index:
+            reason = (
+                "start_index 大于 end_index（首尾倒序）"
+                if clip.start_index > clip.end_index
+                else f"索引超出有效范围 0–{max_index}"
+            )
+            invalid_clips.append({
+                "position": position,
+                "start_index": clip.start_index,
+                "end_index": clip.end_index,
+                "reason": reason,
+            })
+        else:
+            valid_clips.append((position, clip))
+
+    overlap_conflicts: list[dict] = []
+    seen_ranges: list[tuple[int, int, int]] = []
+    for position, clip in valid_clips:
+        for prev_position, prev_start, prev_end in seen_ranges:
+            if clip.start_index <= prev_end and prev_start <= clip.end_index:
+                overlap_conflicts.append({
+                    "position": position,
+                    "start_index": clip.start_index,
+                    "end_index": clip.end_index,
+                    "conflicts_with_position": prev_position,
+                    "conflicts_with_start_index": prev_start,
+                    "conflicts_with_end_index": prev_end,
+                    "overlap_start_index": max(clip.start_index, prev_start),
+                    "overlap_end_index": min(clip.end_index, prev_end),
+                })
+        seen_ranges.append((position, clip.start_index, clip.end_index))
+
+    if not invalid_clips and not overlap_conflicts:
+        return None
+
+    starts = {t.start_us: idx for idx, t in enumerate(transcripts)}
+    ends = {t.end_us: idx for idx, t in enumerate(transcripts)}
+    valid_positions = {position for position, _ in valid_clips}
+    clip_durations: list[dict] = []
+    valid_raw_durations_ms: list[int] = []
+    split_part_durations_ms: list[int] = []
+    split_part_count = 0
+
+    for position, clip in enumerate(indexed_selection.clips, start=1):
+        if position not in valid_positions:
+            clip_durations.append({
+                "position": position,
+                "start_index": clip.start_index,
+                "end_index": clip.end_index,
+                "valid_index": False,
+            })
+            continue
+        start_us = planner_transcripts[clip.start_index].start_us
+        end_us = planner_transcripts[clip.end_index].end_us
+        start_ms, end_ms = start_us // 1000, end_us // 1000
+        duration_ms = end_ms - start_ms
+        if duration_ms <= 0:
+            raise ValueError("结束时间戳必须晚于开始时间戳")
+        raw_clip = TimeClip(start_ms=start_ms, end_ms=end_ms)
+        if start_us in starts and end_us in ends and starts[start_us] <= ends[end_us]:
+            full_sentences = transcripts[starts[start_us]:ends[end_us] + 1]
+        else:
+            full_sentences = planner_transcripts[clip.start_index:clip.end_index + 1]
+        parts, exceeds = _split_single_clip(raw_clip, full_sentences)
+        split_part_count += len(parts)
+        split_part_durations_ms.extend(part.end_ms - part.start_ms for part in parts)
+        valid_raw_durations_ms.append(duration_ms)
+        clip_durations.append({
+            "position": position,
+            "start_index": clip.start_index,
+            "end_index": clip.end_index,
+            "duration_ms": duration_ms,
+            "exceeds_max_clip": exceeds,
+        })
+
+    if split_part_count > 100:
+        effective_durations_ms = valid_raw_durations_ms
+        for entry in clip_durations:
+            if "duration_ms" in entry:
+                entry["exceeds_max_clip"] = entry["duration_ms"] * 1000 > MAX_CLIP_DURATION_US
+    else:
+        effective_durations_ms = split_part_durations_ms
+
+    limit_ms = (request.target_duration_us + request.duration_tolerance_us) // 1000
+    duration_issues: list[str] = []
+    if effective_durations_ms:
+        total_ms = sum(effective_durations_ms)
+        longest_ms = max(effective_durations_ms)
+        if total_ms > limit_ms:
+            duration_issues.append(
+                f"决策结果合计 {total_ms / 1000:.1f} 秒，超过目标 {request.target_duration_us / 1e6:.0f} 秒"
+                f"允许的 {request.duration_tolerance_us / 1e6:g} 秒偏差"
+            )
+        if longest_ms * 1000 > MAX_CLIP_DURATION_US:
+            duration_issues.append(f"单个连续片段最长 10 秒，当前最长 {longest_ms / 1000:.1f} 秒")
+    else:
+        total_ms = 0
+        longest_ms = 0
+
+    for entry in clip_durations:
+        if "duration_ms" in entry and entry["start_index"] < entry["end_index"] and (
+            entry["exceeds_max_clip"] or duration_issues
+        ):
+            entry["sentences"] = [
+                [
+                    idx,
+                    planner_transcripts[idx].start_us // 1000,
+                    planner_transcripts[idx].end_us // 1000,
+                    (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
+                ]
+                for idx in range(entry["start_index"], entry["end_index"] + 1)
+            ]
+
+    summary_parts: list[str] = []
+    if invalid_clips:
+        summary_parts.append(_format_invalid_clips_summary(invalid_clips, max_index))
+    if overlap_conflicts:
+        summary_parts.append(_format_overlap_conflicts_summary(overlap_conflicts))
+    if duration_issues:
+        summary_parts.append("；".join(duration_issues))
+    summary = "；".join(summary_parts)
+
+    feedback_payload: dict = {"valid_index_range": [0, max_index]}
+    if invalid_clips:
+        feedback_payload["invalid_clips"] = invalid_clips[:_MAX_FEEDBACK_ITEMS]
+        if len(invalid_clips) > _MAX_FEEDBACK_ITEMS:
+            feedback_payload["total_invalid_clips"] = len(invalid_clips)
+    if overlap_conflicts:
+        feedback_payload["overlap_conflicts"] = overlap_conflicts[:_MAX_FEEDBACK_ITEMS]
+        if len(overlap_conflicts) > _MAX_FEEDBACK_ITEMS:
+            feedback_payload["total_overlap_conflicts"] = len(overlap_conflicts)
+        conflict_sentences, truncated = _build_conflict_sentences(overlap_conflicts, planner_transcripts)
+        feedback_payload["conflict_sentences"] = conflict_sentences
+        if truncated:
+            feedback_payload["conflict_sentences_truncated"] = True
+    if effective_durations_ms:
+        feedback_payload.update({
+            "actual_total_duration_ms": total_ms,
+            "target_duration_ms": request.target_duration_us // 1000,
+            "max_total_duration_ms": limit_ms,
+            "minimum_reduction_ms": max(0, total_ms - limit_ms),
+            "longest_clip_duration_ms": longest_ms,
+            "max_clip_duration_ms": MAX_CLIP_DURATION_US // 1000,
+        })
+    feedback_payload["clip_durations"] = clip_durations
+
+    issue_kind_count = int(bool(invalid_clips)) + int(bool(overlap_conflicts)) + int(bool(duration_issues))
+    if issue_kind_count > 1:
+        guidance_parts: list[str] = []
+        if invalid_clips:
+            guidance_parts.append(
+                f"依据 valid_index_range 与首次提供的 transcript 修正所有 invalid_clips"
+                f"（确保 0 <= start_index <= end_index <= {max_index}）"
+            )
+        if overlap_conflicts:
+            guidance_parts.append(
+                "依据 overlap_conflicts 与 conflict_sentences 一次性消除所有重叠或重复"
+                "（闭区间 [start_index, end_index] 任意两段不得共用任何句子索引，尤其是被提前到开头的句子"
+                "不得在后续区间再次出现或被包含；冲突区间可根据句意合并为不超过 10 秒的单段、"
+                "在无共享句索引处拆分，或删去重复/多余片段）"
+            )
+        if duration_issues:
+            guidance_parts.append(
+                "依据 clip_durations 拆分或缩短 exceeds_max_clip 为 true 的超长段并删减次要或重复卖点，"
+                "使总时长不超过 max_total_duration_ms"
+            )
+        header = (
+            f"上次选片同时存在多项校验问题：{summary}。请结合下方诊断明细一次性修正全部问题："
+            + "；".join(guidance_parts)
+            + "；尽量保留其他符合要求的片段，重新确认最适合开头的口播放在第一项并按成片叙事顺序返回。"
+        )
+    elif invalid_clips:
+        header = (
+            f"上次选片未通过索引校验：{summary}。请结合下方诊断明细（valid_index_range、invalid_clips "
+            f"与 clip_durations），根据首次提供的 transcript 修正全部无效区间"
+            f"（确保 0 <= start_index <= end_index <= {max_index}），"
+            "尽量保留其他符合要求的片段及成片叙事顺序，复核商品、时长、不重叠和完整表达要求。"
+        )
+    else:
+        header = (
+            f"上次选片未通过不重叠校验：{summary}。请结合下方诊断明细（overlap_conflicts、conflict_sentences "
+            "与 clip_durations）一次性消除所有重叠或重复：闭区间 [start_index, end_index] 任意两段不得共用任何句子索引"
+            "（包括端点索引），尤其是被提前到开头的句子不得在后续区间再次出现或被包含；"
+            "冲突区间可根据 conflict_sentences 的句意合并为不超过 10 秒的单段、在无共享句索引处拆分，"
+            "或删去重复/多余片段，尽量保留其他符合要求的片段及成片叙事顺序，复核商品、单段与总时长上限和完整表达要求。"
+        )
+
+    correction = (
+        header
+        + "\n"
+        + json.dumps(feedback_payload, ensure_ascii=False)
+        + "\n请在内部逐段核对所有片段均无索引越界、倒序、重叠或超时（不要将核对过程写入回复），"
+        "按成片叙事顺序返回全部入选区间。"
+        + _OUTPUT_FORMAT
+    )
+    return _SelectionIssuesError(summary, correction)
+
+
 def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, config, duration_us: int, *,
                      operation=None) -> TimeSelection:
     instructions = combine_instructions(request.instructions, request.supplement)
@@ -282,35 +552,23 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
                 raise ProviderError("剪辑决策模型返回了空内容，未给出选片 JSON",
                                     parsed_response_details(response, config.chat_url, config.planner_model, key))
             indexed_selection = _parse_planner_selection(raw)
+            issues_error = _diagnose_indexed_selection(indexed_selection, planner_transcripts, transcripts, request)
+            if issues_error is not None:
+                raise issues_error
             raw_selection = indexed_selection.to_time_selection(planner_transcripts)
             selection, still_exceeds = _split_long_intervals_with_status(raw_selection, transcripts)
             validate_selection_duration(selection, request.target_duration_us, request.duration_tolerance_us)
             candidates_from_intervals(selection, transcripts, "validation-product")
             return selection
-        except (_SelectionDurationError, _SelectionIndexError, _SelectionOverlapError) as exc:
+        except (_SelectionDurationError, _SelectionIssuesError) as exc:
             if attempt == _MAX_SELECTION_CORRECTIONS:
                 raise ProviderError(
                     f"剪辑决策时间区间无效或没有符合要求的片段：{exc}"
                     f"（已自动纠正 {_MAX_SELECTION_CORRECTIONS} 次仍未通过校验）",
                     parsed_response_details(response, config.chat_url, config.planner_model, key)) from None
-            if isinstance(exc, _SelectionIndexError):
-                correction = (
-                    f"上次选片未通过索引校验。{exc}。根据首次提供的 transcript 核对每个区间，"
-                    "复制首句和末句的 index 重新选择无效区间，保留其他符合要求的片段及其顺序。"
-                    "复核商品、时长、不重叠和完整表达要求，并按成片顺序返回全部 clips。" + _OUTPUT_FORMAT
-                )
+            if isinstance(exc, _SelectionIssuesError):
                 messages = [*messages, {"role": "assistant", "content": indexed_selection.model_dump_json()},
-                            {"role": "user", "content": correction}]
-                continue
-            if isinstance(exc, _SelectionOverlapError):
-                correction = (
-                    f"上次选片未通过不重叠校验：{exc}。请根据首次提供的 transcript 去除重复或重叠的句子"
-                    "（尤其是被提前到开头的句子，不得在后续区间再次出现或被包含），"
-                    "调整冲突区间的起止索引或删去重复段，尽量保留其他符合要求的片段及成片叙事顺序。"
-                    "复核商品、单段与总时长上限和完整表达要求，并按成片顺序返回全部 clips。" + _OUTPUT_FORMAT
-                )
-                messages = [*messages, {"role": "assistant", "content": indexed_selection.model_dump_json()},
-                            {"role": "user", "content": correction}]
+                            {"role": "user", "content": exc.correction}]
                 continue
             durations_ms = [clip.end_ms - clip.start_ms for clip in selection.clips]
             total_ms = sum(durations_ms)
@@ -413,36 +671,34 @@ def _interval_sentences(selection: TimeSelection, transcripts):
     return rows
 
 
+def _split_single_clip(clip: TimeClip, sentences: list[Transcript]) -> tuple[list[TimeClip], bool]:
+    if (clip.end_ms - clip.start_ms) * 1000 <= MAX_CLIP_DURATION_US:
+        return [clip], False
+    start_ms = clip.start_ms
+    parts: list[TimeClip] = []
+    while (clip.end_ms - start_ms) * 1000 > MAX_CLIP_DURATION_US:
+        boundaries = [left.end_us // 1000 for left, right in zip(sentences, sentences[1:])
+                      if left.end_us == right.start_us and left.end_us % 1000 == 0
+                      and start_ms < left.end_us // 1000 <= start_ms + MAX_CLIP_DURATION_US // 1000]
+        if not boundaries:
+            # No safe boundary: let the planner reselect instead of losing content or guessing timestamps.
+            return [clip], True
+        end_ms = max(boundaries)
+        parts.append(clip.model_copy(update={"start_ms": start_ms, "end_ms": end_ms}))
+        start_ms = end_ms
+    parts.append(clip.model_copy(update={"start_ms": start_ms}))
+    return parts, False
+
+
 def _split_long_intervals_with_status(selection: TimeSelection, transcripts) -> tuple[TimeSelection, list[bool]]:
     """Split only at shared sentence endpoints, preserving every selected microsecond."""
     rows = _interval_sentences(selection, transcripts)
     clips: list[TimeClip] = []
     still_exceeds: list[bool] = []
     for clip, sentences in zip(selection.clips, rows):
-        if (clip.end_ms - clip.start_ms) * 1000 <= MAX_CLIP_DURATION_US:
-            clips.append(clip)
-            still_exceeds.append(False)
-            continue
-        start_ms = clip.start_ms
-        parts = []
-        while (clip.end_ms - start_ms) * 1000 > MAX_CLIP_DURATION_US:
-            boundaries = [left.end_us // 1000 for left, right in zip(sentences, sentences[1:])
-                          if left.end_us == right.start_us and left.end_us % 1000 == 0
-                          and start_ms < left.end_us // 1000 <= start_ms + MAX_CLIP_DURATION_US // 1000]
-            if not boundaries:
-                # No safe boundary: let the planner reselect instead of losing content or guessing timestamps.
-                parts = []
-                break
-            end_ms = max(boundaries)
-            parts.append(clip.model_copy(update={"start_ms": start_ms, "end_ms": end_ms}))
-            start_ms = end_ms
-        if parts:
-            parts.append(clip.model_copy(update={"start_ms": start_ms}))
-            clips.extend(parts)
-            still_exceeds.append(False)
-        else:
-            clips.append(clip)
-            still_exceeds.append(True)
+        parts, exceeds = _split_single_clip(clip, sentences)
+        clips.extend(parts)
+        still_exceeds.append(exceeds)
     if len(clips) > 100:
         return selection, [(clip.end_ms - clip.start_ms) * 1000 > MAX_CLIP_DURATION_US for clip in selection.clips]
     return TimeSelection(clips=clips), still_exceeds

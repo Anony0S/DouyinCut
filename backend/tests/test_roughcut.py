@@ -445,6 +445,94 @@ class RoughcutTests(unittest.TestCase):
                 select_intervals(sentences, RoughcutRequest(product_name='测试'), self.config, self.asset.duration_us)
         self.assertEqual(network.call_count, 3)
 
+    def test_planner_reports_all_overlaps_with_sentence_context_and_duration_in_one_correction(self):
+        sentences = [Transcript(source_asset_id=self.asset.id, start_us=i * 3_000_000,
+                                end_us=(i + 1) * 3_000_000, text=f'卖点句{i}。') for i in range(45)]
+        # Reproduces partial adjacent overlap (40-42 vs 39-41), hook overlap (10-10 vs 9-11), and total > 20s.
+        problematic = indexed_clips((10, 10), (9, 11), (20, 22), (40, 42), (39, 41))
+        fixed = indexed_clips((10, 10), (20, 21), (39, 41))
+        request = RoughcutRequest(product_name='测试', target_duration_us=15_000_000, duration_tolerance_us=5_000_000)
+        with patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                patch('app.ai.roughcut.cloud_json', side_effect=[
+                    {'choices': [{'message': {'content': problematic}}]},
+                    {'choices': [{'message': {'content': fixed}}]}]) as network:
+            result = select_intervals(sentences, request, self.config, 200_000_000)
+        self.assertEqual(network.call_count, 2)
+        self.assertEqual(result.model_dump(), {'clips': [
+            {'start_ms': 30000, 'end_ms': 33000},
+            {'start_ms': 60000, 'end_ms': 66000},
+            {'start_ms': 117000, 'end_ms': 126000},
+        ]})
+        lines = network.call_args.args[2]['messages'][-1]['content'].splitlines()
+        self.assertIn('第 2 段（索引 9–11）与第 1 段（索引 10–10）重叠或重复', lines[0])
+        self.assertIn('第 5 段（索引 39–41）与第 4 段（索引 40–42）重叠或重复', lines[0])
+        self.assertIn('超过目标 15 秒', lines[0])
+        self.assertIn('不要输出时间戳、分析、理由', lines[-1])
+        feedback = json.loads(lines[1])
+        self.assertEqual(feedback['valid_index_range'], [0, 44])
+        self.assertEqual(feedback['overlap_conflicts'], [
+            {
+                'position': 2, 'start_index': 9, 'end_index': 11,
+                'conflicts_with_position': 1, 'conflicts_with_start_index': 10, 'conflicts_with_end_index': 10,
+                'overlap_start_index': 10, 'overlap_end_index': 10,
+            },
+            {
+                'position': 5, 'start_index': 39, 'end_index': 41,
+                'conflicts_with_position': 4, 'conflicts_with_start_index': 40, 'conflicts_with_end_index': 42,
+                'overlap_start_index': 40, 'overlap_end_index': 41,
+            },
+        ])
+        self.assertEqual([row[0] for row in feedback['conflict_sentences']], [9, 10, 11, 39, 40, 41, 42])
+        self.assertEqual(feedback['conflict_sentences'][-1][4], '卖点句42。')
+        self.assertEqual(feedback['actual_total_duration_ms'], 39000)
+        self.assertEqual(feedback['max_total_duration_ms'], 20000)
+        self.assertEqual(feedback['minimum_reduction_ms'], 19000)
+        self.assertEqual(len(feedback['clip_durations']), 5)
+        self.assertEqual(feedback['clip_durations'][3]['position'], 4)
+        self.assertEqual(feedback['clip_durations'][4]['position'], 5)
+
+    def test_planner_reports_multiple_index_and_overlap_errors_together(self):
+        sentences = [Transcript(source_asset_id=self.asset.id, start_us=i * 3_000_000,
+                                end_us=(i + 1) * 3_000_000, text=f'卖点{i}。') for i in range(6)]
+        bad = indexed_clips((3, 1), (0, 8), (2, 4), (3, 5))
+        fixed = indexed_clips((0, 1), (3, 5))
+        with patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                patch('app.ai.roughcut.cloud_json', side_effect=[
+                    {'choices': [{'message': {'content': bad}}]},
+                    {'choices': [{'message': {'content': fixed}}]}]) as network:
+            result = select_intervals(sentences, RoughcutRequest(product_name='测试'), self.config, self.asset.duration_us)
+        self.assertEqual(network.call_count, 2)
+        self.assertEqual(result.model_dump(), {'clips': [
+            {'start_ms': 0, 'end_ms': 6000}, {'start_ms': 9000, 'end_ms': 18000}]})
+        lines = network.call_args.args[2]['messages'][-1]['content'].splitlines()
+        self.assertIn('第 1 段索引 3–1 无效', lines[0])
+        self.assertIn('第 2 段索引 0–8 无效', lines[0])
+        self.assertIn('第 4 段（索引 3–5）与第 3 段（索引 2–4）重叠或重复', lines[0])
+        feedback = json.loads(lines[1])
+        self.assertEqual(len(feedback['invalid_clips']), 2)
+        self.assertIn('首尾倒序', feedback['invalid_clips'][0]['reason'])
+        self.assertIn('有效范围', feedback['invalid_clips'][1]['reason'])
+        self.assertEqual(len(feedback['overlap_conflicts']), 1)
+        self.assertEqual(feedback['clip_durations'][0]['valid_index'], False)
+        self.assertEqual(feedback['clip_durations'][2]['duration_ms'], 9000)
+
+    def test_planner_caps_conflict_sentences_when_overlap_spans_many_rows(self):
+        sentences = [Transcript(source_asset_id=self.asset.id, start_us=i * 1_000_000,
+                                end_us=(i + 1) * 1_000_000, text=f'长句{i}。') for i in range(60)]
+        huge_overlap = indexed_clips((0, 40), (10, 50))
+        fixed = indexed_clips((0, 4), (10, 14))
+        with patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                patch('app.ai.roughcut.cloud_json', side_effect=[
+                    {'choices': [{'message': {'content': huge_overlap}}]},
+                    {'choices': [{'message': {'content': fixed}}]}]) as network:
+            select_intervals(sentences, RoughcutRequest(product_name='测试'), self.config, 120_000_000)
+        feedback = json.loads(network.call_args.args[2]['messages'][-1]['content'].splitlines()[1])
+        self.assertTrue(feedback['conflict_sentences_truncated'])
+        self.assertLessEqual(len(feedback['conflict_sentences']), 30)
+        indices = [row[0] for row in feedback['conflict_sentences']]
+        for boundary in (0, 10, 40, 50):
+            self.assertIn(boundary, indices)
+
     def test_planner_does_not_retry_invalid_json_or_empty_clips_after_correction(self):
         sentences, _ = self.duration_fixture()
         oversized = indexed_clips(*((index, index) for index in range(len(sentences))))

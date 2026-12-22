@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -42,6 +43,7 @@ SEGMENT_PROBE_RETRY_SECONDS = 60
 LISTENER_SILENCE_SECONDS = 180
 PRODUCT_RETRY_STABLE_SECONDS = 60
 PRODUCT_RETRY_DELAYS = (5, 10, 20, 40, 60)
+COOKIE_WARNING_COOLDOWN_SECONDS = 600
 PRODUCT_CLIP_JOB = "live_product_clips"
 ACTIVE_JOB_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
 BATCH_IMPORT_MAX_CLIPS = 100
@@ -2261,18 +2263,316 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
             else {"period_id": period["id"], "created": 1, "skipped": 0, "failed": 0})
 
 
-class DouyinResolver:
-    async def resolve(self, url: str):
+def _clean_douyin_cookie(raw: str | None) -> str:
+    value = str(raw or "").strip()
+    if value.lower().startswith("cookie:"):
+        value = value.split(":", 1)[1].strip()
+    if "\r" in value or "\n" in value:
+        value = re.sub(r"[\r\n]+", " ", value).strip()
+    return value
+
+
+def _sanitize_stream_error(exc: BaseException) -> str:
+    text = re.sub(r"https?://[^\s'\"<>]+", "<url>", str(exc))
+    text = re.sub(r"(?i)(cookie\s*[:=]\s*)[^\s;,'\"<>]+", r"\1<redacted>", text)
+    text = " ".join(text.split())
+    return f"{type(exc).__name__}: {text[:240]}" if text else type(exc).__name__
+
+
+def _detect_stream_protocol(stream_url: str) -> str:
+    lower = (stream_url or "").lower()
+    if ".flv" in lower:
+        return "FLV"
+    if ".m3u8" in lower:
+        return "HLS"
+    return "其他"
+
+
+def _parse_json_object(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
         try:
-            import streamget
-        except ImportError as exc:
-            raise RuntimeError("缺少抖音直播解析依赖，请运行 uv sync") from exc
-        live = streamget.DouyinLiveStream()
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _extract_stream_info(raw: dict, data: object, stream_url: str, *, auth_mode: str) -> dict:
+    protocol = _detect_stream_protocol(stream_url)
+    info: dict[str, object] = {
+        "protocol": protocol,
+        "auth_mode": auth_mode,
+        "quality_key": "",
+        "quality_name": "",
+        "sdk_key": "",
+        "resolution": "",
+        "fps": None,
+        "vbitrate": None,
+        "vcodec": "",
+        "degraded": False,
+    }
+    if not isinstance(raw, dict):
+        info["quality_key"] = str(getattr(data, "quality", "") or "")
+        return info
+
+    stream_obj = raw.get("stream_url") or raw.get("streamUrl") or {}
+    if not isinstance(stream_obj, dict):
+        info["quality_key"] = str(getattr(data, "quality", "") or "")
+        return info
+
+    flv_map = stream_obj.get("flv_pull_url") or stream_obj.get("flvPullUrl") or {}
+    hls_map = stream_obj.get("hls_pull_url_map") or stream_obj.get("hlsPullUrlMap") or {}
+    if not isinstance(flv_map, dict):
+        flv_map = {}
+    if not isinstance(hls_map, dict):
+        hls_map = {}
+
+    quality_key = ""
+    for mapping in (flv_map, hls_map):
+        for key, candidate in mapping.items():
+            if candidate == stream_url:
+                quality_key = str(key)
+                break
+        if quality_key:
+            break
+    if not quality_key:
+        quality_key = str(getattr(data, "quality", "") or "")
+    info["quality_key"] = quality_key
+    if ("ORIGIN" in flv_map or "ORIGIN" in hls_map) and quality_key and quality_key.upper() != "ORIGIN":
+        info["degraded"] = True
+
+    sdk_container = stream_obj.get("live_core_sdk_data") or stream_obj.get("liveCoreSdkData") or {}
+    pull_data = (sdk_container.get("pull_data") or sdk_container.get("pullData") or {}) if isinstance(sdk_container, dict) else {}
+    sdk_json = _parse_json_object(pull_data.get("stream_data") or pull_data.get("streamData"))
+    sdk_entries = sdk_json.get("data") if isinstance(sdk_json.get("data"), dict) else {}
+
+    options = pull_data.get("options") if isinstance(pull_data, dict) else {}
+    qualities = options.get("qualities") if isinstance(options, dict) else []
+    options_by_sdk: dict[str, dict] = {}
+    if isinstance(qualities, list):
+        for item in qualities:
+            if isinstance(item, dict) and item.get("sdk_key"):
+                options_by_sdk[str(item["sdk_key"])] = item
+
+    target_path = urlparse(stream_url).path if stream_url else ""
+
+    def _entry_matches_path(entry_obj: dict) -> bool:
+        if not target_path or not isinstance(entry_obj, dict):
+            return False
+        main = entry_obj.get("main") if isinstance(entry_obj.get("main"), dict) else {}
+        for field in ("flv", "hls"):
+            candidate = main.get(field)
+            if isinstance(candidate, str) and candidate and urlparse(candidate).path == target_path:
+                return True
+        return False
+
+    sdk_key = ""
+    preferred_sdk_keys = {
+        "ORIGIN": ("origin",),
+        "FULL_HD1": ("uhd", "full_hd1", "origin"),
+        "HD1": ("hd", "hd1"),
+        "SD1": ("ld", "sd1"),
+        "SD2": ("sd", "sd2"),
+    }.get(quality_key.upper(), ())
+
+    for candidate_key in preferred_sdk_keys:
+        entry = sdk_entries.get(candidate_key)
+        if isinstance(entry, dict) and (not target_path or _entry_matches_path(entry)):
+            sdk_key = candidate_key
+            break
+    if not sdk_key and quality_key.upper() == "ORIGIN" and isinstance(sdk_entries.get("origin"), dict):
+        sdk_key = "origin"
+    if not sdk_key and target_path:
+        for candidate_key, entry in sdk_entries.items():
+            if candidate_key == "ao":
+                continue
+            if _entry_matches_path(entry):
+                sdk_key = str(candidate_key)
+                break
+
+    if sdk_key:
+        info["sdk_key"] = sdk_key
+        entry = sdk_entries.get(sdk_key) if isinstance(sdk_entries.get(sdk_key), dict) else {}
+        main = entry.get("main") if isinstance(entry.get("main"), dict) else {}
+        sdk_params = _parse_json_object(main.get("sdk_params"))
+        option = options_by_sdk.get(sdk_key, {})
+
+        quality_name = str(option.get("name") or "").strip()
+        resolution = str(sdk_params.get("resolution") or option.get("resolution") or "").strip()
+        vcodec = str(sdk_params.get("VCodec") or sdk_params.get("vcodec") or "").strip()
+
+        raw_fps = sdk_params.get("fps") if sdk_params.get("fps") is not None else option.get("fps")
+        try:
+            fps = int(float(raw_fps)) if raw_fps not in (None, "") else None
+            if fps is not None and fps <= 0:
+                fps = None
+        except (TypeError, ValueError):
+            fps = None
+
+        raw_bitrate = sdk_params.get("vbitrate") if sdk_params.get("vbitrate") is not None else option.get("v_bit_rate")
+        try:
+            vbitrate = int(float(raw_bitrate)) if raw_bitrate not in (None, "") else None
+            if vbitrate is not None and vbitrate <= 0:
+                vbitrate = None
+        except (TypeError, ValueError):
+            vbitrate = None
+
+        info["quality_name"] = quality_name
+        info["resolution"] = resolution
+        info["fps"] = fps
+        info["vbitrate"] = vbitrate
+        info["vcodec"] = vcodec
+
+    return info
+
+
+def _format_stream_log_details(stream_url: str, stream_info: dict | None) -> str:
+    protocol = (stream_info or {}).get("protocol") or _detect_stream_protocol(stream_url)
+    parts = [f"协议={protocol}"]
+    if not isinstance(stream_info, dict):
+        return "，".join(parts)
+
+    quality_name = str(stream_info.get("quality_name") or "").strip()
+    quality_key = str(stream_info.get("quality_key") or "").strip()
+    if quality_name and quality_key:
+        quality_label = f"{quality_name}({quality_key})"
+    else:
+        quality_label = quality_name or quality_key
+    if quality_label:
+        if stream_info.get("degraded"):
+            quality_label += "[已降级]"
+        parts.append(f"清晰度={quality_label}")
+
+    resolution = str(stream_info.get("resolution") or "").strip()
+    fps = stream_info.get("fps")
+    if resolution and fps:
+        parts.append(f"{resolution}@{fps}fps")
+    elif resolution:
+        parts.append(resolution)
+    elif fps:
+        parts.append(f"{fps}fps")
+
+    vbitrate = stream_info.get("vbitrate")
+    if isinstance(vbitrate, (int, float)) and vbitrate > 0:
+        if vbitrate >= 1_000_000:
+            parts.append(f"{vbitrate / 1_000_000:.1f}Mbps")
+        else:
+            parts.append(f"{int(vbitrate // 1000)}kbps")
+
+    vcodec = str(stream_info.get("vcodec") or "").strip()
+    if vcodec:
+        parts.append(vcodec)
+
+    auth_labels = {
+        "cookie": "已带登录Cookie",
+        "cookie_fallback_anonymous": "Cookie失效已回退未登录",
+        "anonymous_missing_ttwid": "Cookie缺少ttwid已回退未登录",
+        "anonymous": "未登录",
+        "app_api": "移动端接口",
+    }
+    auth_mode = str(stream_info.get("auth_mode") or "").strip()
+    if auth_mode in auth_labels:
+        parts.append(f"鉴权={auth_labels[auth_mode]}")
+
+    return "，".join(parts)
+
+
+class DouyinResolver:
+    def __init__(self, cookie_provider=None, *, warning_cooldown_seconds: float = COOKIE_WARNING_COOLDOWN_SECONDS):
+        self.cookie_provider = cookie_provider
+        self.warning_cooldown_seconds = max(0.0, float(warning_cooldown_seconds))
+        self._warning_last_logged: dict[tuple[str, str, str], float] = {}
+
+    def _read_cookie(self) -> str:
+        if self.cookie_provider is None:
+            return ""
+        try:
+            return _clean_douyin_cookie(self.cookie_provider())
+        except Exception as exc:
+            logging.getLogger("douyincut.live-monitor").warning(
+                "读取本机抖音 Cookie 失败，改用未登录模式解析直播流：%s",
+                _sanitize_stream_error(exc),
+            )
+            return ""
+
+    def _log_cookie_warning(self, url: str, cookie: str, kind: str, message: str, *args):
+        cookie_hash = hashlib.sha256(cookie.encode("utf-8", "ignore")).hexdigest()[:12] if cookie else ""
+        key = (url, cookie_hash, kind)
+        now = time.monotonic()
+        last = self._warning_last_logged.get(key)
+        if last is not None and now - last < self.warning_cooldown_seconds:
+            return
+        self._warning_last_logged[key] = now
+        logging.getLogger("douyincut.live-monitor").warning(message, *args)
+
+    def _clear_cookie_warnings(self, url: str):
+        for key in [k for k in self._warning_last_logged if k[0] == url]:
+            self._warning_last_logged.pop(key, None)
+
+    @staticmethod
+    async def _fetch_once(streamget_mod, url: str, *, cookie: str = ""):
+        live = streamget_mod.DouyinLiveStream(cookies=cookie) if cookie else streamget_mod.DouyinLiveStream()
         if "v.douyin.com" in url:
             raw = await live.fetch_app_stream_data(url=url)
         else:
             raw = await live.fetch_web_stream_data(url=url)
         data = await live.fetch_stream_url(raw, None)
+        return raw, data
+
+    async def resolve(self, url: str):
+        try:
+            import streamget
+        except ImportError as exc:
+            raise RuntimeError("缺少抖音直播解析依赖，请运行 uv sync") from exc
+
+        is_short_link = "v.douyin.com" in url
+        cookie = self._read_cookie()
+        auth_mode = "app_api" if is_short_link else "anonymous"
+        use_cookie = ""
+        if cookie:
+            if "ttwid=" in cookie:
+                use_cookie = cookie
+                auth_mode = "app_api" if is_short_link else "cookie"
+            else:
+                self._log_cookie_warning(
+                    url, cookie, "missing_ttwid",
+                    "本机保存的抖音 Cookie 缺少 ttwid 字段，无法用于 Web 原画拉流，已回退未登录模式（请在设置中重新登录抖音以获取完整 Cookie）",
+                )
+                auth_mode = "app_api" if is_short_link else "anonymous_missing_ttwid"
+
+        raw = None
+        data = None
+        if use_cookie:
+            try:
+                raw, data = await self._fetch_once(streamget, url, cookie=use_cookie)
+                stream_candidate = getattr(data, "flv_url", None) or getattr(data, "record_url", None)
+                if bool(getattr(data, "is_live", False)) and not stream_candidate:
+                    self._log_cookie_warning(
+                        url, use_cookie, "empty_stream",
+                        "使用本机抖音 Cookie 解析到已开播但未返回可用流地址，正在回退未登录模式重试",
+                    )
+                    raw, data = await self._fetch_once(streamget, url, cookie="")
+                    auth_mode = "cookie_fallback_anonymous"
+                else:
+                    self._clear_cookie_warnings(url)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._log_cookie_warning(
+                    url, use_cookie, "cookie_error",
+                    "使用本机抖音 Cookie 解析直播流失败，已回退未登录模式重试：%s",
+                    _sanitize_stream_error(exc),
+                )
+                raw, data = await self._fetch_once(streamget, url, cookie="")
+                auth_mode = "cookie_fallback_anonymous"
+        else:
+            raw, data = await self._fetch_once(streamget, url, cookie="")
+
+        raw = raw or {}
         room_id = str(raw.get("id_str") or raw.get("id") or raw.get("room_id") or "")
         if not room_id:
             owner = raw.get("owner") or {}
@@ -2283,9 +2583,19 @@ class DouyinResolver:
         # Prefer FLV over HLS: Douyin edge-sliced HLS playlists can switch PMT
         # mid-stream (e.g. h264 -> broken hevc 0x0 / NALU type 50), causing
         # FFmpeg stream-copy to drop the video track while audio keeps recording.
-        stream_url = getattr(data, "flv_url", None) or data.record_url
-        return {"is_live": bool(data.is_live), "stream_url": stream_url,
-                "anchor_name": getattr(data, "anchor_name", "") or "", "room_id": room_id}
+        stream_url = getattr(data, "flv_url", None) or getattr(data, "record_url", None)
+        is_live = bool(getattr(data, "is_live", False))
+        stream_info = (
+            _extract_stream_info(raw, data, stream_url, auth_mode=auth_mode)
+            if is_live and stream_url else None
+        )
+        return {
+            "is_live": is_live,
+            "stream_url": stream_url,
+            "anchor_name": getattr(data, "anchor_name", "") or "",
+            "room_id": room_id,
+            "stream_info": stream_info,
+        }
 
 
 def probe_current_product(live, session_id: str, monitor_id: str, resolver,
@@ -2353,7 +2663,7 @@ class LiveMonitorWorker:
         self.settings = settings
         self.store = Store(settings.database)
         self.live = LiveStore(self.store)
-        self.resolver = resolver or DouyinResolver()
+        self.resolver = resolver or DouyinResolver(cookie_provider=self._load_douyin_cookie)
         self.platform_watcher = platform_watcher or LiveProductAvailabilityWatcher(self.store)
         self.poll_seconds = poll_seconds
         self.auto_reconnect_max_attempts = max(0, int(auto_reconnect_max_attempts))
@@ -2361,6 +2671,7 @@ class LiveMonitorWorker:
         self.auto_reconnect_stable_seconds = max(0.0, float(auto_reconnect_stable_seconds))
         self.processes: dict[str, tuple[subprocess.Popen, str]] = {}
         self.pending_recording_stops: dict[str, tuple[str, float]] = {}
+        self._pending_stream_info: dict[str, dict | None] = {}
         self.product_threads: dict[str, tuple[threading.Thread, threading.Event, str]] = {}
         self.product_clients: dict[str, object] = {}
         self.product_catalogs: dict[str, ProductCatalogRefresher] = {}
@@ -2399,10 +2710,20 @@ class LiveMonitorWorker:
                              (recovered_at, row["monitor_id"]))
                 conn.execute("UPDATE live_monitors SET retry_blocked=1 WHERE id=?", (row["monitor_id"],))
 
+    def _load_douyin_cookie(self) -> str:
+        try:
+            return str(self.store.get("config", "douyin_cookie").get("value") or "")
+        except KeyError:
+            return ""
+
     async def _resolve(self, url: str):
         return await self.resolver.resolve(url)
 
-    def _start_recorder(self, monitor: dict, stream_url: str):
+    def _start_recorder(self, monitor: dict, stream_url: str, stream_info: dict | None = None):
+        if stream_info is None:
+            stream_info = self._pending_stream_info.pop(monitor["id"], None)
+        else:
+            self._pending_stream_info.pop(monitor["id"], None)
         session_id = new_id("session")
         directory = self.settings.data_dir / "recordings" / "live" / monitor["id"] / session_id
         safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", monitor["name"]).strip(" ._")[:60] or "douyin"
@@ -2443,12 +2764,10 @@ class LiveMonitorWorker:
                 process.wait(timeout=5)
             raise
         self.processes[monitor["id"]] = (process, session_id)
-        protocol = ("FLV" if ".flv" in stream_url.lower()
-                    else "HLS" if ".m3u8" in stream_url.lower()
-                    else "其他")
+        stream_details = _format_stream_log_details(stream_url, stream_info)
         logging.getLogger("douyincut.live-monitor").info(
-            "开始录制直播间：%s（session=%s，协议=%s，pid=%s）",
-            monitor.get("name") or monitor["id"], session_id, protocol, process.pid,
+            "开始录制直播间：%s（session=%s，%s，pid=%s）",
+            monitor.get("name") or monitor["id"], session_id, stream_details, process.pid,
         )
         self._start_python_product_listener(monitor, session_id)
 
@@ -3084,7 +3403,11 @@ class LiveMonitorWorker:
                         (reconnect and reconnect.get("manual_broadcast"))
                         or (not monitor["auto_record"] and monitor["record_requested"])
                     )
-                    self._start_recorder(monitor, resolved["stream_url"])
+                    self._pending_stream_info[monitor_id] = resolved.get("stream_info")
+                    try:
+                        self._start_recorder(monitor, resolved["stream_url"])
+                    finally:
+                        self._pending_stream_info.pop(monitor_id, None)
                     active_after = self.processes.get(monitor_id)
                     if active_after is not None:
                         started_session_id = active_after[1]

@@ -465,6 +465,307 @@ class LiveMonitoringTests(unittest.TestCase):
             fallback = asyncio.run(DouyinResolver().resolve("https://live.douyin.com/82092028193"))
         self.assertEqual(fallback["stream_url"], "http://pull-hls.example/stream.m3u8")
 
+    def test_douyin_resolver_uses_local_cookie_for_origin_and_extracts_quality_info(self):
+        import asyncio
+        import json
+        import sys
+        from types import SimpleNamespace
+        from app.live_monitoring.service import DouyinResolver
+
+        seen_cookies = []
+        raw_payload = {
+            "id_str": "778899",
+            "stream_url": {
+                "flv_pull_url": {
+                    "ORIGIN": "http://pull-flv.example/stream_or4.flv?sign=secret&codec=h264",
+                    "FULL_HD1": "http://pull-flv.example/stream_uhd.flv?sign=secret",
+                },
+                "hls_pull_url_map": {
+                    "ORIGIN": "http://pull-hls.example/stream_or4.m3u8?sign=secret&codec=h264",
+                },
+                "live_core_sdk_data": {
+                    "pull_data": {
+                        "options": {
+                            "qualities": [
+                                {"name": "原画", "sdk_key": "origin", "resolution": "1080x1920", "v_bit_rate": 8792000, "fps": 60},
+                                {"name": "蓝光", "sdk_key": "uhd", "resolution": "1080x1920", "v_bit_rate": 6000000, "fps": 45},
+                            ]
+                        },
+                        "stream_data": json.dumps({
+                            "data": {
+                                "origin": {
+                                    "main": {
+                                        "flv": "http://pull-flv.example/stream_or4.flv?sign=secret",
+                                        "hls": "http://pull-hls.example/stream_or4.m3u8?sign=secret",
+                                        "sdk_params": json.dumps({
+                                            "resolution": "1080x1920",
+                                            "vbitrate": 8792000,
+                                            "fps": 60,
+                                            "VCodec": "h264",
+                                        }),
+                                    }
+                                },
+                                "uhd": {
+                                    "main": {
+                                        "flv": "http://pull-flv.example/stream_uhd.flv?sign=secret",
+                                        "sdk_params": json.dumps({
+                                            "resolution": "1080x1920",
+                                            "vbitrate": 6000000,
+                                            "fps": 45,
+                                            "VCodec": "h264",
+                                        }),
+                                    }
+                                },
+                            }
+                        }),
+                    }
+                },
+            },
+        }
+
+        class FakeLive:
+            def __init__(self, cookies=None):
+                seen_cookies.append(cookies)
+
+            async def fetch_web_stream_data(self, url):
+                return raw_payload
+
+            async def fetch_stream_url(self, raw, quality):
+                return SimpleNamespace(
+                    is_live=True,
+                    anchor_name="测试主播",
+                    quality="OD",
+                    flv_url="http://pull-flv.example/stream_or4.flv?sign=secret&codec=h264",
+                    record_url="http://pull-hls.example/stream_or4.m3u8?sign=secret&codec=h264",
+                )
+
+        resolver = DouyinResolver(cookie_provider=lambda: "Cookie: ttwid=abc123; sessionid=topsecret\n")
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeLive)}):
+            resolved = asyncio.run(resolver.resolve("https://live.douyin.com/511907727458"))
+
+        self.assertEqual(seen_cookies, ["ttwid=abc123; sessionid=topsecret"])
+        info = resolved["stream_info"]
+        self.assertEqual(info["protocol"], "FLV")
+        self.assertEqual(info["quality_key"], "ORIGIN")
+        self.assertEqual(info["quality_name"], "原画")
+        self.assertEqual(info["resolution"], "1080x1920")
+        self.assertEqual(info["fps"], 60)
+        self.assertEqual(info["vbitrate"], 8792000)
+        self.assertEqual(info["vcodec"], "h264")
+        self.assertEqual(info["auth_mode"], "cookie")
+        self.assertFalse(info["degraded"])
+
+    def test_douyin_resolver_falls_back_to_anonymous_on_cookie_failure_and_redacts_logs(self):
+        import asyncio
+        import json
+        import sys
+        from types import SimpleNamespace
+        from app.live_monitoring.service import DouyinResolver
+
+        seen_cookies = []
+
+        class FakeLive:
+            def __init__(self, cookies=None):
+                self.cookies = cookies
+                seen_cookies.append(cookies)
+
+            async def fetch_web_stream_data(self, url):
+                if self.cookies:
+                    raise RuntimeError("it triggered risk control at https://live.douyin.com/api?sign=leak123 cookie=topsecret")
+                return {
+                    "id_str": "778899",
+                    "stream_url": {
+                        "flv_pull_url": {
+                            "ORIGIN": "http://pull-flv.example/stream_hd.flv?sign=anon",
+                            "FULL_HD1": "http://pull-flv.example/stream_hd.flv?sign=anon",
+                        },
+                        "live_core_sdk_data": {
+                            "pull_data": {
+                                "options": {
+                                    "qualities": [
+                                        {"name": "蓝光", "sdk_key": "origin", "resolution": "720x1280", "v_bit_rate": 4000000, "fps": 30},
+                                    ]
+                                },
+                                "stream_data": json.dumps({
+                                    "data": {
+                                        "origin": {
+                                            "main": {
+                                                "flv": "http://pull-flv.example/stream_hd.flv?sign=anon",
+                                                "sdk_params": json.dumps({
+                                                    "resolution": "720x1280",
+                                                    "vbitrate": 4000000,
+                                                    "fps": 30,
+                                                    "VCodec": "h264",
+                                                }),
+                                            }
+                                        }
+                                    }
+                                }),
+                            }
+                        },
+                    },
+                }
+
+            async def fetch_stream_url(self, raw, quality):
+                return SimpleNamespace(
+                    is_live=True,
+                    anchor_name="测试主播",
+                    quality="OD",
+                    flv_url="http://pull-flv.example/stream_hd.flv?sign=anon",
+                    record_url="http://pull-flv.example/stream_hd.flv?sign=anon",
+                )
+
+        resolver = DouyinResolver(
+            cookie_provider=lambda: "ttwid=expired; sessionid=topsecret",
+            warning_cooldown_seconds=600,
+        )
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeLive)}):
+            with self.assertLogs("douyincut.live-monitor", level="WARNING") as logs:
+                first = asyncio.run(resolver.resolve("https://live.douyin.com/511907727458"))
+                second = asyncio.run(resolver.resolve("https://live.douyin.com/511907727458"))
+
+        self.assertEqual(seen_cookies, ["ttwid=expired; sessionid=topsecret", None, "ttwid=expired; sessionid=topsecret", None])
+        self.assertEqual(first["stream_info"]["auth_mode"], "cookie_fallback_anonymous")
+        self.assertEqual(first["stream_info"]["resolution"], "720x1280")
+        self.assertEqual(second["stream_info"]["auth_mode"], "cookie_fallback_anonymous")
+        # 冷却期内只记录一条脱敏告警，且绝不泄露 Cookie 或流签名参数
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("topsecret", logs.output[0])
+        self.assertNotIn("leak123", logs.output[0])
+        self.assertIn("<url>", logs.output[0])
+
+    def test_douyin_resolver_handles_missing_ttwid_and_marks_degraded_quality(self):
+        import asyncio
+        import json
+        import sys
+        from types import SimpleNamespace
+        from app.live_monitoring.service import DouyinResolver, _format_stream_log_details
+
+        seen_cookies = []
+
+        class FakeLive:
+            def __init__(self, cookies=None):
+                seen_cookies.append(cookies)
+
+            async def fetch_web_stream_data(self, url):
+                return {
+                    "id_str": "778899",
+                    "stream_url": {
+                        "flv_pull_url": {
+                            "ORIGIN": "http://pull-flv.example/stream_or4.flv?sign=a",
+                            "FULL_HD1": "http://pull-flv.example/stream_uhd.flv?sign=b",
+                        },
+                        "live_core_sdk_data": {
+                            "pull_data": {
+                                "options": {
+                                    "qualities": [
+                                        {"name": "原画", "sdk_key": "origin", "resolution": "1080x1920", "v_bit_rate": 8792000, "fps": 60},
+                                        {"name": "蓝光", "sdk_key": "uhd", "resolution": "1080x1920", "v_bit_rate": 6000000, "fps": 45},
+                                    ]
+                                },
+                                "stream_data": json.dumps({
+                                    "data": {
+                                        "origin": {"main": {"flv": "http://pull-flv.example/stream_or4.flv?sign=a"}},
+                                        "uhd": {
+                                            "main": {
+                                                "flv": "http://pull-flv.example/stream_uhd.flv?sign=b",
+                                                "sdk_params": json.dumps({
+                                                    "resolution": "1080x1920",
+                                                    "vbitrate": 6000000,
+                                                    "fps": 45,
+                                                    "VCodec": "h264",
+                                                }),
+                                            }
+                                        },
+                                    }
+                                }),
+                            }
+                        },
+                    },
+                }
+
+            async def fetch_stream_url(self, raw, quality):
+                return SimpleNamespace(
+                    is_live=True,
+                    anchor_name="测试主播",
+                    quality="OD",
+                    flv_url="http://pull-flv.example/stream_uhd.flv?sign=b",
+                    record_url="http://pull-flv.example/stream_uhd.flv?sign=b",
+                )
+
+        resolver = DouyinResolver(cookie_provider=lambda: "sessionid=only-session-no-ttwid")
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeLive)}):
+            with self.assertLogs("douyincut.live-monitor", level="WARNING") as logs:
+                resolved = asyncio.run(resolver.resolve("https://live.douyin.com/511907727458"))
+
+        self.assertEqual(seen_cookies, [None])
+        self.assertTrue(any("缺少 ttwid" in msg for msg in logs.output))
+        info = resolved["stream_info"]
+        self.assertEqual(info["auth_mode"], "anonymous_missing_ttwid")
+        self.assertEqual(info["quality_key"], "FULL_HD1")
+        self.assertEqual(info["quality_name"], "蓝光")
+        self.assertTrue(info["degraded"])
+        formatted = _format_stream_log_details(resolved["stream_url"], info)
+        self.assertIn("清晰度=蓝光(FULL_HD1)[已降级]", formatted)
+        self.assertIn("1080x1920@45fps", formatted)
+        self.assertIn("6.0Mbps", formatted)
+        self.assertIn("鉴权=Cookie缺少ttwid已回退未登录", formatted)
+
+    def test_worker_loads_douyin_cookie_and_logs_stream_quality_on_record_start(self):
+        monitor = self.live.create_monitor("https://live.douyin.com/room-quality-log", "品质测试间")
+        self.store.put("config", {"id": "douyin_cookie", "value": "ttwid=worker-ttwid; sessionid=worker-secret"})
+
+        class Process:
+            pid = 54321
+            stdin = None
+            def poll(self): return None
+            def terminate(self): pass
+            def wait(self, timeout=None): return 0
+
+        worker = LiveMonitorWorker(self.settings)
+        self.assertEqual(worker._load_douyin_cookie(), "ttwid=worker-ttwid; sessionid=worker-secret")
+
+        resolved_stub = {
+            "is_live": True,
+            "stream_url": "https://media.example/stream_or4.flv?sign=hidden-token",
+            "anchor_name": "品质测试间",
+            "room_id": "999",
+            "stream_info": {
+                "protocol": "FLV",
+                "auth_mode": "cookie",
+                "quality_key": "ORIGIN",
+                "quality_name": "原画",
+                "sdk_key": "origin",
+                "resolution": "1080x1920",
+                "fps": 60,
+                "vbitrate": 8792000,
+                "vcodec": "h264",
+                "degraded": False,
+            },
+        }
+
+        async def fake_resolve(_url):
+            return resolved_stub
+
+        with patch.object(worker, "_resolve", side_effect=fake_resolve), \
+             patch("app.live_monitoring.service.subprocess.Popen", return_value=Process()), \
+             patch.object(worker, "_start_python_product_listener"), \
+             patch.object(worker, "_notify_live"), \
+             self.assertLogs("douyincut.live-monitor", level="INFO") as logs:
+            worker.run_once(now=1000)
+
+        start_logs = [line for line in logs.output if "开始录制直播间" in line]
+        self.assertEqual(len(start_logs), 1)
+        line = start_logs[0]
+        self.assertIn("协议=FLV", line)
+        self.assertIn("清晰度=原画(ORIGIN)", line)
+        self.assertIn("1080x1920@60fps", line)
+        self.assertIn("8.8Mbps", line)
+        self.assertIn("h264", line)
+        self.assertIn("鉴权=已带登录Cookie", line)
+        self.assertNotIn("hidden-token", line)
+        self.assertNotIn("worker-secret", line)
+
     def test_recorder_exit_code_distinguishes_failure_and_clean_close(self):
         monitor = self.live.create_monitor("https://live.douyin.com/room-exit-diagnostic", "room")
 

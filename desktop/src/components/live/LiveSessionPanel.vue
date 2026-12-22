@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from "vue";
+import { computed, nextTick, onDeactivated, onUnmounted, ref, useId, watch } from "vue";
 import { duration } from "../../api";
 import type { LiveSession, LiveProductPeriod } from "../../services/liveMonitoring";
 import LiveIcon from "./LiveIcon.vue";
@@ -59,6 +59,81 @@ const emit = defineEmits<{
   "select-period": [id: string];
   "update:merge-period-ids": [ids: string[]];
 }>();
+
+const openSplitClipId = ref<string | null>(null);
+const splitMenuStyle = ref<Record<string, string>>({});
+let splitAnchorEl: HTMLElement | null = null;
+
+function positionSplitMenu() {
+  if (!splitAnchorEl || typeof window === "undefined") return;
+  const rect = splitAnchorEl.getBoundingClientRect();
+  const menuWidth = 220;
+  const left = Math.min(
+    Math.max(12, rect.right - menuWidth),
+    Math.max(12, window.innerWidth - menuWidth - 12),
+  );
+  const spaceBelow = window.innerHeight - rect.bottom - 14;
+  const openBelow = spaceBelow >= 96 || spaceBelow >= rect.top - 14;
+  splitMenuStyle.value = {
+    width: `${menuWidth}px`,
+    left: `${Math.round(left)}px`,
+    ...(openBelow
+      ? { top: `${Math.round(rect.bottom + 6)}px` }
+      : { bottom: `${Math.round(window.innerHeight - rect.top + 6)}px` }),
+  };
+}
+
+function onSplitOutside(event: Event) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest?.(".live-clip-split-menu") || target?.closest?.(".live-clip-split-caret")) return;
+  closeSplitMenu();
+}
+
+function onSplitKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && openSplitClipId.value) {
+    event.preventDefault();
+    closeSplitMenu();
+  }
+}
+
+function closeSplitMenu() {
+  if (!openSplitClipId.value) return;
+  openSplitClipId.value = null;
+  splitAnchorEl = null;
+  if (typeof window !== "undefined") {
+    window.removeEventListener("pointerdown", onSplitOutside, true);
+    window.removeEventListener("keydown", onSplitKeydown, true);
+    window.removeEventListener("resize", positionSplitMenu);
+    window.removeEventListener("scroll", closeSplitMenu, true);
+  }
+}
+
+function toggleSplitMenu(clipId: string, event?: Event) {
+  if (openSplitClipId.value === clipId) {
+    closeSplitMenu();
+    return;
+  }
+  closeSplitMenu();
+  const trigger = (event?.currentTarget as HTMLElement | null) ?? null;
+  splitAnchorEl = trigger?.closest?.(".live-clip-split") as HTMLElement | null ?? trigger;
+  openSplitClipId.value = clipId;
+  positionSplitMenu();
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointerdown", onSplitOutside, true);
+    window.addEventListener("keydown", onSplitKeydown, true);
+    window.addEventListener("resize", positionSplitMenu);
+    window.addEventListener("scroll", closeSplitMenu, true);
+  }
+}
+
+function runSplitImport(clipId: string) {
+  closeSplitMenu();
+  emit("import-product-clip", clipId);
+}
+
+watch(() => props.session.id, closeSplitMenu);
+onDeactivated(closeSplitMenu);
+onUnmounted(closeSplitMenu);
 function pathKey(kind: "segment" | "clip", id: string) {
   return `${kind}:${id}`;
 }
@@ -546,64 +621,98 @@ const listenerNote = computed(() => {
               </p>
             </div>
             <div class="live-segment-actions live-recording-actions">
-              <button
-                v-if="clip.status !== 'failed'"
-                class="btn btn-ghost btn-sm live-segment-action live-segment-action-open-file"
-                :disabled="busy"
-                aria-label="打开文件"
-                title="用系统默认播放器打开"
-                @click="$emit('open-file', clip.id, false)">
-                <LiveIcon name="play" />
-                <span class="live-segment-action-label" aria-hidden="true">打开文件</span>
-              </button>
-              <button
-                class="btn btn-ghost btn-sm live-segment-action live-segment-action-open-folder"
-                :disabled="busy"
-                title="在文件夹中显示"
-                aria-label="打开文件夹"
-                @click="$emit('open-file', clip.id, true)">
-                <LiveIcon name="folder" />
-                <span class="live-segment-action-label" aria-hidden="true">打开文件夹</span>
-              </button>
-              <template v-if="clip.status === 'completed'">
+              <div class="live-clip-tool-group" role="group" aria-label="文件操作">
+                <span v-if="clip.status !== 'failed'" class="live-clip-tip-wrap">
+                  <button
+                    type="button"
+                    class="live-clip-icon-btn live-segment-action-open-file"
+                    :disabled="busy"
+                    aria-label="打开文件"
+                    @click="$emit('open-file', clip.id, false)">
+                    <LiveIcon name="play" />
+                  </button>
+                  <span class="live-clip-tip" aria-hidden="true">打开文件</span>
+                </span>
+                <span v-if="clip.status !== 'failed'" class="live-clip-tool-sep" aria-hidden="true"></span>
+                <span class="live-clip-tip-wrap">
+                  <button
+                    type="button"
+                    class="live-clip-icon-btn live-segment-action-open-folder"
+                    :disabled="busy"
+                    aria-label="打开文件夹"
+                    @click="$emit('open-file', clip.id, true)">
+                    <LiveIcon name="folder" />
+                  </button>
+                  <span class="live-clip-tip" aria-hidden="true">打开文件夹</span>
+                </span>
+              </div>
+
+              <div v-if="clip.status === 'completed'" class="live-clip-split" role="group" aria-label="导入与剪辑">
                 <button
                   type="button"
-                  class="btn btn-primary btn-sm live-segment-action live-segment-action-import"
-                  :disabled="busy"
-                  aria-label="导入剪辑"
-                  @click="$emit('import-product-clip', clip.id)">
-                  <LiveIcon name="arrow" />
-                  <span class="live-segment-action-label" aria-hidden="true">导入剪辑</span>
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-soft btn-primary btn-sm h-8 min-h-8 shrink-0 gap-1 px-2.5 text-xs whitespace-nowrap"
+                  class="live-clip-split-main"
                   :disabled="busy || !hasClipProductName(clip)"
                   :title="hasClipProductName(clip) ? '导入后按默认剪辑模板自动开始粗剪' : '暂无商品名称，无法自动粗剪'"
                   aria-label="导入并粗剪"
                   @click="$emit('import-product-clip', clip.id, true)">
-                  <LiveIcon name="bolt" class="size-3.5" />
+                  <LiveIcon name="bolt" />
                   <span>导入并粗剪</span>
                 </button>
-              </template>
+                <span class="live-clip-split-divider" aria-hidden="true"></span>
+                <button
+                  type="button"
+                  class="live-clip-split-caret"
+                  :class="{ 'is-open': openSplitClipId === clip.id }"
+                  :disabled="busy"
+                  aria-label="更多剪辑方式"
+                  title="仅导入剪辑"
+                  :aria-expanded="openSplitClipId === clip.id"
+                  aria-haspopup="menu"
+                  @click="toggleSplitMenu(clip.id, $event)">
+                  <LiveIcon name="chevron-down" />
+                </button>
+                <div
+                  v-if="openSplitClipId === clip.id"
+                  class="live-clip-split-menu clip-context-menu"
+                  role="menu"
+                  :style="splitMenuStyle">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="live-clip-menu-item live-segment-action-import"
+                    aria-label="导入剪辑"
+                    @click="runSplitImport(clip.id)">
+                    <LiveIcon name="arrow" />
+                    <span class="live-clip-menu-copy">
+                      <strong>仅导入剪辑</strong>
+                      <small>导入为项目并打开智能粗剪</small>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
               <button
                 v-else-if="clip.status === 'importing'"
-                class="btn btn-ghost btn-sm live-segment-action live-segment-action-importing"
+                type="button"
+                class="live-clip-status-pill live-segment-action-importing"
                 aria-label="导入中"
                 title="导入中"
                 disabled>
                 <LiveIcon name="refresh" class="is-spinning" />
-                <span class="live-segment-action-label" aria-hidden="true">导入中…</span>
+                <span>导入中…</span>
               </button>
+
               <button
                 v-else-if="clip.status === 'imported' && clip.asset_id && clip.project_status !== 'project_missing'"
-                class="btn btn-outline btn-sm live-segment-action live-segment-action-project"
+                type="button"
+                class="live-clip-action-btn is-outline live-segment-action-project"
                 :disabled="busy"
                 aria-label="打开项目"
                 @click="$emit('open', clip.asset_id)">
                 <LiveIcon name="external" />
-                <span class="live-segment-action-label" aria-hidden="true">打开项目</span>
+                <span>打开项目</span>
               </button>
+
               <ConfirmPopover
                 v-if="!['processing', 'importing'].includes(clip.status)"
                 :title="`删除“${clip.product_name || clip.promotion_id}”商品片段？`"
@@ -611,18 +720,20 @@ const listenerNote = computed(() => {
                 :confirm-action="() => deleteProductClip(clip)"
                 :disabled="busy"
                 v-slot="{ open, expanded, popoverId }">
-                <button
-                  class="btn btn-ghost btn-sm live-segment-action live-segment-action-delete text-error"
-                  :disabled="busy"
-                  :aria-label="`删除商品片段 ${clip.product_name || clip.promotion_id}`"
-                  title="删除商品片段"
-                  :aria-expanded="expanded"
-                  :aria-controls="popoverId"
-                  aria-haspopup="dialog"
-                  @click="open">
-                  <LiveIcon name="trash" />
-                  <span class="live-segment-action-label" aria-hidden="true">删除片段</span>
-                </button>
+                <span class="live-clip-tip-wrap is-end">
+                  <button
+                    type="button"
+                    class="live-clip-icon-btn is-danger live-segment-action-delete"
+                    :disabled="busy"
+                    :aria-label="`删除商品片段 ${clip.product_name || clip.promotion_id}`"
+                    :aria-expanded="expanded"
+                    :aria-controls="popoverId"
+                    aria-haspopup="dialog"
+                    @click="open">
+                    <LiveIcon name="trash" />
+                  </button>
+                  <span v-if="!expanded" class="live-clip-tip" aria-hidden="true">删除片段</span>
+                </span>
               </ConfirmPopover>
             </div>
           </article>

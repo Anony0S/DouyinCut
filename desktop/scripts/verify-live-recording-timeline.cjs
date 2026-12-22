@@ -168,10 +168,18 @@ async function verify() {
     const productClipRow = all(root, el => el.type === 'article' && el.props.class?.includes('live-product-clip-row'))[0]
     const productClipActions = all(productClipRow, el => el.props.class?.includes('live-recording-actions'))[0]
     assert.ok(productClipActions, 'product clip actions reuse the recording segment interaction styles')
-    for (const action of ['open-file', 'open-folder', 'import', 'delete']) {
+    for (const action of ['open-file', 'open-folder', 'delete']) {
       assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes(`live-segment-action-${action}`)).length,
         `product clip exposes the shared ${action} action style`)
     }
+    const splitCaret = all(productClipActions, el => el.type === 'button' && el.props['aria-label'] === '更多剪辑方式')[0]
+    assert.ok(splitCaret, 'completed product clip renders split action dropdown caret')
+    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
+    await settle()
+    assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes('live-segment-action-import')).length,
+      'split dropdown exposes import action')
+    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
+    await settle()
     assert.equal(all(root, el => el.type === 'h3' && text(el) === '录制分段').length, 0, 'internal recording chunks are not shown as a session card')
     const roomUrl = all(root, el => el.type === 'a' && el.props.class === 'live-room-selected-url')[0]
     assert.ok(roomUrl, 'selected room URL is a link')

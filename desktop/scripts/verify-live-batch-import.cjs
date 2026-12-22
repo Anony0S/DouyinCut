@@ -21,6 +21,7 @@ function removeNode(element) {
   element.parent = null
 }
 
+const teleportBody = makeNode('body')
 const renderer = vue.createRenderer({
   createElement: type => makeNode(type),
   createComment: () => makeNode('comment'),
@@ -37,7 +38,7 @@ const renderer = vue.createRenderer({
   remove: removeNode,
   parentNode: element => element.parent,
   nextSibling: element => element.parent?.children[element.parent.children.indexOf(element) + 1],
-  querySelector: () => null,
+  querySelector: () => teleportBody,
 })
 
 const all = (element, predicate) => [
@@ -245,13 +246,18 @@ async function verifyPanelInteractions() {
     sortCreatedBtn.props.onClick()
     await settle()
 
-    const namedRowImportBtn = all(clipRows[0], el => el.type === 'button' && el.props['aria-label'] === '导入剪辑')[0]
     const namedRowAutoBtn = all(clipRows[0], el => el.type === 'button' && el.props['aria-label'] === '导入并粗剪')[0]
-    assert.ok(namedRowImportBtn && namedRowAutoBtn, 'completed row renders both import and auto-roughcut buttons')
+    const namedRowCaretBtn = all(clipRows[0], el => el.type === 'button' && el.props['aria-label'] === '更多剪辑方式')[0]
+    assert.ok(namedRowAutoBtn && namedRowCaretBtn, 'completed row renders split auto-roughcut button and dropdown caret')
     assert.equal(namedRowAutoBtn.props.disabled, false)
     assert.equal(namedRowAutoBtn.props.title, '导入后按默认剪辑模板自动开始粗剪')
 
+    namedRowCaretBtn.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
+    await settle()
+    const namedRowImportBtn = all(clipRows[0], el => el.type === 'button' && el.props['aria-label'] === '导入剪辑')[0]
+    assert.ok(namedRowImportBtn, 'split dropdown exposes 仅导入剪辑 action')
     namedRowImportBtn.props.onClick()
+    await settle()
     namedRowAutoBtn.props.onClick()
     assert.deepEqual(importEvents, [
       { id: 'clip-named-1', autoRoughcut: undefined },

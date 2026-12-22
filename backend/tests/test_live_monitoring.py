@@ -766,6 +766,134 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertNotIn("hidden-token", line)
         self.assertNotIn("worker-secret", line)
 
+    def test_worker_keeps_polling_anonymous_and_uses_cookie_only_for_start_and_reconnect(self):
+        import json
+        import sys
+        from types import SimpleNamespace
+
+        monitor = self.live.create_monitor("https://live.douyin.com/511907727458", "按需鉴权间")
+        self.store.put("config", {"id": "douyin_cookie", "value": "ttwid=good-ttwid; sessionid=secret-token"})
+
+        state = {"live": False, "cookie_fail": False}
+        fetch_cookies: list[str | None] = []
+        started_urls: list[str] = []
+        procs: list[object] = []
+
+        class FakeProcess:
+            stdin = None
+
+            def __init__(self, pid):
+                self.pid = pid
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode if self.returncode is not None else 0
+
+        class FakeLive:
+            def __init__(self, cookies=None):
+                self.cookies = cookies
+                fetch_cookies.append(cookies)
+
+            async def fetch_web_stream_data(self, url):
+                if self.cookies and state["cookie_fail"]:
+                    raise RuntimeError("it triggered risk control")
+                if not state["live"]:
+                    return {"id_str": "1001", "status": 4}
+                if self.cookies:
+                    return {
+                        "id_str": "1001",
+                        "stream_url": {
+                            "flv_pull_url": {"ORIGIN": "http://cdn.example/stream_or4.flv?sign=authed"},
+                            "live_core_sdk_data": {
+                                "pull_data": {
+                                    "options": {"qualities": [{"name": "原画", "sdk_key": "origin", "resolution": "1080x1920", "v_bit_rate": 8800000, "fps": 60}]},
+                                    "stream_data": json.dumps({"data": {"origin": {"main": {
+                                        "flv": "http://cdn.example/stream_or4.flv?sign=authed",
+                                        "sdk_params": json.dumps({"resolution": "1080x1920", "vbitrate": 8800000, "fps": 60, "VCodec": "h264"}),
+                                    }}}}),
+                                }
+                            },
+                        },
+                    }
+                return {
+                    "id_str": "1001",
+                    "stream_url": {
+                        "flv_pull_url": {"ORIGIN": "http://cdn.example/stream_hd.flv?sign=anon"},
+                        "live_core_sdk_data": {
+                            "pull_data": {
+                                "options": {"qualities": [{"name": "蓝光", "sdk_key": "origin", "resolution": "720x1280", "v_bit_rate": 4000000, "fps": 30}]},
+                                "stream_data": json.dumps({"data": {"origin": {"main": {
+                                    "flv": "http://cdn.example/stream_hd.flv?sign=anon",
+                                    "sdk_params": json.dumps({"resolution": "720x1280", "vbitrate": 4000000, "fps": 30, "VCodec": "h264"}),
+                                }}}}),
+                            }
+                        },
+                    },
+                }
+
+            async def fetch_stream_url(self, raw, quality):
+                if raw.get("status") == 4:
+                    return SimpleNamespace(is_live=False, anchor_name="按需鉴权间", flv_url=None, record_url=None)
+                flv = list(raw["stream_url"]["flv_pull_url"].values())[0]
+                return SimpleNamespace(is_live=True, anchor_name="按需鉴权间", quality="OD", flv_url=flv, record_url=flv)
+
+        def fake_popen(args, **_kwargs):
+            started_urls.append(args[args.index("-i") + 1])
+            proc = FakeProcess(7000 + len(procs))
+            procs.append(proc)
+            return proc
+
+        worker = LiveMonitorWorker(
+            self.settings,
+            poll_seconds=20,
+            auto_reconnect_backoff_seconds=(10, 30, 60),
+        )
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeLive)}), \
+             patch("app.live_monitoring.service.subprocess.Popen", side_effect=fake_popen), \
+             patch.object(worker, "_start_python_product_listener"), \
+             patch.object(worker, "_stop_product_listener", return_value=True), \
+             patch.object(worker, "_notify_live"), \
+             patch.object(worker, "_notify_offline"), \
+             patch.object(worker, "_scan_segments"):
+            # 1. 未开播轮询：不带 Cookie
+            worker.run_once(now=1000)
+            self.assertEqual(fetch_cookies, [None])
+            self.assertEqual(started_urls, [])
+
+            # 2. 开播瞬间：先无 Cookie 检测开播，再带 Cookie 换原画流开录
+            state["live"] = True
+            with self.assertLogs("douyincut.live-monitor", level="INFO") as start_logs:
+                worker.run_once(now=1025)
+            self.assertEqual(fetch_cookies, [None, None, "ttwid=good-ttwid; sessionid=secret-token"])
+            self.assertEqual(started_urls, ["http://cdn.example/stream_or4.flv?sign=authed"])
+            self.assertTrue(any("1080x1920@60fps" in line and "鉴权=已带登录Cookie" in line for line in start_logs.output))
+
+            # 3. 录制中继续轮询：不再带 Cookie
+            worker.run_once(now=1050)
+            self.assertEqual(fetch_cookies, [None, None, "ttwid=good-ttwid; sessionid=secret-token", None])
+
+            # 4. 录制异常退出进入重连退避，到期续录时带 Cookie；若此时 Cookie 失效，直接沿用第 1 步未登录流（不再多发第 3 次请求）
+            procs[0].returncode = 1
+            worker.run_once(now=1055)  # 触发 _end_recorder 并设置 next_retry_at=1065（不发网络请求）
+            self.assertEqual(len(fetch_cookies), 4)
+
+            state["cookie_fail"] = True
+            with self.assertLogs("douyincut.live-monitor", level="INFO") as reconnect_logs:
+                worker.run_once(now=1066)
+            # 仅新增 2 次：先无 Cookie 轮询，再带 Cookie 尝试（失败后直接复用未登录流，不发第 3 次）
+            self.assertEqual(
+                fetch_cookies[4:],
+                [None, "ttwid=good-ttwid; sessionid=secret-token"],
+            )
+            self.assertEqual(started_urls[-1], "http://cdn.example/stream_hd.flv?sign=anon")
+            self.assertTrue(any("720x1280@30fps" in line and "鉴权=Cookie失效已回退未登录" in line for line in reconnect_logs.output))
+
     def test_recorder_exit_code_distinguishes_failure_and_clean_close(self):
         monitor = self.live.create_monitor("https://live.douyin.com/room-exit-diagnostic", "room")
 

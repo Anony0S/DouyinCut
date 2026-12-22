@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -2523,19 +2524,19 @@ class DouyinResolver:
         data = await live.fetch_stream_url(raw, None)
         return raw, data
 
-    async def resolve(self, url: str):
+    async def resolve(self, url: str, *, use_cookie: bool = True, allow_anonymous_fallback: bool = True):
         try:
             import streamget
         except ImportError as exc:
             raise RuntimeError("缺少抖音直播解析依赖，请运行 uv sync") from exc
 
         is_short_link = "v.douyin.com" in url
-        cookie = self._read_cookie()
+        cookie = self._read_cookie() if use_cookie else ""
         auth_mode = "app_api" if is_short_link else "anonymous"
-        use_cookie = ""
-        if cookie:
+        active_cookie = ""
+        if use_cookie and cookie:
             if "ttwid=" in cookie:
-                use_cookie = cookie
+                active_cookie = cookie
                 auth_mode = "app_api" if is_short_link else "cookie"
             else:
                 self._log_cookie_warning(
@@ -2543,18 +2544,34 @@ class DouyinResolver:
                     "本机保存的抖音 Cookie 缺少 ttwid 字段，无法用于 Web 原画拉流，已回退未登录模式（请在设置中重新登录抖音以获取完整 Cookie）",
                 )
                 auth_mode = "app_api" if is_short_link else "anonymous_missing_ttwid"
+                if not allow_anonymous_fallback:
+                    return {
+                        "is_live": False,
+                        "stream_url": None,
+                        "anchor_name": "",
+                        "room_id": "",
+                        "stream_info": {"auth_mode": auth_mode},
+                    }
 
         raw = None
         data = None
-        if use_cookie:
+        if active_cookie:
             try:
-                raw, data = await self._fetch_once(streamget, url, cookie=use_cookie)
+                raw, data = await self._fetch_once(streamget, url, cookie=active_cookie)
                 stream_candidate = getattr(data, "flv_url", None) or getattr(data, "record_url", None)
                 if bool(getattr(data, "is_live", False)) and not stream_candidate:
                     self._log_cookie_warning(
-                        url, use_cookie, "empty_stream",
+                        url, active_cookie, "empty_stream",
                         "使用本机抖音 Cookie 解析到已开播但未返回可用流地址，正在回退未登录模式重试",
                     )
+                    if not allow_anonymous_fallback:
+                        return {
+                            "is_live": True,
+                            "stream_url": None,
+                            "anchor_name": getattr(data, "anchor_name", "") or "",
+                            "room_id": "",
+                            "stream_info": {"auth_mode": "cookie_fallback_anonymous"},
+                        }
                     raw, data = await self._fetch_once(streamget, url, cookie="")
                     auth_mode = "cookie_fallback_anonymous"
                 else:
@@ -2563,10 +2580,18 @@ class DouyinResolver:
                 raise
             except Exception as exc:
                 self._log_cookie_warning(
-                    url, use_cookie, "cookie_error",
+                    url, active_cookie, "cookie_error",
                     "使用本机抖音 Cookie 解析直播流失败，已回退未登录模式重试：%s",
                     _sanitize_stream_error(exc),
                 )
+                if not allow_anonymous_fallback:
+                    return {
+                        "is_live": False,
+                        "stream_url": None,
+                        "anchor_name": "",
+                        "room_id": "",
+                        "stream_info": {"auth_mode": "cookie_fallback_anonymous"},
+                    }
                 raw, data = await self._fetch_once(streamget, url, cookie="")
                 auth_mode = "cookie_fallback_anonymous"
         else:
@@ -2716,8 +2741,69 @@ class LiveMonitorWorker:
         except KeyError:
             return ""
 
-    async def _resolve(self, url: str):
-        return await self.resolver.resolve(url)
+    @staticmethod
+    def _callable_supports_param(fn, param_name: str) -> bool:
+        if fn is None:
+            return False
+        try:
+            return param_name in inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _with_fallback_auth_mode(resolved: dict, auth_mode: str) -> dict:
+        updated = dict(resolved)
+        info = dict(resolved.get("stream_info") or {})
+        info["auth_mode"] = auth_mode
+        updated["stream_info"] = info
+        return updated
+
+    async def _resolve(self, url: str, *, use_cookie: bool = False, allow_anonymous_fallback: bool = True):
+        resolve_fn = getattr(self.resolver, "resolve", None)
+        if self._callable_supports_param(resolve_fn, "use_cookie"):
+            kwargs = {"use_cookie": use_cookie}
+            if self._callable_supports_param(resolve_fn, "allow_anonymous_fallback"):
+                kwargs["allow_anonymous_fallback"] = allow_anonymous_fallback
+            return await resolve_fn(url, **kwargs)
+        return await resolve_fn(url)
+
+    async def _resolve_for_recording(self, url: str, fallback_resolved: dict) -> dict:
+        # Routine 20s liveness polling stays anonymous to protect the Douyin cookie.
+        # Only upgrade to an authenticated origin stream when actually starting or
+        # reconnecting a recording.
+        if "v.douyin.com" in url and fallback_resolved.get("stream_url"):
+            return fallback_resolved
+        if not self._callable_supports_param(self._resolve, "use_cookie"):
+            return fallback_resolved
+        if not self._callable_supports_param(getattr(self.resolver, "resolve", None), "use_cookie"):
+            return fallback_resolved
+        if not _clean_douyin_cookie(self._load_douyin_cookie()):
+            return fallback_resolved
+        try:
+            upgraded = await asyncio.wait_for(
+                self._resolve(url, use_cookie=True, allow_anonymous_fallback=False),
+                timeout=8,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.getLogger("douyincut.live-monitor").warning(
+                "开录前使用本机抖音 Cookie 获取原画流失败，已沿用未登录流开录：%s",
+                _sanitize_stream_error(exc),
+            )
+            if fallback_resolved.get("stream_url"):
+                return self._with_fallback_auth_mode(fallback_resolved, "cookie_fallback_anonymous")
+            return fallback_resolved
+
+        if isinstance(upgraded, dict) and upgraded.get("is_live") and upgraded.get("stream_url"):
+            return upgraded
+
+        fallback_auth = ((upgraded or {}).get("stream_info") or {}).get("auth_mode") or "cookie_fallback_anonymous"
+        if fallback_auth not in ("anonymous_missing_ttwid", "cookie_fallback_anonymous"):
+            fallback_auth = "cookie_fallback_anonymous"
+        if fallback_resolved.get("stream_url"):
+            return self._with_fallback_auth_mode(fallback_resolved, fallback_auth)
+        return upgraded if isinstance(upgraded, dict) else fallback_resolved
 
     def _start_recorder(self, monitor: dict, stream_url: str, stream_info: dict | None = None):
         if stream_info is None:
@@ -3387,10 +3473,6 @@ class LiveMonitorWorker:
                         reconnect.get("pending_error") or monitor["error"],
                         retry_blocked=False,
                     )
-                elif not resolved.get("stream_url"):
-                    if reconnect is not None and reconnect.get("next_retry_at") is not None:
-                        reconnect["next_retry_at"] = now + self.poll_seconds
-                    self.live.set_monitor_state(monitor_id, "error", "直播间已开播，但暂时无法解析媒体流地址")
                 elif monitor["retry_blocked"]:
                     detail = monitor["error"] or "录制曾中断"
                     if "当前直播可手动开始录制" not in detail:
@@ -3398,6 +3480,12 @@ class LiveMonitorWorker:
                     self.live.set_monitor_state(monitor_id, "error",
                                                 detail, retry_blocked=True)
                 else:
+                    resolved = asyncio.run(self._resolve_for_recording(monitor["url"], resolved))
+                    if not resolved.get("stream_url"):
+                        if reconnect is not None and reconnect.get("next_retry_at") is not None:
+                            reconnect["next_retry_at"] = now + self.poll_seconds
+                        self.live.set_monitor_state(monitor_id, "error", "直播间已开播，但暂时无法解析媒体流地址")
+                        continue
                     is_reconnect = bool(reconnect and reconnect.get("attempts", 0) > 0)
                     manual_broadcast = bool(
                         (reconnect and reconnect.get("manual_broadcast"))

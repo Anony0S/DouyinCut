@@ -83,7 +83,20 @@
 | `GET/PUT /settings/jianying-drafts`、`POST /settings/jianying-drafts/open` | 读取和保存剪映草稿根目录配置（`drafts_dir` 传已存在的绝对目录路径，传 `null` 恢复自动探测 Windows 默认剪映目录）；`open` 在 Windows 资源管理器打开当前生效草稿目录，缺失时返回 409 |
 | `GET/PUT /settings/jianying-subtitle-style` | 读取和保存剪映草稿字幕样式预设（字号、垂直 Y 偏移、文字色、描边开关/颜色/宽度、背景底色开关/颜色/透明度、单行字数上限），`PUT` 传 `{"reset": true}` 恢复默认样式；随工作目录保存 |
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
-| `GET /publish/overview` | 扫描已配置的剪映成片导出目录并返回账号列表、目录列表（含可访问状态与数量）、可用直播间及视频列表（含草稿反查结果、自动匹配账号、封面地址、纯本地反查的挂车商品信息 `product_cart`、已缓存的推荐标题与话题 `title_suggestions` 与发布状态） |
+| `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。版本的 `evidence_gap` 给出本机核验阻断原因，非空时禁用仅复审、套用审片意见和交接。`repair_stop_reason=local_evidence` 表示当前版在送审前被拦截或缺少当前核验记录 |
+| `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`，以及独立审片历史字段）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
+| `GET /finecut/skills`、`PUT/DELETE /finecut/skills/{skill_id}` | 列出内置与工作目录自定义精剪 Skills（`editing` / `cover` / `copy` 三类及当前默认启用 ID）；新增或覆盖自定义 Skill（Markdown Frontmatter 文件保存于 `<data_dir>/finecut/skills/`）；删除自定义 Skill 或还原内置覆盖项 |
+| `GET /finecut/tools` | 列出已注册的智能精剪 Agent 工具目录（只读取证工具与原子编辑工具的名称、标签、类别与说明） |
+| `POST /finecut/music-library/scan` | 安全扫描本地音乐目录（最大深度 2、跳过符号链接/目录联接、至多 200 首）并返回曲目 ID、时长与采样响度 |
+| `POST /finecut/scope` | 本机检查单个来源 `{id,start,end}`，返回已有本地句级转写标记 `has_speech` 与疑似换款绝对毫秒 `boundary`，未命中为 null。 |
+| `POST /finecut` | 须 `authorized=true` 并提交来源区间 `{id,start,end}`（整数毫秒），移除了开剪前强制勾选门禁，仅在本地转写命中明确换款词句时提示裁剪点并返回 422。另传商品、要求、数量、音乐（含 `library` 本地目录曲目）、独立审片连接参数及可选修改基线（`target=position` 默认锁定锚定 ±1 之外分镜并复用渲染缓存），返回 finecut 任务。指定基线的 `target=review` 仅复审，商品资料改变、基线缺当前核验记录或存在 `evidence_gap` 返回 422，不排队。 |
+| `POST /finecut/music?licensed=yes` | 导入已获许可的曲目，二进制正文，返回本地 ID |
+| `GET /finecut/{version}/{video或cover}` | 按修订播放、预览或 download=true 下载配套文件 |
+| `POST /finecut/{version}/export` | 在已配置的导出文件夹（或指定 `directory`）下自动新建独立子文件夹（支持自定义 `title` 作为子文件夹与文件名前缀，重名时追加 `_2`、`_3`；未传 `title` 时按商品名、版本号和时间戳命名），复制该版本的 9:16 成片与 3:4 独立封面并在 Windows 打开目标文件夹 |
+| `POST /finecut/{job_id}/acknowledge?checked=yes` | 核查后释放该失败任务的不确定请求并重试 |
+| `POST /finecut/{version}/confirm` | 校验当前版本成片与封面文件完整性及当前核验签名后，记录用户显式人工核实确认（`manual_confirmed=true` 并重签 `evidence_stamp`），保留原审片与核验记录供追溯，解锁交接发布助手 |
+| `POST /finecut/{version}/handoff` | 审片未通过且未经人工核实确认返回 422，校验通过或经人工确认放行的修订只登记一次，返回 version、created，不写发布状态 |
+| `GET /publish/overview` | 列出已交接的精剪版本（含商品、封面、标题、会话与角度）及缺件、文件不符或核验失效告警 `finecut_issues`，另扫描已配置的剪映成片导出目录并返回账号列表、目录列表（含可访问状态与数量）、可用直播间及视频列表（含草稿反查结果、自动匹配账号、封面地址、纯本地反查的挂车商品信息 `product_cart`、已缓存的推荐标题与话题 `title_suggestions` 与发布状态） |
 | `POST /publish/videos/title-suggestions` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先复用本机缓存，按需基于关联方案字幕 / 转写口播与商品名调用当前已配置文本模型生成最多 3 条抖音标题与 `#` 规范化话题并缓存返回；未配置文本模型返回 400 |
 | `POST /publish/videos/product-link` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先返回本地 `platform_product_links` 缓存的挂车商品链接；缺失或 `refresh=true` 时按直播间绑定对星斗 / 星动力按需实时查询并更新本地缓存（达多多或未绑定直接返回原挂车信息不发外网请求） |
 | `POST /publish/accounts`、`PATCH/DELETE /publish/accounts/{id}` | 新增、修改或删除抖音发布账号（备注名、专属标识颜色 `color` 与关联直播间 `monitor_ids`） |
@@ -91,7 +104,7 @@
 | `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内视频的 `pending` / `published` 状态（记录发布账号、颜色与文件大小/修改时间用于检测重导出），或在 Windows 资源管理器选中 / 打开该视频文件 |
 | Tauri `open_douyin_creator_window`、`reset_douyin_creator_profile`、`pick_publish_folder` | 仅限本机工作台调用：打开或聚焦带左侧发布助手栏的账号独立分栏创作者窗口（可选携带 `videoKey` 定位目标视频）、关闭并清理对应账号登录态目录、或打开 Windows 原生导出目录选择器 |
 | Tauri `creator_assistant_*` | 仅授权给 `publish-assistant-*` 本地助手子视图（不授权给外部创作者网页）：控制分栏折叠（`set_collapsed`）、通知主窗口刷新（`notify_updated`），以及通过 WebView2 CDP 向同窗口右侧创作者页面注入本地视频文件（`inject_video`） |
-| `GET/PUT /settings/workspace-layout` | 布局偏好：left_width 为素材与粗剪左侧卡片宽度（像素，230–10000 或 null），projects_tasks_pinned 为视频项目右侧任务栏是否固定（默认 false）；PUT 局部合并更新，随工作目录保存 |
+| `GET/PUT /settings/workspace-layout` | 布局偏好：`left_width` 为素材与粗剪左侧卡片宽度（像素，230–10000 或 null），`finecut_left_width` 为精剪双卡左侧宽度（280–10000 或 null），`finecut_single_width` 为精剪单卡居中内容列宽度（480–10000 或 null），`projects_tasks_pinned` 为视频项目右侧任务栏是否固定（默认 false）；PUT 局部合并更新，随工作目录保存 |
 | `GET /settings/storage-overview` | 扫描工作目录总占用、磁盘剩余空间及各业务分类的总占用与超过 `retention_days`（默认 7，0 表示全部）的可清理文件 / 记录统计，返回互斥分类明细、外部登记原视频列表及 `snapshot_id` |
 | `POST /settings/storage-cleanup` | 确认后提交 `retention_days`、`categories`（勾选的分类列表）和 `snapshot_id`。在事务内重新核对快照，变化返回 409，写入冲突返回 423；按所选分类安全清理文件、空目录及记录，返回实际释放空间与保留数量 |
 | `GET /settings/cleanup-unused-files` | 保留的只读统计端点，接受 `clear_expired_data` 和 `retention_days` |
@@ -105,14 +118,17 @@
 
 导入拒绝不支持后缀、空文件；使用随机存储名与原显示名，路径不接受文件名目录跳转，失败清理副本 / 临时文件。分析前校验商品名称、音轨、文本与语音各自的模型密钥和 OSS 配置。同素材活动分析返回 409。
 
+精剪交接文件通过版本白名单接入原发布助手的视频操作接口，无须添加导出目录。`finecut_session`、`finecut_version` 与 `finecut_angle` 指向已交接会话与版本，不伪造剪映草稿。
+
 ### 7.1 前端路由与页面状态
 
 | 路径 | 页面 | 说明 |
 | --- | --- | --- |
 | `#/`、未知路径 | 默认入口 | 跳转 `#/live-monitoring`；已知页面直接链接按对应路由打开 |
 | `#/projects` | 视频项目 | 等高卡片网格（含内嵌任务控制）与右侧双态任务栏（抽屉 / 固定分栏）；`page`、`search`、`status`、`sort` 作为可恢复的查询参数 |
-| `#/projects/{asset_id}/edit` | 素材与粗剪 | 只加载当前源视频及其关联方案、产物、候选和任务 |
+| `#/projects/{asset_id}/edit`、`#/projects/edit` | 素材与粗剪 | 有项目时只加载当前源视频及其关联方案、产物、候选和任务；无打开项目时进入空状态，提供新建视频项目与前往直播监控入口 |
 | `#/live-monitoring` | 直播监控 | 管理抖音直播间，查看检测状态、录制场次、商品讲解区间及商品视频片段。切换路由时在应用内保留[直播监控页状态](live-monitoring.md#页面) |
+| `#/finecut` | 精剪 Agent | 页内管理创作、会话、作品与独立修订 |
 | `#/publish` | 抖音发布 | 多账号创作者窗口入口、剪映成片导出目录扫描、按草稿名反查商品/主播/封面及发布状态管理 |
 | `#/settings` | 云端设置 | 模型、OSS 存储、直播登录和商品平台独立管理。cloudTab=product-platform 打开平台页，默认星斗，platform=daduoduo 或 platform=xingdongli 定位对应平台 |
 | `#/local-settings` | 本地设置 | 工作目录管理、清理未使用文件、版本更新、主题、主题色和窗口偏好 |

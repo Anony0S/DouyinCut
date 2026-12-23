@@ -64,6 +64,8 @@ from .publish import (PublishAccountRequest, PublishFolderRequest, PublishStore,
 _UPLOADED_REFERENCE_ID = re.compile(r"coverref_[0-9a-f]{64}")
 _REFERENCE_EXTENSIONS = {".png", ".jpg", ".webp"}
 _VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".ts", ".m4v"}
+_MEDIA_CACHE_HEADERS = {"Cache-Control": "private, max-age=3600"}
+_STREAM_TIMING_CACHE_LIMIT = 256
 
 
 class ExportRequest(Model):
@@ -160,6 +162,25 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     shutdown_flag = threading.Event()
     shutdown_lock = threading.Lock()
     shutdown_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+    stream_timing_lock = threading.Lock()
+    stream_timing_cache: dict[tuple[str, int, int], dict[str, int]] = {}
+
+    def cached_stream_timing(source_path: Path) -> dict[str, int]:
+        try:
+            st = source_path.stat()
+        except OSError:
+            return {}
+        key = (str(source_path), st.st_size, st.st_mtime_ns)
+        with stream_timing_lock:
+            cached = stream_timing_cache.get(key)
+        if cached is not None:
+            return dict(cached)
+        timing = probe_stream_timing(source_path, settings)
+        with stream_timing_lock:
+            if len(stream_timing_cache) >= _STREAM_TIMING_CACHE_LIMIT:
+                stream_timing_cache.pop(next(iter(stream_timing_cache)))
+            stream_timing_cache[key] = dict(timing)
+        return timing
 
     def signal_shutdown() -> None:
         shutdown_flag.set()
@@ -217,7 +238,8 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
                 active_mutations -= 1
         response.headers["X-Request-ID"] = trace
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Cache-Control"] = "no-store"
+        if "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
         if frontend_dir is not None:
             from .desktop_frontend import PRODUCTION_CSP
             response.headers['Content-Security-Policy'] = PRODUCTION_CSP
@@ -698,7 +720,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         matches = [path for path in references.glob(f"{image_id}.*") if path.is_file()]
         if len(matches) != 1 or not matches[0].resolve().is_relative_to(references):
             raise HTTPException(404, "找不到图片")
-        return FileResponse(matches[0])
+        return FileResponse(matches[0], headers=_MEDIA_CACHE_HEADERS)
 
     @app.post("/api/v1/product-platform/products/add-to-showcase")
     def product_platform_add_to_showcase(body: AddToShowcaseRequest):
@@ -716,6 +738,17 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         try:
             return live_store.list_monitors(window_start=window_start, window_end=window_end,
                                             include_end_recording=include_end_recording)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/v1/live/monitors/{monitor_id}/recording-dates")
+    def live_recording_dates(
+        monitor_id: str,
+        window_start: float = Query(..., ge=0, allow_inf_nan=False),
+        window_end: float = Query(..., gt=0, allow_inf_nan=False),
+    ):
+        try:
+            return live_store.recording_dates(monitor_id, window_start=window_start, window_end=window_end)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -805,9 +838,15 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     @app.post("/api/v1/live/product-clips/{clip_id}/import", status_code=202)
     def import_live_product_clip(clip_id: str, body: LiveProductClipImportRequest | None = None):
         auto_roughcut = bool(body.auto_roughcut) if body is not None else False
+        auto_finecut = bool(body.auto_finecut) if body is not None else False
+        from .finecut.routes import AutoFinecutConfigError
         try:
-            return live_store.import_product_clip(clip_id, auto_roughcut=auto_roughcut)
-        except AutoRoughcutConfigError as exc:
+            return live_store.import_product_clip(
+                clip_id,
+                auto_roughcut=auto_roughcut,
+                auto_finecut=auto_finecut,
+            )
+        except (AutoRoughcutConfigError, AutoFinecutConfigError) as exc:
             raise HTTPException(400, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
@@ -994,7 +1033,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         detail = project_detail(store, asset_id)
         source_path = Path(detail["asset"]["path"])
         if source_path.is_file():
-            detail["asset"].update(probe_stream_timing(source_path, settings))
+            detail["asset"].update(cached_stream_timing(source_path))
         return detail
 
     @app.patch("/api/v1/projects/{asset_id}")
@@ -1026,7 +1065,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         source = Path(asset.path)
         if not source.is_file():
             raise HTTPException(410, "源素材已移动或删除")
-        return FileResponse(asset.path)
+        return FileResponse(asset.path, headers=_MEDIA_CACHE_HEADERS)
 
     @app.get("/api/v1/assets/{asset_id}/thumbnail")
     def asset_thumbnail(asset_id: str):
@@ -1117,7 +1156,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
 
     @app.post("/api/v1/jobs/{job_id}/{action}")
     def control(job_id: str, action: Literal["pause", "resume", "cancel", "retry", "acknowledge_asr_uncertain"]):
-        config = cloud_config().model_dump() if action in {"retry", "acknowledge_asr_uncertain"} and store.job(job_id)["kind"] == "analyze" else None
+        config = cloud_config().model_dump() if action in {"retry", "acknowledge_asr_uncertain"} and store.job(job_id)["kind"] in ("analyze", "finecut") else None
         updated = store.control(job_id, action, retry_config=config)
         if updated["kind"] == "live_product_clips" and updated["payload"].get("cross_merge_clip_id"):
             clip_id = updated["payload"]["cross_merge_clip_id"]
@@ -1269,7 +1308,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         path = Path(artifact["video_path"]).resolve()
         if not any(path.is_relative_to(settings.data_dir / root) for root in ("exports", "previews")) or not path.is_file():
             raise HTTPException(410, "导出文件已移动或删除")
-        return FileResponse(path, media_type="video/mp4")
+        return FileResponse(path, media_type="video/mp4", headers=_MEDIA_CACHE_HEADERS)
 
     @app.get("/api/v1/assets/{asset_id}/covers/{cover_id}/media")
     def generated_cover_media(asset_id: str, cover_id: str):
@@ -1280,7 +1319,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         root = (settings.data_dir / "covers" / asset_id).resolve()
         if not path.is_file() or not path.is_relative_to(root):
             raise HTTPException(410, "封面文件已移动或删除")
-        return FileResponse(path, media_type=job["result"].get("content_type", "image/png"))
+        return FileResponse(path, media_type=job["result"].get("content_type", "image/png"), headers=_MEDIA_CACHE_HEADERS)
 
     @app.get("/api/v1/assets/{asset_id}/covers/{cover_id}/original")
     def generated_cover_original(asset_id: str, cover_id: str):
@@ -1294,7 +1333,11 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         root = (settings.data_dir / "covers" / asset_id).resolve()
         if not path.is_file() or not path.is_relative_to(root):
             raise HTTPException(410, "原图已移动或删除，请重新生成封面")
-        return FileResponse(path, media_type=job["result"].get("original_content_type", "application/octet-stream"))
+        return FileResponse(
+            path,
+            media_type=job["result"].get("original_content_type", "application/octet-stream"),
+            headers=_MEDIA_CACHE_HEADERS,
+        )
 
     def cloud_config():
         try:
@@ -1393,7 +1436,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         return {"saved": True, "preview": secret_preview(body.value)}
 
     @app.post("/api/v1/settings/secrets/{name}/reveal")
-    def reveal_secret(name: Literal["llm_api_key", "image_generation_api_key", "asr_api_key", "oss_access_key_id", "oss_access_key_secret", "douyin_cookie"]):
+    def reveal_secret(name: Literal["llm_api_key", "image_generation_api_key", "asr_api_key", "oss_access_key_id", "oss_access_key_secret", "douyin_cookie", "finecut_review_api_key"]):
         if name == "douyin_cookie":
             try:
                 value = store.get("config", "douyin_cookie")["value"]
@@ -1404,6 +1447,9 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         if not value:
             raise HTTPException(404, "该密钥尚未配置")
         return {"value": value}
+
+    from .finecut.routes import register as register_finecut
+    register_finecut(app, settings, store, cloud_config)
 
     @app.get("/api/v1/publish/overview")
     def publish_overview():

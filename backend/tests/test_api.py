@@ -603,6 +603,67 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(body['ready'])
         self.assertEqual([row['text'] for row in body['sentences']], ['第一句', '第二句'])
 
+    def test_media_endpoints_allow_private_browser_cache_while_json_stays_no_store(self):
+        from app.core.domain import Asset
+
+        settings = self.app.state.settings
+        source = Path(self.temp.name) / "cached.mp4"
+        source.write_bytes(b"mp4-bytes")
+        asset = Asset(id="asset-cache", path=str(source), name=source.name, sha256="cache-hash",
+                      duration_us=1_000_000, width=160, height=120, has_audio=True)
+        self.app.state.store.put("asset", asset.model_dump())
+
+        preview_file = settings.data_dir / "previews" / "export_cache" / "video.mp4"
+        preview_file.parent.mkdir(parents=True, exist_ok=True)
+        preview_file.write_bytes(b"preview-bytes")
+        self.app.state.store.put("export", {
+            "id": "export_cache", "plan_id": "p1", "revision": 1, "format": "preview",
+            "path": str(preview_file.parent), "video_path": str(preview_file), "duration_us": 1_000_000,
+        })
+
+        finecut_video = settings.data_dir / "finecut" / "fc_cache" / "video.mp4"
+        finecut_video.parent.mkdir(parents=True, exist_ok=True)
+        finecut_video.write_bytes(b"finecut-bytes")
+        self.app.state.store.put("finecut", {
+            "id": "fc_cache", "video": str(finecut_video), "cover": str(finecut_video),
+        })
+
+        for url in (
+            f"/api/v1/assets/{asset.id}/media",
+            "/api/v1/exports/export_cache/media",
+            "/api/v1/finecut/fc_cache/video",
+        ):
+            resp = self.client.get(url, headers=self.headers)
+            self.assertEqual(resp.status_code, 200, url)
+            self.assertEqual(resp.headers.get("Cache-Control"), "private, max-age=3600", url)
+
+        health = self.client.get("/api/v1/health", headers=self.headers)
+        self.assertEqual(health.headers.get("Cache-Control"), "no-store")
+
+    def test_get_project_caches_stream_timing_until_source_changes(self):
+        from unittest.mock import patch
+        from app.core.domain import Asset
+
+        source = Path(self.temp.name) / "timing.mp4"
+        source.write_bytes(b"v1")
+        asset = Asset(id="asset-timing", path=str(source), name=source.name, sha256="timing-hash",
+                      duration_us=1_000_000, width=160, height=120, has_audio=True)
+        self.app.state.store.put("asset", asset.model_dump())
+
+        with patch("app.api.probe_stream_timing", return_value={"video_start_us": 120, "audio_start_us": 340}) as probe:
+            first = self.client.get(f"/api/v1/projects/{asset.id}", headers=self.headers)
+            second = self.client.get(f"/api/v1/projects/{asset.id}", headers=self.headers)
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertEqual(second.status_code, 200, second.text)
+            self.assertEqual(first.json()["asset"]["video_start_us"], 120)
+            self.assertEqual(second.json()["asset"]["audio_start_us"], 340)
+            self.assertEqual(probe.call_count, 1)
+
+            source.write_bytes(b"v2-longer")
+            third = self.client.get(f"/api/v1/projects/{asset.id}", headers=self.headers)
+            self.assertEqual(third.status_code, 200, third.text)
+            self.assertEqual(probe.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

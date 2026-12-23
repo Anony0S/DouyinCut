@@ -57,6 +57,7 @@ const urlInput = ref<HTMLInputElement>(),
 let timer: ReturnType<typeof setInterval> | undefined;
 const currentTime = ref(Date.now() / 1000);
 const selectedDate = ref("");
+const recordingDatesVersion = ref(0);
 const recordingWindow = ref(dateWindow("", currentTime.value));
 const dateLoading = computed(() => loading.value
   && (updatedAt.value === null || selectedDate.value !== recordingWindow.value.date));
@@ -336,6 +337,20 @@ async function importProductClip(clipId: string, autoRoughcut = false) {
     if (!autoRoughcut && "asset_id" in result) await workspace.openProject(result.asset_id);
   });
 }
+async function sendClipToFinecut(clip: LiveSession["product_clips"][number]) {
+  await session.act(async () => {
+    await liveMonitoringApi.importProductClip(clip.id, { autoFinecut: true });
+    const title = (clip.product_name || clip.promotion_id || "商品片段").trim();
+    session.message = clip.status === "imported"
+      ? `已提交「${title}」后台智能精剪，剪好或出现问题会及时通知你`
+      : `已提交「${title}」后台导入并智能精剪，完成后会及时通知你`;
+    session.activityRevision++;
+    await refresh();
+  });
+}
+async function openFinecutSession(sessionId: string) {
+  await workspace.openFinecut(sessionId);
+}
 async function batchImportProductClips(clipIds: string[], autoRoughcut: boolean) {
   if (!clipIds.length) return;
   await session.act(async () => {
@@ -412,8 +427,15 @@ async function deleteSession(sessionId: string) {
         ? `场次已删除，清理 ${result.deleted_files} 个未导入文件`
         : "场次已删除；已导入项目及其素材保留";
     }
+    recordingDatesVersion.value++;
     await refresh();
   });
+}
+async function loadRecordingDates(window: { start: number; end: number }) {
+  const monitorId = selectedMonitor.value?.id;
+  if (!monitorId) return [];
+  const result = await liveMonitoringApi.recordingDates(monitorId, window);
+  return result.dates;
 }
 async function retryProductListener(monitorId: string, sessionId: string) {
   await session.act(async () => {
@@ -559,6 +581,8 @@ onDeactivated(() => {
           :label="windowLabel"
           :empty-message="emptyMessage"
           :on-delete-session="deleteSession"
+          :load-recording-dates="loadRecordingDates"
+          :recording-dates-version="recordingDatesVersion"
           @date-change="changeDate"
           @select="selectSession">
           <LiveProductTimeline
@@ -597,6 +621,8 @@ onDeactivated(() => {
           :busy="busy"
           @import-product-clip="importProductClip"
           @batch-import-product-clips="batchImportProductClips"
+          @send-to-finecut="sendClipToFinecut"
+          @open-finecut="openFinecutSession"
           @open="workspace.openProject"
           :on-delete-product-clip="deleteProductClip"
           :on-merge-periods="mergePeriods"

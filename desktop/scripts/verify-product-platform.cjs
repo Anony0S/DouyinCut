@@ -250,14 +250,23 @@ async function verifySearch() {
   const authRequired = { status: 401, body: { detail: { code: 'PRODUCT_PLATFORM_AUTH_REQUIRED', message: '未登录' } } }
   respond = () => authRequired
   mounted = await mountSearch('测试商品')
-  assert.deepEqual(navigation.at(-1), { path: '/settings', query: { cloudTab: 'product-platform' } })
+  const sessionStore = load('stores/session.ts').useSessionStore()
+  assert.equal(sessionStore.settingsModalOpen, false, 'Unauthenticated search shows confirmation instead of opening settings immediately')
+  assert.ok(text(body).includes('星斗商品平台未登录'))
+  await click(button(body, '前往登录'))
+  assert.equal(sessionStore.settingsModalOpen, true)
+  assert.equal(sessionStore.settingsSection, 'product-platform')
+  assert.equal(sessionStore.settingsPlatform, 'xingdou')
+  sessionStore.closeSettings()
   mounted.app.unmount()
 
   const before = navigation.length
   const pending = deferred(); respond = () => pending.promise
   mounted = await mountSearch('测试商品')
+  const lateSession = load('stores/session.ts').useSessionStore()
   mounted.app.unmount(); pending.resolve(authRequired); await settle()
   assert.equal(navigation.length, before, 'Late authentication failures after close cannot navigate')
+  assert.equal(lateSession.settingsModalOpen, false, 'Late authentication failures after close cannot open settings')
 
   const searchRequest = deferred(); respond = () => searchRequest.promise
   mounted = await mountSearch('重试商品')
@@ -453,7 +462,14 @@ async function verifyXingdongli() {
   mounted.app.unmount()
   respond = () => ({ status: 401, body: { detail: { code: 'XINGDONGLI_AUTH_REQUIRED', message: '已失效' } } })
   mounted = await mount('components/product/ProductSearchDialog.vue', { keyword: '商品', monitorId: 'monitor' }, body)
-  assert.deepEqual(navigation.at(-1), { path: '/settings', query: { cloudTab: 'product-platform', platform: 'xingdongli' } })
+  const xingdongliSession = load('stores/session.ts').useSessionStore()
+  assert.equal(xingdongliSession.settingsModalOpen, false, 'Unauthenticated Xingdongli search asks for confirmation first')
+  assert.ok(text(body).includes('星动力未登录'))
+  await click(button(body, '前往登录'))
+  assert.equal(xingdongliSession.settingsModalOpen, true)
+  assert.equal(xingdongliSession.settingsSection, 'product-platform')
+  assert.equal(xingdongliSession.settingsPlatform, 'xingdongli')
+  xingdongliSession.closeSettings()
   mounted.app.unmount()
   const navigationCount = navigation.length
   mounted = await mount('views/XingdongliProductsView.vue', { monitorId: 'monitor' })

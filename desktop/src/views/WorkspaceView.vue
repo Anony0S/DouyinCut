@@ -18,7 +18,14 @@ import CoverPromptPicker from '../components/CoverPromptPicker.vue'
 import EditingPromptPicker from '../components/EditingPromptPicker.vue'
 import { projectsApi, type CoverReference } from '../services/projects'
 import { productPlatformApi, isProductPlatformAuthError, isXingdongliAuthError } from '../services/productPlatform'
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const project=useProjectStore(),session=useSessionStore(),workspace=useWorkspace(),route=useRoute(),router=useRouter()
+const lastRouteProjectId=ref(typeof route.params.id==='string'?route.params.id:'')
+watch([()=>props.active,()=>route.params.id],([isActive,paramId])=>{
+  if(!isActive) return
+  lastRouteProjectId.value=typeof paramId==='string'?paramId:''
+},{immediate:true})
+const routeProjectId=computed(()=>lastRouteProjectId.value)
 const {busy,connected,pendingImportId}=storeToRefs(session)
 const {assetId,activeAsset,productName,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
  latestAnalysis,transcript,transcriptVisible,transcriptLoading,assetJobs,selectedPlan,canUndoClips,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
@@ -227,6 +234,7 @@ async function createCoveredDraft() {
   else coverError.value=session.error
 }
 const video=ref<HTMLVideoElement|null>(null),joinedVideo=ref<HTMLVideoElement|null>(null),mediaUrl=ref('')
+const sourcePosterUrl=computed(()=>assetId.value ? `/api/v1/assets/${encodeURIComponent(assetId.value)}/thumbnail` : undefined)
 type StageTab = 'joined' | 'source'
 const activeStageTab=ref<StageTab>('joined')
 const transcriptFilter=ref<'all' | 'unselected'>('all')
@@ -262,6 +270,8 @@ const stageAspectRatio = computed(() => {
 })
 function onStageVideoMetadata(event: Event) {
   const el = event.target as HTMLVideoElement | null
+  const activeEl = activeStageTab.value === 'joined' ? joinedVideo.value : video.value
+  if (activeEl && el && el !== activeEl && naturalVideoAspect.value !== null) return
   if (el && el.videoWidth > 0 && el.videoHeight > 0) {
     naturalVideoAspect.value = el.videoWidth / el.videoHeight
     recomputeStageLeftWidth()
@@ -305,7 +315,9 @@ const stageFrameStyle = computed<Record<string, string>>(() => {
 
 let layoutObserver: ResizeObserver | undefined
 function measureLayout() {
+  if (!props.active) return
   if (roughcutGridRef.value) {
+    if (roughcutGridRef.value.clientWidth <= 0) return
     gridWidth.value = roughcutGridRef.value.clientWidth
     gridHeight.value = roughcutGridRef.value.clientHeight
   }
@@ -345,7 +357,12 @@ function attachLayoutObservers() {
 watch([roughcutGridRef, stagePanelRef, controlsPanelRef], attachLayoutObservers, { flush: 'post' })
 watch([() => selectedPlan.value?.id, () => selectedPlan.value?.warnings.length, () => numberedPlans.value.length], measureLayout, { flush: 'post' })
 watch([assetId, activeStageTab, () => previewArtifact.value?.id], () => {
-  naturalVideoAspect.value = null
+  const activeEl = activeStageTab.value === 'joined' ? joinedVideo.value : video.value
+  if (activeEl && activeEl.videoWidth > 0 && activeEl.videoHeight > 0) {
+    naturalVideoAspect.value = activeEl.videoWidth / activeEl.videoHeight
+  } else {
+    naturalVideoAspect.value = null
+  }
   recomputeStageLeftWidth()
 })
 
@@ -433,11 +450,11 @@ function clearDraftAutoSaveTimer() {
   }
 }
 watch([productName, promptId, promptName, instructions, supplement, targetSeconds, toleranceSeconds], () => {
-  if (typeof window === 'undefined' || !connected.value || !assetId.value || activeAsset.value?.id !== route.params.id) return
+  if (typeof window === 'undefined' || !props.active || !connected.value || !assetId.value || !routeProjectId.value || activeAsset.value?.id !== routeProjectId.value) return
   clearDraftAutoSaveTimer()
   draftAutoSaveTimer = setTimeout(() => {
     draftAutoSaveTimer = undefined
-    if (!busy.value && connected.value && assetId.value && activeAsset.value?.id === route.params.id) {
+    if (!busy.value && props.active && connected.value && assetId.value && routeProjectId.value && activeAsset.value?.id === routeProjectId.value) {
       void project.persistDraft().catch(() => {})
     }
   }, 600)
@@ -480,20 +497,21 @@ function closeParamPopover() {
   activeParamPopover.value = null
 }
 function onParamGlobalPointerDown(event: PointerEvent) {
-  if (!activeParamPopover.value) return
+  if (!props.active || !activeParamPopover.value) return
   const target = event.target as Node | null
   const anchor = currentParamAnchor(activeParamPopover.value)
   if (target && (anchor?.contains(target) || paramPopoverRef.value?.contains(target))) return
   closeParamPopover()
 }
 function onParamGlobalKeyDown(event: KeyboardEvent) {
+  if (!props.active) return
   if (event.key === 'Escape' && activeParamPopover.value) {
     event.preventDefault()
     closeParamPopover()
   }
 }
 function onParamViewportChange() {
-  if (activeParamPopover.value) updateParamPopoverPosition()
+  if (props.active && activeParamPopover.value) updateParamPopoverPosition()
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', onParamGlobalPointerDown, true)
@@ -505,7 +523,7 @@ if (typeof window !== 'undefined') {
 const playingClipKey = ref<string | null>(null)
 function setStageTab(tab: StageTab) {
   if (tab === 'joined') stopSourcePlayback()
-  else joinedVideo.value?.pause()
+  else joinedVideo.value?.pause?.()
   activeStageTab.value = tab
 }
 async function playFullSource() {
@@ -531,10 +549,10 @@ async function toggleTranscript() {
   }
   await loadTranscript()
 }
-function stopSourcePlayback() {playingClipKey.value=null;cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause()}
+function stopSourcePlayback() {playingClipKey.value=null;cleanupPlayback?.();cleanupPlayback=undefined;video.value?.pause?.()}
 async function playSourceRange(sourceAssetId: string, startUs: number, endUs: number) {
   stopSourcePlayback()
-  joinedVideo.value?.pause()
+  joinedVideo.value?.pause?.()
   activeStageTab.value = 'source'
   mediaUrl.value=`/api/v1/assets/${sourceAssetId}/media`
   await nextTick()
@@ -805,13 +823,13 @@ function deleteFromContextMenu() {
   removeClip(index)
 }
 function onClipMenuGlobalPointerDown(event: PointerEvent) {
-  if (!clipContextMenu.value) return
+  if (!props.active || !clipContextMenu.value) return
   const target = event.target as Node | null
   if (target && clipContextMenuRef.value?.contains(target)) return
   closeClipContextMenu()
 }
 function onClipGlobalKeyDown(event: KeyboardEvent) {
-  if (switchPlanDialog.value?.open) return
+  if (!props.active || switchPlanDialog.value?.open) return
   if (event.key === 'Escape') {
     if (clipContextMenu.value) {
       event.preventDefault()
@@ -1276,6 +1294,20 @@ watch(
   },
   { immediate: true },
 )
+watch(() => props.active, (isActive, wasActive) => {
+  if (isActive === wasActive) return
+  if (!isActive) {
+    clearDraftAutoSaveTimer()
+    stopSourcePlayback()
+    joinedVideo.value?.pause?.()
+    closeParamPopover()
+    closeClipContextMenu()
+    cancelActiveDrag()
+    finishTaskListResize()
+  } else {
+    void nextTick(() => measureLayout())
+  }
+})
 onUnmounted(()=>{
   coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);clearLinkedAsrHighlight();stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
   if (typeof window !== 'undefined') {
@@ -1289,7 +1321,7 @@ onUnmounted(()=>{
   }
 })
 </script>
-<template><template v-if="activeAsset?.id===route.params.id">
+<template><template v-if="routeProjectId && activeAsset?.id===routeProjectId">
         <div class="workspace-project-bar">
           <button type="button" class="btn btn-sm border border-base-300 bg-base-100 text-base-content hover:bg-base-200 font-medium" :disabled="busy" @click="workspace.goProjects()"><LiveIcon name="sidebar-collapse" />返回视频项目</button>
           <div class="workspace-project-name"><LiveIcon name="video" /><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div>
@@ -1323,23 +1355,38 @@ onUnmounted(()=>{
             </div>
             <div ref="stageViewportRef" class="stage-viewport">
               <div class="stage-frame" :style="stageFrameStyle">
-                <template v-if="activeStageTab === 'joined'">
-                  <template v-if="selectedPlan">
-                    <video v-if="previewArtifact" ref="joinedVideo" :key="previewArtifact.id" class="stage-video" :src="`/api/v1/exports/${previewArtifact.id}/media`" controls preload="metadata" @loadedmetadata="onStageVideoMetadata"/>
-                    <div v-else class="empty stage-empty">
-                      <div class="preview-wave" aria-hidden="true">
-                        <i v-for="(height, i) in [12,22,16,34,50,30,64,42,24,38,18,24,10]" :key="i" :style="{ height: height + '%' }"></i>
-                      </div>
-                      <strong>正在生成当前版本的拼接预览</strong>
-                      <span>请留意任务状态</span>
-                    </div>
-                  </template>
-                  <div v-else class="empty stage-empty">完成语音分析与粗剪后<br/>在这里查看拼接成片</div>
-                </template>
-                <template v-else>
-                  <video v-if="mediaUrl" ref="video" class="stage-video" :src="mediaUrl" controls preload="metadata" @loadedmetadata="onStageVideoMetadata"/>
-                  <div v-else class="empty stage-empty">选择视频开始</div>
-                </template>
+                <video
+                  v-if="selectedPlan && previewArtifact"
+                  ref="joinedVideo"
+                  :key="previewArtifact.id"
+                  class="stage-video"
+                  :class="{ 'is-view-hidden': activeStageTab !== 'joined' }"
+                  :src="`/api/v1/exports/${previewArtifact.id}/media`"
+                  controls
+                  preload="metadata"
+                  @loadedmetadata="onStageVideoMetadata"
+                />
+                <div v-if="activeStageTab === 'joined' && selectedPlan && !previewArtifact" class="empty stage-empty">
+                  <div class="preview-wave" aria-hidden="true">
+                    <i v-for="(height, i) in [12,22,16,34,50,30,64,42,24,38,18,24,10]" :key="i" :style="{ height: height + '%' }"></i>
+                  </div>
+                  <strong>正在生成当前版本的拼接预览</strong>
+                  <span>请留意任务状态</span>
+                </div>
+                <div v-else-if="activeStageTab === 'joined' && !selectedPlan" class="empty stage-empty">完成语音分析与粗剪后<br/>在这里查看拼接成片</div>
+                <video
+                  v-if="mediaUrl"
+                  ref="video"
+                  :key="mediaUrl"
+                  class="stage-video"
+                  :class="{ 'is-view-hidden': activeStageTab !== 'source' }"
+                  :src="mediaUrl"
+                  :poster="sourcePosterUrl"
+                  controls
+                  preload="metadata"
+                  @loadedmetadata="onStageVideoMetadata"
+                />
+                <div v-else-if="activeStageTab === 'source'" class="empty stage-empty">选择视频开始</div>
               </div>
             </div>
             <div v-if="selectedPlan" class="stage-meta-bar">
@@ -1385,66 +1432,69 @@ onUnmounted(()=>{
                   :asset-id="assetId"
                   :disabled="busy || analyzingAsset"
                   :connected="connected"
-                />
-                <div class="param-chips-row" role="group" aria-label="粗剪参数设置">
-                  <button
-                    ref="paramChipTargetRef"
-                    type="button"
-                    class="param-chip"
-                    :class="{ 'is-open': activeParamPopover === 'target' }"
-                    :aria-expanded="activeParamPopover === 'target'"
-                    aria-controls="roughcut-param-popover"
-                    :disabled="busy || analyzingAsset"
-                    title="点击调整成片目标时长"
-                    @click="toggleParamPopover('target')"
-                  >
-                    <span class="param-chip-label">目标</span>
-                    <strong class="tabular-nums">约 {{ targetSeconds }} 秒</strong>
-                    <span class="param-chip-caret" aria-hidden="true">▾</span>
-                  </button>
-                  <button
-                    ref="paramChipToleranceRef"
-                    type="button"
-                    class="param-chip"
-                    :class="{ 'is-open': activeParamPopover === 'tolerance' }"
-                    :aria-expanded="activeParamPopover === 'tolerance'"
-                    aria-controls="roughcut-param-popover"
-                    :disabled="busy || analyzingAsset"
-                    title="点击调整允许时长偏差"
-                    @click="toggleParamPopover('tolerance')"
-                  >
-                    <span class="param-chip-label">偏差</span>
-                    <strong class="tabular-nums">± {{ toleranceSeconds }} 秒</strong>
-                    <span class="param-chip-caret" aria-hidden="true">▾</span>
-                  </button>
-                  <button
-                    ref="paramChipFillerRef"
-                    type="button"
-                    class="param-chip"
-                    :class="{ 'is-open': activeParamPopover === 'filler', 'is-active': filterShortFillers }"
-                    :aria-expanded="activeParamPopover === 'filler'"
-                    aria-controls="roughcut-param-popover"
-                    :disabled="busy || analyzingAsset"
-                    title="点击配置短语气词过滤"
-                    @click="toggleParamPopover('filler')"
-                  >
-                    <span class="param-chip-label">语气词</span>
-                    <strong>{{ filterShortFillers ? `<${fillerMaxChars}字/<${fillerMaxSeconds}s` : '关' }}</strong>
-                    <span class="param-chip-caret" aria-hidden="true">▾</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="param-chip"
-                    :class="{ 'is-warning': refreshAsr }"
-                    :aria-pressed="refreshAsr"
-                    :disabled="busy || analyzingAsset"
-                    title="开启后将重新调用云端 ASR 识别语音（会再次计费）"
-                    @click="refreshAsr = !refreshAsr"
-                  >
-                    <span class="param-chip-label">重识 ASR</span>
-                    <strong>{{ refreshAsr ? '开' : '关' }}</strong>
-                  </button>
-                </div>
+                >
+                  <template #params>
+                    <div class="param-chips-row" role="group" aria-label="粗剪参数设置">
+                      <button
+                        ref="paramChipTargetRef"
+                        type="button"
+                        class="param-chip"
+                        :class="{ 'is-open': activeParamPopover === 'target' }"
+                        :aria-expanded="activeParamPopover === 'target'"
+                        aria-controls="roughcut-param-popover"
+                        :disabled="busy || analyzingAsset"
+                        title="点击调整成片目标时长"
+                        @click="toggleParamPopover('target')"
+                      >
+                        <span class="param-chip-label">目标</span>
+                        <strong class="tabular-nums">约 {{ targetSeconds }} 秒</strong>
+                        <span class="param-chip-caret" aria-hidden="true">▾</span>
+                      </button>
+                      <button
+                        ref="paramChipToleranceRef"
+                        type="button"
+                        class="param-chip"
+                        :class="{ 'is-open': activeParamPopover === 'tolerance' }"
+                        :aria-expanded="activeParamPopover === 'tolerance'"
+                        aria-controls="roughcut-param-popover"
+                        :disabled="busy || analyzingAsset"
+                        title="点击调整允许时长偏差"
+                        @click="toggleParamPopover('tolerance')"
+                      >
+                        <span class="param-chip-label">偏差</span>
+                        <strong class="tabular-nums">± {{ toleranceSeconds }} 秒</strong>
+                        <span class="param-chip-caret" aria-hidden="true">▾</span>
+                      </button>
+                      <button
+                        ref="paramChipFillerRef"
+                        type="button"
+                        class="param-chip"
+                        :class="{ 'is-open': activeParamPopover === 'filler', 'is-active': filterShortFillers }"
+                        :aria-expanded="activeParamPopover === 'filler'"
+                        aria-controls="roughcut-param-popover"
+                        :disabled="busy || analyzingAsset"
+                        title="点击配置短语气词过滤"
+                        @click="toggleParamPopover('filler')"
+                      >
+                        <span class="param-chip-label">语气词</span>
+                        <strong>{{ filterShortFillers ? `<${fillerMaxChars}字/<${fillerMaxSeconds}s` : '关' }}</strong>
+                        <span class="param-chip-caret" aria-hidden="true">▾</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="param-chip"
+                        :class="{ 'is-warning': refreshAsr }"
+                        :aria-pressed="refreshAsr"
+                        :disabled="busy || analyzingAsset"
+                        title="开启后将重新调用云端 ASR 识别语音（会再次计费）"
+                        @click="refreshAsr = !refreshAsr"
+                      >
+                        <span class="param-chip-label">重识 ASR</span>
+                        <strong>{{ refreshAsr ? '开' : '关' }}</strong>
+                      </button>
+                    </div>
+                  </template>
+                </EditingPromptPicker>
                 <div
                   id="roughcut-param-popover"
                   ref="paramPopoverRef"
@@ -1722,6 +1772,29 @@ onUnmounted(()=>{
           </div>
         </div>
       </template>
+<section v-else-if="!routeProjectId" class="panel project-empty-state min-h-80">
+  <span class="workspace-empty-icon" aria-hidden="true">
+    <LiveIcon name="video" />
+  </span>
+  <strong>暂无打开的视频项目</strong>
+  <span>新建视频项目导入本地视频，或前往直播监控选择商品片段进行粗剪。</span>
+  <div class="project-empty-actions">
+    <button
+      type="button"
+      class="btn btn-primary"
+      :disabled="busy || !connected || Boolean(pendingImportId)"
+      @click="chooseNewVideo"
+    >
+      <LiveIcon name="plus" />{{ pendingImportId ? '正在导入…' : '新建视频项目' }}
+    </button>
+    <button type="button" class="btn" :disabled="busy" @click="workspace.go('live-monitoring')">
+      <LiveIcon name="radio" />前往直播监控
+    </button>
+  </div>
+  <p v-if="pendingImportId" class="hint m-0" role="status">
+    视频正在导入，完成后会自动进入智能粗剪。
+  </p>
+</section>
 <section v-else class="panel empty">项目暂未加载，请刷新状态或返回视频项目。<button class="secondary" @click="workspace.goProjects()">返回视频项目</button></section>
 
 <dialog ref="switchPlanDialog" class="modal" aria-labelledby="switch-plan-title" aria-describedby="switch-plan-description" @cancel.prevent="cancelPlanSwitch">

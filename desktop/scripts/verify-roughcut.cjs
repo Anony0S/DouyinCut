@@ -339,13 +339,14 @@ async function verifyEditingControls() {
   const editingPickerModule = loadSfc('components/EditingPromptPicker.vue', 'editing-prompt-check', name => {
     if (name === './PromptMarkdownModal.vue') return modalModule
   })
+  let chooseNewVideoCalls = 0
   const componentModule = {
     exports: loadSfc('views/WorkspaceView.vue', 'editing-controls-check', name => {
-      if (name === 'vue-router') return { ...require(name), useRoute: () => router.currentRoute.value, useRouter: () => router }
+      if (name === 'vue-router') return { ...require(name), useRoute: () => new Proxy({}, { get: (_, prop) => router.currentRoute.value[prop] }), useRouter: () => router }
       if (name === '../api') return { duration: value => String(value / 1e6), seconds: value => String(value / 1e6) }
       if (name === '../presentation') return loaded.load('presentation.ts')
       if (name === '../workspace') return { useWorkspace: () => workspace }
-      if (name === '../composables/useVideoImport') return { useVideoImport: () => ({ chooseNewVideo() {} }) }
+      if (name === '../composables/useVideoImport') return { useVideoImport: () => ({ chooseNewVideo() { chooseNewVideoCalls++ } }) }
       if (name.endsWith('WorkspaceSplit.vue')) return { __esModule: true, default: split }
       if (name.endsWith('ConfirmPopover.vue')) return { __esModule: true, default: confirm }
       if (name.endsWith('CoverPromptPicker.vue')) return coverPickerModule
@@ -558,6 +559,22 @@ async function verifyEditingControls() {
     assert.equal(promptAction('查看 商品特写'),undefined)
     assert.ok(all(root,el=>el.props['aria-pressed']===true&&text(el).includes('默认提示词')).length)
     console.log('Cover dialog passed: independent search title, action order, local-only deletion and prompt submission.')
+    // Empty workspace state when no project is opened: show new-project & live-monitoring actions.
+    project.clear()
+    await workspace.goEditor()
+    await settle()
+    assert.equal(router.currentRoute.value.fullPath, '/projects/edit')
+    assert.ok(text(root).includes('暂无打开的视频项目'))
+    const createBtn = button('新建视频项目')
+    const liveBtn = button('前往直播监控')
+    assert.ok(createBtn && !createBtn.props.disabled, 'Empty workspace shows enabled 新建视频项目 button')
+    assert.ok(liveBtn && !liveBtn.props.disabled, 'Empty workspace shows enabled 前往直播监控 button')
+    createBtn.props.onClick()
+    assert.equal(chooseNewVideoCalls, 1)
+    await liveBtn.props.onClick()
+    await settle()
+    assert.equal(router.currentRoute.value.name, 'live-monitoring', 'Empty workspace live-monitoring button navigates to live-monitoring')
+    console.log('Empty workspace checks passed: new video project and live monitoring actions.')
   } finally {failDefaultSave=false;app.unmount()}
 }
 verify().then(verifyEditingControls).catch(error => { console.error(error); process.exitCode = 1 })

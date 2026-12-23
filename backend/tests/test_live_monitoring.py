@@ -1661,6 +1661,57 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertEqual(self.live.monitor(automatic["id"])["name"], "主播名称")
         self.assertEqual(self.live.monitor(custom["id"])["name"], "我的备注")
 
+    def test_recording_dates_marks_sessions_spanning_midnight_and_active_recording_without_future_days(self):
+        from datetime import datetime
+
+        monitor = self.live.create_monitor("https://live.douyin.com/room-dates", "room-dates")
+        other = self.live.create_monitor("https://live.douyin.com/room-dates-other", "room-other")
+        s1 = self.live.start_session(monitor["id"], Path(self.temp.name) / "dates-1")
+        self.live.stop_session(monitor["id"], s1)
+        s2 = self.live.start_session(monitor["id"], Path(self.temp.name) / "dates-2")
+        self.live.stop_session(monitor["id"], s2)
+        s3 = self.live.start_session(monitor["id"], Path(self.temp.name) / "dates-3")
+        other_s = self.live.start_session(other["id"], Path(self.temp.name) / "dates-other")
+        self.live.stop_session(other["id"], other_s)
+
+        day5_start = datetime(2026, 12, 5, 23, 30, 0).timestamp()
+        day6_end = datetime(2026, 12, 6, 1, 15, 0).timestamp()
+        day10_start = datetime(2026, 12, 10, 14, 0, 0).timestamp()
+        day10_end = datetime(2026, 12, 10, 15, 0, 0).timestamp()
+        day15_start = datetime(2026, 12, 15, 20, 0, 0).timestamp()
+        day20_start = datetime(2026, 12, 20, 10, 0, 0).timestamp()
+        day20_end = datetime(2026, 12, 20, 11, 0, 0).timestamp()
+        dec_start = datetime(2026, 12, 1, 0, 0, 0).timestamp()
+        jan_start = datetime(2027, 1, 1, 0, 0, 0).timestamp()
+
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_sessions SET status='stopped',started=?,ended=? WHERE id=?", (day5_start, day6_end, s1))
+            conn.execute("UPDATE live_sessions SET status='stopped',started=?,ended=? WHERE id=?", (day10_start, day10_end, s2))
+            conn.execute("UPDATE live_sessions SET status='recording',started=?,ended=NULL WHERE id=?", (day15_start, s3))
+            conn.execute("UPDATE live_sessions SET status='stopped',started=?,ended=? WHERE id=?", (day20_start, day20_end, other_s))
+
+        fake_now = datetime(2026, 12, 16, 1, 0, 0).timestamp()
+        with patch("app.live_monitoring.service.time.time", return_value=fake_now):
+            response = self.client.get(
+                f"/api/v1/live/monitors/{monitor['id']}/recording-dates",
+                params={"window_start": dec_start, "window_end": jan_start},
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "monitor_id": monitor["id"],
+                "dates": ["2026-12-05", "2026-12-06", "2026-12-10", "2026-12-15", "2026-12-16"],
+            },
+        )
+        invalid = self.client.get(
+            f"/api/v1/live/monitors/{monitor['id']}/recording-dates",
+            params={"window_start": jan_start, "window_end": dec_start},
+            headers=self.headers,
+        )
+        self.assertEqual(invalid.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

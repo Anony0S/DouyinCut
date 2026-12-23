@@ -130,37 +130,95 @@ pub async fn workspace_action(window: tauri::WebviewWindow, action: String) -> R
 }
 
 #[cfg(windows)]
-fn pick_directory_with_title(title_text: &str, owner: Option<isize>) -> Result<Option<PathBuf>, String> {
-    use windows_sys::Win32::{System::Com::*, UI::Shell::*};
-    unsafe {
-        let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-        if initialized < 0 { return Err("无法打开 Windows 目录选择器。".into()); }
-        let title: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
-        let info = BROWSEINFOW {
-            hwndOwner: owner.unwrap_or(0) as _,
-            lpszTitle: title.as_ptr(),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
-            ..std::mem::zeroed()
-        };
-        let item = SHBrowseForFolderW(&info);
-        let result = if item.is_null() { Ok(None) } else {
-            let mut path = vec![0u16; 32768];
-            let success = SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT);
-            CoTaskMemFree(item as _);
-            if success == 0 { Err("所选位置不是可用的本地文件目录。".into()) } else {
-                use std::os::windows::ffi::OsStringExt;
-                let length = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-                Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..length]))))
+fn pick_directory_with_title(
+    title_text: &str,
+    owner: Option<isize>,
+    initial_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
             }
-        };
-        CoUninitialize();
-        result
+        }
+    }
+
+    unsafe {
+        let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if init_hr.is_err() {
+            return Err("无法打开 Windows 目录选择器。".into());
+        }
+        let _com_guard = ComGuard(true);
+
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("无法创建 Windows 目录选择器：{e}"))?;
+
+        let options = dialog
+            .GetOptions()
+            .map_err(|e| format!("无法读取目录选择器配置：{e}"))?;
+        dialog
+            .SetOptions(
+                options
+                    | FOS_PICKFOLDERS
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_PATHMUSTEXIST
+                    | FOS_NOCHANGEDIR,
+            )
+            .map_err(|e| format!("无法设置目录选择器模式：{e}"))?;
+
+        let title: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+
+        if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+            let wide: Vec<u16> = dir
+                .as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            if let Ok(folder_item) =
+                SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&folder_item);
+            }
+        }
+
+        let hwnd = HWND(owner.unwrap_or(0) as *mut std::ffi::c_void);
+        match dialog.Show(Some(hwnd)) {
+            Ok(()) => {}
+            Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+            Err(err) => return Err(format!("无法打开 Windows 目录选择器：{err}")),
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("读取所选目录失败：{e}"))?;
+        let display_name = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|_| "所选位置不是可用的本地文件目录。".to_string())?;
+        let path_str = display_name.to_string().map_err(|e| e.to_string());
+        CoTaskMemFree(Some(display_name.0 as *const std::ffi::c_void));
+        Ok(Some(PathBuf::from(path_str?)))
     }
 }
 
 #[cfg(windows)]
 fn pick_directory() -> Result<Option<PathBuf>, String> {
-    pick_directory_with_title("选择空目录或原位置的 DouyinCut 工作数据目录", None)
+    pick_directory_with_title("选择空目录或原位置的 DouyinCut 工作数据目录", None, None)
 }
 
 #[cfg(not(windows))]
@@ -175,7 +233,7 @@ pub async fn pick_jianying_drafts_dir(window: tauri::WebviewWindow) -> Result<Op
     {
         let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         let selected = tauri::async_runtime::spawn_blocking(move || {
-            pick_directory_with_title("选择剪映草稿根目录", Some(owner))
+            pick_directory_with_title("选择剪映草稿根目录", Some(owner), None)
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -194,7 +252,7 @@ pub async fn pick_publish_folder(window: tauri::WebviewWindow) -> Result<Option<
     {
         let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         let selected = tauri::async_runtime::spawn_blocking(move || {
-            pick_directory_with_title("选择剪映成片导出文件夹", Some(owner))
+            pick_directory_with_title("选择剪映成片导出文件夹", Some(owner), None)
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -202,6 +260,32 @@ pub async fn pick_publish_folder(window: tauri::WebviewWindow) -> Result<Option<
     }
     #[cfg(not(windows))]
     {
+        Err("目录选择仅支持 Windows。".into())
+    }
+}
+
+#[tauri::command]
+pub async fn pick_finecut_export_dir(
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let initial = initial_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let selected = tauri::async_runtime::spawn_blocking(move || {
+            pick_directory_with_title("选择智能精剪成片导出文件夹", Some(owner), initial.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        return Ok(selected.map(|path| path.to_string_lossy().into_owned()));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, initial_dir);
         Err("目录选择仅支持 Windows。".into())
     }
 }

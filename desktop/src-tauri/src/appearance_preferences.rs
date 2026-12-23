@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io, path::PathBuf, sync::Mutex};
-use tauri::{Manager, Theme};
+use tauri::{window::Color, Manager, Theme};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,8 +217,17 @@ impl AppearanceHost {
             .and_then(|current| current.appearance.tauri_theme())
     }
 
+    pub fn window_background_color(&self, fallback_theme: Option<Theme>) -> Color {
+        match self.window_theme().or(fallback_theme) {
+            Some(Theme::Dark) => Color(15, 20, 32, 255),
+            _ => Color(244, 247, 252, 255),
+        }
+    }
+
     pub fn apply_to_window(&self, window: &tauri::WebviewWindow) {
-        let _ = window.set_theme(self.window_theme());
+        let theme = self.window_theme();
+        let _ = window.set_theme(theme);
+        let _ = window.set_background_color(Some(self.window_background_color(window.theme().ok())));
     }
 
     pub fn apply_to_raw_window(&self, window: &tauri::Window) {

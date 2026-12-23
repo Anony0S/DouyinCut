@@ -1115,17 +1115,28 @@ class PublishStore:
             monitors_map = self._monitors_map(conn)
             draft_index = self._load_draft_index(conn, monitors_map)
             draft_match = _DRAFT_NAME_RE.search(resolved.stem)
-            draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else None
+            draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else self._finecut_index().get(file_key)
             asset_id = (draft_info or {}).get("asset_id")
             plan_id = (draft_info or {}).get("plan_id")
             revision = (draft_info or {}).get("revision")
             product_name = (draft_info or {}).get("product_name") or ""
-            speech_text = self._collect_speech_context(
-                conn,
-                asset_id=asset_id,
-                plan_id=plan_id,
-                revision=revision,
-            )
+            if draft_info and draft_info.get("version"):
+                version = self.store.get("finecut", draft_info["version"])
+                cut = version.get("cut") or {}
+                parts: list[str] = []
+                if cut.get("publish_body"):
+                    parts.append(str(cut["publish_body"]).strip())
+                for s in cut.get("scenes") or []:
+                    timed = s.get("captions") or []
+                    if timed:
+                        parts.extend(str(c.get("text") or "").strip() for c in timed if isinstance(c, dict) and c.get("text"))
+                    elif s.get("caption"):
+                        parts.append(str(s["caption"]).strip())
+                speech_text = "\n".join(p for p in parts if p)
+            else:
+                speech_text = self._collect_speech_context(
+                    conn, asset_id=asset_id, plan_id=plan_id, revision=revision,
+                )
 
         config, api_key = self._load_text_model_config()
 
@@ -1203,7 +1214,7 @@ class PublishStore:
                 continue
 
         draft_match = _DRAFT_NAME_RE.search(resolved.stem)
-        draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else None
+        draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else self._finecut_index().get(file_key)
         asset_id = (draft_info or {}).get("asset_id")
         product_name = (draft_info or {}).get("product_name")
         monitor_id = (
@@ -1319,6 +1330,78 @@ class PublishStore:
             walk(root, 0)
         return found
 
+    @staticmethod
+    def _normalize_finecut_hashtags(raw_tags: Any) -> list[str]:
+        if isinstance(raw_tags, str):
+            candidates = re.split(r"[\s,，、]+", raw_tags)
+        elif isinstance(raw_tags, list):
+            candidates = raw_tags
+        else:
+            candidates = []
+        result: list[str] = []
+        seen: set[str] = set()
+        for raw_tag in candidates:
+            if not isinstance(raw_tag, (str, int)):
+                continue
+            token = re.sub(r"\s+", "", str(raw_tag)).lstrip("#").strip()
+            if not token:
+                continue
+            key = token.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(f"#{token}")
+        return result
+
+    def _finecut_index(self, issues=None):
+        from ..finecut.service import can_handoff, verify_pair
+
+        with self.store.connection() as conn:
+            rows = conn.execute("""SELECT h.body AS handoff, v.body, a.body AS asset FROM objects h
+                JOIN objects v ON v.kind='finecut' AND h.id=v.id
+                LEFT JOIN objects a ON a.kind='asset' AND a.id=json_extract(v.body,'$.asset_id')
+                WHERE h.kind='finecut_handoff'""").fetchall()
+        entries = {}
+        for row in rows:
+            v = json.loads(row["body"])
+            handoff = json.loads(row["handoff"] or "{}") if row["handoff"] else {}
+            if not isinstance(handoff, dict):
+                handoff = {}
+            path = Path(v["video"])
+            valid = can_handoff(v)
+            if valid and issues is not None:
+                try:
+                    verify_pair(v)
+                except (ValueError, OSError):
+                    valid = False
+            if not valid or not path.is_file() or not Path(v["cover"]).is_file():
+                if issues is not None:
+                    issues.append(dict(session=v["session"], version=v["id"], product=v["product"],
+                                       revision=v["revision"], angle=v["cut"]["angle"]))
+                continue
+            cut = v.get("cut") or {}
+            publish_title = (
+                str(cut.get("publish_title") or "").strip()
+                or str(handoff.get("publish_title") or "").strip()
+                or str(cut.get("title") or "").strip()
+            )
+            publish_body = (
+                str(cut.get("publish_body") or "").strip()
+                or str(handoff.get("publish_body") or "").strip()
+            )
+            hashtags = self._normalize_finecut_hashtags(
+                cut.get("hashtags") if cut.get("hashtags") else handoff.get("hashtags")
+            )
+            entries[_norm_key(path)] = dict(
+                version=v["id"], session=v["session"], asset_id=v["asset_id"], product_name=v["product"],
+                revision=v["revision"], plan_id=None, draft_name=None, path=path,
+                source_monitor_id=json.loads(row["asset"] or "{}").get("source_monitor_id"),
+                cover_id=v["id"], cover_path=v["cover"], cover_url=f"/api/v1/finecut/{v['id']}/cover",
+                draft_duration_us=v["duration"] * 1000, title=cut.get("title") or publish_title,
+                publish_title=publish_title, publish_body=publish_body, hashtags=hashtags,
+                angle=cut.get("angle") or "")
+        return entries
+
     def _validate_managed_video_path(self, raw_path: str) -> Path:
         text = raw_path.strip()
         if not text:
@@ -1333,6 +1416,13 @@ class PublishStore:
         if resolved.suffix.lower() not in _VIDEO_EXTENSIONS:
             raise ValueError("不支持的视频文件格式")
         folders = self.list_folders()
+        if resolved.is_relative_to((self.data_dir / "finecut").resolve()):
+            entry = self._finecut_index().get(_norm_key(resolved))
+            if not entry:
+                raise ValueError("该精剪版本尚未交接或缺件")
+            from ..finecut.service import verify_pair
+            verify_pair(self.store.get("finecut", entry["version"]))
+            return resolved
         allowed = False
         for folder in folders:
             try:
@@ -1373,24 +1463,34 @@ class PublishStore:
         seen_files: set[str] = set()
         folder_counts: dict[str, int] = {folder["id"]: 0 for folder in folders}
 
-        for folder in folders:
+        issues = []
+        finecuts = self._finecut_index(issues)
+        virtual = dict(id="finecut", name="精剪 Agent", path=str(self.data_dir / "finecut"),
+                       exists=True, default_monitor_id=None, default_account_id=None)
+        folder_counts["finecut"] = 0
+        for folder in [virtual, *folders]:
             folder_root = Path(folder["path"])
             if not folder["exists"]:
                 continue
-            for video_path in self._scan_dir_videos(folder_root):
+            paths = ([v["path"] for v in finecuts.values()] if folder is virtual
+                     else self._scan_dir_videos(folder_root))
+            for video_path in paths:
                 try:
                     resolved = video_path.resolve()
                     stat = resolved.stat()
                 except OSError:
                     continue
                 file_key = _norm_key(resolved)
+                if folder is not virtual and resolved.is_relative_to((self.data_dir / "finecut").resolve()):
+                    continue
                 if file_key in seen_files:
                     continue
                 seen_files.add(file_key)
                 folder_counts[folder["id"]] += 1
 
                 draft_match = _DRAFT_NAME_RE.search(resolved.stem)
-                draft_info = draft_index.get(draft_match.group(1).lower()) if draft_match else None
+                finecut = finecuts.get(file_key)
+                draft_info = finecut or (draft_index.get(draft_match.group(1).lower()) if draft_match else None)
 
                 monitor_id = (
                     (draft_info or {}).get("source_monitor_id")
@@ -1445,6 +1545,15 @@ class PublishStore:
                 )
                 cached_titles, cached_titles_updated = title_suggestions_map.get(file_key, ([], None))
 
+                if finecut and not cached_titles:
+                    preset_title = finecut["publish_title"] or finecut["title"]
+                    preset_entry: dict[str, Any] = {
+                        "title": preset_title,
+                        "hashtags": list(finecut["hashtags"]),
+                    }
+                    if finecut["publish_body"]:
+                        preset_entry["body"] = finecut["publish_body"]
+                    cached_titles = [preset_entry]
                 videos.append({
                     "file_key": file_key,
                     "path": str(resolved),
@@ -1454,7 +1563,13 @@ class PublishStore:
                     "modified_at": stat.st_mtime,
                     "folder_id": folder["id"],
                     "folder_name": folder["name"],
-                    "matched_draft": draft_info is not None,
+                    "matched_draft": draft_info is not None and not finecut,
+                    "finecut_session": finecut["session"] if finecut else None,
+                    "finecut_version": finecut["version"] if finecut else None,
+                    "finecut_angle": finecut["angle"] if finecut else None,
+                    "recommended_title": finecut["publish_title"] if finecut else None,
+                    "recommended_body": finecut["publish_body"] if finecut else None,
+                    "recommended_hashtags": list(finecut["hashtags"]) if finecut else [],
                     "draft_name": draft_info["draft_name"] if draft_info else (draft_match.group(1) if draft_match else None),
                     "asset_id": draft_info["asset_id"] if draft_info else None,
                     "plan_id": draft_info["plan_id"] if draft_info else None,
@@ -1497,6 +1612,7 @@ class PublishStore:
         return {
             "accounts": accounts,
             "folders": folders,
+            "finecut_issues": issues,
             "monitors": list(monitors_map.values()),
             "videos": videos,
             "scanned_at": scanned_at,

@@ -366,6 +366,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                   {{ currentVideo.status === 'published' ? '已发布' : '待发布' }}
                 </span>
               </div>
+              <div v-if="currentVideo.finecut_version" class="text-xs">精剪 V{{currentVideo.revision}} · {{currentVideo.finecut_angle}}</div>
               <div class="text-[11px] opacity-65 truncate font-mono" :title="currentVideo.path">{{ currentVideo.filename }}</div>
               <div class="text-[11px] opacity-65 flex flex-wrap gap-x-2">
                 <span v-if="currentVideo.monitor_name">{{ currentVideo.monitor_name }}</span>
@@ -486,6 +487,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               :key="`${currentVideo.file_key}-${idx}`"
               class="assistant-suggestion-card">
               <p class="assistant-suggestion-title">{{ item.title }}</p>
+              <p v-if="item.body" class="text-xs opacity-75 m-0 leading-relaxed whitespace-pre-wrap">{{ item.body }}</p>
               <div v-if="item.hashtags.length" class="flex flex-wrap gap-1">
                 <span
                   v-for="tag in item.hashtags"
@@ -504,7 +506,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                 <button
                   type="button"
                   class="btn btn-xs btn-soft btn-primary px-2 h-6 min-h-0"
-                  @click="copyValue(formatTitleSuggestionFullText(item), '标题与话题')">
+                  @click="copyValue(formatTitleSuggestionFullText(item), item.body ? '标题、正文与话题' : '标题与话题')">
                   复制全文
                 </button>
               </div>

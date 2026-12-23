@@ -451,7 +451,7 @@ class Store:
     def pause_for_shutdown(self):
         """Persist queued work as paused and ask current owners to stop at a checkpoint."""
         now = time.time()
-        local_kinds = ("import", "preview", "export", "jianying", "cover", "live_product_clips")
+        local_kinds = ("import", "preview", "export", "jianying", "cover", "finecut", "live_product_clips")
         kinds = ",".join("?" for _ in local_kinds)
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -482,6 +482,42 @@ class Store:
         with self.connection() as conn:
             return conn.execute("SELECT 1 FROM runtime_state WHERE key=?", (self._SHUTDOWN_KEY,)).fetchone() is not None
 
+    def remember_blocker(self, job_id, cache_key, marker):
+        # A different job can encounter this submission. Bind acknowledgement to
+        # this generation, never a replacement submission for the same input.
+        self.cache("finecut-blocker:" + job_id, {
+            "key": cache_key, "operation": marker.get("exit_operation_id"),
+            "started": marker.get("started_at"),
+        })
+
+    @staticmethod
+    def _release_blocker(conn, job_id):
+        key = "finecut-blocker:" + job_id
+        found = conn.execute("SELECT body FROM cache WHERE key=?", (key,)).fetchone()
+        if not found:
+            raise ValueError("未记录阻塞请求，请先普通重试以核对当前缓存")
+        ref = json.loads(found[0])
+        row = conn.execute("SELECT body FROM cache WHERE key=?", (ref["key"],)).fetchone()
+        marker = json.loads(row[0]) if row else {}
+        if marker.get("status") == "submitting":
+            op = marker.get("exit_operation_id")
+            if (op, marker.get("started_at")) != (ref["operation"], ref["started"]):
+                raise ValueError("阻塞请求已变化，请重试并重新核查")
+            if op:
+                active = conn.execute("""SELECT 1 FROM cloud_operations op JOIN jobs j ON j.id=op.job_id
+                    WHERE op.id=? AND op.status='active' AND op.attempt=j.attempts
+                    AND j.state IN ('running','pause_requested','cancel_requested') AND j.lease>?""",
+                    (op, time.time())).fetchone()
+                if active:
+                    raise ValueError("关联请求仍在执行，请等待任务结束后再核查")
+                conn.execute("UPDATE cloud_operations SET status='failed',updated=? WHERE id=? AND status='active'",
+                             (time.time(), op))
+                conn.execute("DELETE FROM cache WHERE key=? OR json_extract(body,'$.exit_operation_id')=?",
+                             (ref["key"], op))
+            else:
+                conn.execute("DELETE FROM cache WHERE key=?", (ref["key"],))
+        conn.execute("DELETE FROM cache WHERE key=?", (key,))
+
     def control(self, job_id: str, action: str, *, retry_config: dict | None = None):
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -501,6 +537,31 @@ class Store:
             target = states.get(action, {}).get(row["state"])
             if target is None:
                 raise ValueError("当前任务状态不支持此操作")
+            if action in {"retry", "acknowledge_asr_uncertain"} and row["kind"] == "finecut":
+                if action == "acknowledge_asr_uncertain":
+                    self._release_blocker(conn, job_id)
+                else:
+                    # A changed connection must not bypass an unresolved paid submission.
+                    blocker = conn.execute("SELECT body FROM cache WHERE key=?",
+                                           ("finecut-blocker:" + job_id,)).fetchone()
+                    if blocker:
+                        ref = json.loads(blocker[0])
+                        cached = conn.execute("SELECT body FROM cache WHERE key=?", (ref["key"],)).fetchone()
+                        marker = json.loads(cached[0]) if cached else {}
+                        if (marker.get("status") == "submitting"
+                                and (marker.get("exit_operation_id"), marker.get("started_at"))
+                                == (ref.get("operation"), ref.get("started"))):
+                            raise ValueError("云端请求结果不确定，请先核查后解锁")
+                        conn.execute("DELETE FROM cache WHERE key=?", ("finecut-blocker:" + job_id,))
+                if retry_config is not None:
+                    payload = json.loads(row["payload"])
+                    config = dict(retry_config)
+                    override = payload["request"].get("model_id", "").strip()
+                    if override:
+                        config["planner_model"] = override
+                    payload["config"] = config
+                    conn.execute("UPDATE jobs SET payload=? WHERE id=?",
+                                 (json.dumps(payload, ensure_ascii=False), job_id))
             if action in {"retry", "acknowledge_asr_uncertain"} and row["kind"] == "analyze" and retry_config is not None:
                 payload = json.loads(row["payload"])
                 active = conn.execute("SELECT 1 FROM jobs WHERE id<>? AND kind='analyze' "

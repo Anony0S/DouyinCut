@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from './components/SelectionSlider.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from './stores/session'
@@ -11,6 +11,9 @@ import { provideVideoImport } from './composables/useVideoImport'
 import LiveIcon from './components/live/LiveIcon.vue'
 import WindowTitlebar from './components/WindowTitlebar.vue'
 import ActivityIsland from './components/ActivityIsland.vue'
+import UnifiedSettingsModal from './components/UnifiedSettingsModal.vue'
+import WorkspaceView from './views/WorkspaceView.vue'
+import FinecutView from './views/FinecutView.vue'
 import { activityPreferences, appearanceReady } from './appearance'
 import { notifyFloatingIslandRefresh, type FloatingWorkbenchAction } from './floating-island'
 import { matchesMainWindowSize } from './window-preferences'
@@ -19,11 +22,17 @@ import { jobsApi } from './services/jobs'
 import { api } from './api'
 import type { LiveMonitor } from './services/liveMonitoring'
 import { assertNoRecording } from './services/updates'
-declare const __APP_VERSION__: string
-const appVersion = __APP_VERSION__
 const route=useRoute(),router=useRouter(),session=useSessionStore(),project=useProjectStore(),jobs=useJobsStore()
+// Non-cached placeholder for persistent video routes so KeepAlive never wraps a v-if branch (avoids Vue 3 deactivate error).
+const EmptyRouteView = defineComponent({ name: 'EmptyRouteView', render: () => null })
+const workspaceVisited=ref(false), finecutVisited=ref(false)
+watch(()=>route.name, name => {
+  if (name === 'workspace') workspaceVisited.value = true
+  else if (name === 'finecut') finecutVisited.value = true
+}, { immediate: true })
 const {busy,connected,activeJobs,error,errorRevision,message}=storeToRefs(session)
 const {savedDraft,planDirty}=storeToRefs(project)
+const settingsModalRef=ref<InstanceType<typeof UnifiedSettingsModal> | null>(null)
 const exitPrompt=ref<'drafts'|'activity'|'update'|null>(null), exiting=ref(false)
 const exitIntent=ref<'exit'|'update'>('exit'), updateActiveJobs=ref(0)
 const exitRequestActive=ref(false), activeLocalJobs=ref(0), activeCloudJobs=ref(0)
@@ -54,13 +63,24 @@ const sidebarInstant = ref(restoringSidebar)
 const sidebarToggleLabel = computed(() => sidebarCollapsed.value ? '展开侧边栏' : '收起侧边栏')
 const sidebarItems = [
   { route: 'live-monitoring', label: '直播监控', icon: 'radio', open: () => workspace.go('live-monitoring') },
-  { route: 'workspace', label: '素材与粗剪', icon: 'video', open: () => workspace.goEditor() },
+  { route: 'workspace', label: '智能粗剪', icon: 'video', open: () => workspace.goEditor() },
+  { route: 'finecut', label: '智能精剪', icon: 'sparkles', open: () => workspace.go('finecut') },
   { route: 'projects', label: '视频项目', icon: 'folder', open: () => workspace.goProjects() },
   { route: 'publish', label: '抖音发布', icon: 'upload', open: () => workspace.go('publish') },
-  { route: 'settings', label: '云端设置', icon: 'settings', open: () => workspace.go('settings') },
-  { route: 'local-settings', label: '本地设置', icon: 'server', open: () => workspace.go('local-settings') },
-  { route: 'logs', label: '运行日志', icon: 'document', open: () => workspace.go('logs') },
 ] as const
+function openUnifiedSettings() {
+  if (session.settingsModalOpen) {
+    settingsModalRef.value?.requestClose()
+    return
+  }
+  session.openSettings()
+}
+function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+    event.preventDefault()
+    openUnifiedSettings()
+  }
+}
 function cancelSidebarCheck() {
   viewportRevision++
   if (sidebarTimer !== undefined) window.clearTimeout(sidebarTimer)
@@ -186,7 +206,7 @@ async function confirmActivityExit() {
   const activeStates=['queued','running','pause_requested','cancel_requested']
   activeLocalJobs.value=jobs.filter(job=>['import','preview','export','jianying','live_product_clips'].includes(job.kind) &&
     activeStates.includes(job.state)).length
-  activeCloudJobs.value=jobs.filter(job=>['analyze'].includes(job.kind) && activeStates.includes(job.state)).length
+  activeCloudJobs.value=jobs.filter(job=>['analyze','finecut'].includes(job.kind) && activeStates.includes(job.state)).length
   if(activeLocalJobs.value || activeCloudJobs.value) {exitPrompt.value='activity';return}
   await beginExit()
 }
@@ -238,8 +258,7 @@ async function onActivityNavigate(event: Event) {
   const action = (event as CustomEvent<FloatingWorkbenchAction>).detail
   if (!action) return
   if (action.kind === 'settings') {
-    if (route.name !== 'local-settings') await workspace.go('local-settings')
-    if (route.name === 'local-settings') session.settingsTarget = action.section
+    session.openSettings(action.section)
     return
   }
   if (action.kind === 'live-monitoring') {
@@ -247,6 +266,10 @@ async function onActivityNavigate(event: Event) {
     if (action.roomId && action.sessionId && route.name === 'live-monitoring') {
       session.recordingTarget = { id: action.roomId, sessionId: action.sessionId }
     }
+    return
+  }
+  if (action.kind === 'finecut') {
+    await workspace.openFinecut(action.sessionId)
     return
   }
   if (action.kind === 'projects') {
@@ -270,8 +293,9 @@ onMounted(()=>{
   window.addEventListener('douyincut-exit-request',onExitRequest)
   window.addEventListener('douyincut-update-request',onUpdateRequest)
   window.addEventListener('douyincut-activity-navigate',onActivityNavigate)
+  window.addEventListener('keydown',onGlobalKeydown)
 })
-onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
+onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);window.removeEventListener('keydown',onGlobalKeydown);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
 </script>
 <template>
   <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'sidebar-instant': sidebarInstant }">
@@ -293,10 +317,10 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
       <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="主导航">
         <SelectionSlider :selection="route.name" vertical full-width />
         <div v-for="item in sidebarItems" :key="item.route"
-          :class="{ 'tooltip tooltip-right': sidebarCollapsed, 'nav-settings-start': item.route === 'settings' }" :data-tip="sidebarCollapsed ? item.label : undefined">
+          :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? item.label : undefined">
           <button type="button" class="sidebar-link" :class="{ active: route.name === item.route }"
             :aria-current="route.name === item.route ? 'page' : undefined" :aria-label="sidebarCollapsed ? item.label : undefined"
-            :disabled="busy || (item.route === 'workspace' && !project.assetId)" @click="item.open">
+            :disabled="busy" @click="item.open">
             <LiveIcon :name="item.icon" />
             <span class="sidebar-caption" :aria-hidden="sidebarCollapsed">
               <span class="nav-text">{{ item.label }}</span>
@@ -307,33 +331,55 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
           </button>
         </div>
       </nav>
-      <div class="sidebar-bottom">
-        <span
-          class="connection-status"
-          role="img"
-          tabindex="0"
-          :title="connected ? '本地服务已连接' : '本地服务未连接'"
-          :aria-label="connected ? '本地服务已连接' : '本地服务未连接'">
-          <LiveIcon name="server" :class="{online:connected}"/>
-        </span>
-        <span class="app-version">v{{ appVersion }}</span>
-        <button type="button" class="btn btn-ghost btn-square btn-xs sidebar-toggle"
-          :aria-label="sidebarToggleLabel" :title="sidebarToggleLabel"
-          :aria-expanded="!sidebarCollapsed" aria-controls="sidebar-navigation"
-          @click="toggleSidebar">
-          <LiveIcon :name="sidebarCollapsed ? 'sidebar-expand' : 'sidebar-collapse'" />
-        </button>
+      <div class="sidebar-footer-nav" role="group" aria-label="工具与设置">
+        <div :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '运行日志' : undefined">
+          <button type="button" class="sidebar-link" :class="{ active: route.name === 'logs' }"
+            :aria-current="route.name === 'logs' ? 'page' : undefined" :aria-label="sidebarCollapsed ? '运行日志' : undefined"
+            :disabled="busy" @click="workspace.go('logs')">
+            <LiveIcon name="document" />
+            <span class="sidebar-caption" :aria-hidden="sidebarCollapsed">
+              <span class="nav-text">运行日志</span>
+            </span>
+          </button>
+        </div>
+        <div :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '设置' : undefined">
+          <button type="button" class="sidebar-link"
+            :class="{ active: session.settingsModalOpen || route.name === 'settings' || route.name === 'local-settings' }"
+            :aria-label="sidebarCollapsed ? '设置' : undefined"
+            :title="sidebarCollapsed ? undefined : (!connected ? '本地服务未连接 · 点击查看设置 (Ctrl+,)' : '设置 (Ctrl+,)')"
+            :disabled="busy" @click="openUnifiedSettings">
+            <LiveIcon name="settings" />
+            <span class="sidebar-caption" :aria-hidden="sidebarCollapsed">
+              <span class="nav-text">设置</span>
+              <span v-if="session.hasUpdateAvailable" class="sidebar-status-dot bg-primary" title="发现新版本" aria-hidden="true"></span>
+              <span v-else-if="!connected" class="sidebar-status-dot bg-warning" title="本地服务未连接" aria-hidden="true"></span>
+            </span>
+          </button>
+        </div>
       </div>
+      <button type="button" class="sidebar-edge-toggle"
+        :aria-label="sidebarToggleLabel" :title="sidebarToggleLabel"
+        :aria-expanded="!sidebarCollapsed" aria-controls="sidebar-navigation"
+        @click="toggleSidebar">
+        <LiveIcon :name="sidebarCollapsed ? 'sidebar-expand' : 'sidebar-collapse'" />
+      </button>
     </aside>
 
-    <main :class="{ 'workspace-main': route.name==='workspace', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'logs-main': route.name==='logs' }">
+    <main :class="{ 'workspace-main': route.name==='workspace', 'finecut-main': route.name==='finecut', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'logs-main': route.name==='logs' }">
       <input ref="fileInput" class="file-input" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
+      <div v-if="workspaceVisited" class="persistent-view-host" :class="{ 'is-view-hidden': route.name !== 'workspace' }" :aria-hidden="route.name !== 'workspace'">
+        <WorkspaceView :active="route.name === 'workspace'" />
+      </div>
+      <div v-if="finecutVisited" class="persistent-view-host" :class="{ 'is-view-hidden': route.name !== 'finecut' }" :aria-hidden="route.name !== 'finecut'">
+        <FinecutView :active="route.name === 'finecut'" />
+      </div>
       <RouterView v-slot="{ Component }">
         <KeepAlive include="LiveMonitoringView,LogsView">
-          <component :is="Component" />
+          <component :is="(route.name === 'workspace' || route.name === 'finecut') ? EmptyRouteView : Component" />
         </KeepAlive>
       </RouterView>
     </main>
+    <UnifiedSettingsModal ref="settingsModalRef" />
     <div class="toast toast-top toast-end app-toast-stack" aria-live="polite" aria-relevant="additions text">
       <div v-for="toast in toasts" :key="toast.id" class="alert app-toast" :class="`alert-${toast.kind}`" :role="toast.kind==='error'?'alert':'status'">
         <LiveIcon :name="toast.kind==='error'?'alert':'check'" />

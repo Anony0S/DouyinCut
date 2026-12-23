@@ -55,6 +55,7 @@ export type PublishProductCart = {
 
 export type PublishTitleSuggestion = {
   title: string
+  body?: string
   hashtags: string[]
 }
 
@@ -67,12 +68,17 @@ export type PublishTitleSuggestionsResponse = {
 
 export function formatTitleSuggestionFullText(suggestion: PublishTitleSuggestion): string {
   const title = (suggestion.title || '').trim()
+  const body = (suggestion.body || '').trim()
   const tags = (suggestion.hashtags || [])
     .map(tag => String(tag || '').trim())
     .filter(Boolean)
     .map(tag => (tag.startsWith('#') ? tag : `#${tag}`))
-  if (!tags.length) return title
-  return title ? `${title} ${tags.join(' ')}` : tags.join(' ')
+  const tagLine = tags.join(' ')
+  if (body) {
+    return [title, body, tagLine].filter(Boolean).join('\n')
+  }
+  if (!tagLine) return title
+  return title ? `${title} ${tagLine}` : tagLine
 }
 
 export function formatPublishDuration(us: number): string {
@@ -89,6 +95,12 @@ export type PublishVideo = {
   modified_at: number
   folder_id: string
   folder_name: string
+  finecut_session?: string | null
+  finecut_version?: string | null
+  finecut_angle?: string | null
+  recommended_title?: string | null
+  recommended_body?: string | null
+  recommended_hashtags?: string[]
   matched_draft: boolean
   draft_name: string | null
   asset_id: string | null
@@ -117,7 +129,10 @@ export type PublishVideo = {
   published_at: number | null
 }
 
+export type FinecutIssue = {session:string; version:string; product:string; revision:number; angle:string}
+
 export type PublishOverview = {
+  finecut_issues?: FinecutIssue[]
   accounts: PublishAccount[]
   folders: PublishFolder[]
   monitors: PublishMonitorOption[]

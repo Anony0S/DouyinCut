@@ -40,10 +40,23 @@ let lastListed = []
 let listRequests = 0
 let detailResponse = null
 let recordingResponse = null
+let recordingDatesRequests = []
+let recordingDatesResponse = () => ({ monitor_id: '一', dates: [] })
 const openedUrls = []
 const openedSegments = []
 const api = async (url, method, body) => {
   if (url === '/auth') return {}
+  if (/^\/live\/monitors\/[^/]+\/recording-dates\?/.test(url)) {
+    const parsed = new URL(url, 'http://test')
+    const monitorId = decodeURIComponent(parsed.pathname.split('/')[3])
+    const params = parsed.searchParams
+    recordingDatesRequests.push({
+      monitorId,
+      windowStart: Number(params.get('window_start')),
+      windowEnd: Number(params.get('window_end')),
+    })
+    return structuredClone(await recordingDatesResponse(monitorId, params))
+  }
   if (/^\/live\/monitors\/[^/]+\/recording$/.test(url) && method === 'POST') {
     return structuredClone(await recordingResponse(url, body))
   }
@@ -69,6 +82,7 @@ const api = async (url, method, body) => {
 }
 const overrides = new Map([
   [path.join(src, 'components/ActivityIsland.vue'), { default: { render: () => null } }],
+  [path.join(src, 'components/UnifiedSettingsModal.vue'), { default: { render: () => null } }],
   [path.join(src, 'api.ts'), { api, duration: n => `${n / 1e6} 秒`, seconds: n => n / 1e6 }],
   [path.join(src, 'workspace.ts'), {
     useWorkspace: () => ({ openProject: async () => {} }),
@@ -167,11 +181,21 @@ async function verify() {
     assert.ok(text(root).includes('片段-当前'))
     const productClipRow = all(root, el => el.type === 'article' && el.props.class?.includes('live-product-clip-row'))[0]
     const productClipActions = all(productClipRow, el => el.props.class?.includes('live-recording-actions'))[0]
-    assert.ok(productClipActions, 'product clip actions reuse the recording segment interaction styles')
-    for (const action of ['open-file', 'open-folder', 'import', 'delete']) {
+    assert.ok(productClipActions, 'product clip actions render segmented toolbar and split action')
+    for (const action of ['open-file', 'open-folder', 'delete']) {
       assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes(`live-segment-action-${action}`)).length,
-        `product clip exposes the shared ${action} action style`)
+        `product clip exposes the fixed ${action} icon button`)
     }
+    const splitCaret = all(productClipActions, el => el.type === 'button' && el.props['aria-label'] === '更多剪辑方式')[0]
+    assert.ok(splitCaret, 'product clip exposes split dropdown trigger')
+    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
+    await settle()
+    assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes('live-segment-action-import')).length,
+      'split dropdown exposes import action')
+    assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes('live-segment-action-finecut')).length,
+      'split dropdown exposes send-to-finecut action')
+    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
+    await settle()
     assert.equal(all(root, el => el.type === 'h3' && text(el) === '录制分段').length, 0, 'internal recording chunks are not shown as a session card')
     const roomUrl = all(root, el => el.type === 'a' && el.props.class === 'live-room-selected-url')[0]
     assert.ok(roomUrl, 'selected room URL is a link')
@@ -680,7 +704,42 @@ async function verifyLocalCalendarDay() {
     assert.ok(text(root).includes('当天无录制'))
   } finally { app.unmount() }
 }
-(checkDst || checkMidnightDst ? verifyLocalCalendarDay() : verify().then(verifyDefaultRoomSelection).then(verifyRouteRetention).then(verifyRecordingStartSelection).then(verifyDenseSessions)).then(() => {
+async function verifyCalendarRecordingDots() {
+  recordingDatesRequests = []
+  recordingDatesResponse = (monitorId, params) => {
+    const month = new Date(Number(params.get('window_start')) * 1000).getMonth() + 1
+    if (month === 10) return { monitor_id: monitorId, dates: ['2026-10-11', '2026-10-23'] }
+    if (month === 9) return { monitor_id: monitorId, dates: ['2026-09-29'] }
+    return { monitor_id: monitorId, dates: [] }
+  }
+  response = [monitor('一', [session('当前', now - 3600, null, 8)])]
+  const { root, app } = await mount()
+  try {
+    assert.equal(recordingDatesRequests.length, 0, 'calendar dates are not fetched before the user opens the picker')
+    const dropdown = all(root, el => el.type === 'details' && el.props.class?.includes('dropdown'))[0]
+    const calendar = all(root, el => el.type === 'calendar-date' && el.props['aria-label'] === '录制日期')[0]
+    dropdown.open = true
+    await dropdown.props.onToggle()
+    await settle()
+    assert.equal(recordingDatesRequests.length, 1, 'opening the calendar loads the visible month once')
+    assert.equal(calendar.props.getDayParts(new Date('2026-10-11T00:00:00Z')), 'recorded')
+    assert.equal(calendar.props.getDayParts(new Date('2026-10-23T00:00:00Z')), 'recorded')
+    assert.equal(calendar.props.getDayParts(new Date('2026-10-12T00:00:00Z')), '')
+
+    await calendar.props.onFocusday({ detail: new Date('2026-09-15T00:00:00Z') })
+    await settle()
+    assert.equal(recordingDatesRequests.length, 2, 'switching to an uncached month loads its recording dates')
+    assert.equal(calendar.props.getDayParts(new Date('2026-09-29T00:00:00Z')), 'recorded')
+
+    await calendar.props.onFocusday({ detail: new Date('2026-10-15T00:00:00Z') })
+    await settle()
+    assert.equal(recordingDatesRequests.length, 2, 'switching back to an already-loaded month reuses the cache')
+  } finally {
+    app.unmount()
+    recordingDatesRequests = []
+  }
+}
+(checkDst || checkMidnightDst ? verifyLocalCalendarDay() : verify().then(verifyDefaultRoomSelection).then(verifyRouteRetention).then(verifyRecordingStartSelection).then(verifyDenseSessions).then(verifyCalendarRecordingDots)).then(() => {
   console.log(checkDst || checkMidnightDst ? `historical calendar checks passed (${process.env.TZ})` : 'live recording timeline page checks passed')
   if (!checkDst && !checkMidnightDst) {
     for (const option of ['--dst', '--midnight-dst']) require('node:child_process').execFileSync(process.execPath, [__filename, option], { stdio: 'inherit' })

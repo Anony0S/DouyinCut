@@ -14,6 +14,7 @@ export type FloatingClientState = {
 export type FloatingWorkbenchAction =
   | { kind: 'restore' }
   | { kind: 'live-monitoring'; roomId?: string; sessionId?: string }
+  | { kind: 'finecut'; sessionId?: string }
   | { kind: 'projects'; assetId?: string; title?: string; scope?: string }
   | { kind: 'settings'; section: 'storage' | 'update' }
 

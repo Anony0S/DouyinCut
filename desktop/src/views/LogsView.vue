@@ -1195,7 +1195,7 @@ onDeactivated(() => {
 
 .logs-explorer-search {
   width: 100%;
-  height: 28px;
+  height: 34px;
   padding: 0 10px 0 28px;
   border: 1px solid var(--app-border);
   border-radius: 7px;
@@ -1557,7 +1557,7 @@ onDeactivated(() => {
 
 .logs-search-input {
   width: 100%;
-  height: 29px;
+  height: 34px;
   padding: 0 76px 0 30px;
   border: 1px solid var(--app-border);
   border-radius: 7px;

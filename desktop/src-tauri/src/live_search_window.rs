@@ -1,5 +1,7 @@
+use std::time::Duration;
 use tauri::{
-    webview::NewWindowResponse, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    webview::NewWindowResponse, window::Color, Manager, Theme, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 
 pub const LABEL: &str = "live-product-search";
@@ -59,6 +61,29 @@ fn valid_asset_id(asset_id: &str) -> bool {
     })
 }
 
+fn reveal_search_window(window: &WebviewWindow) {
+    if let Some(preferences) = window
+        .app_handle()
+        .try_state::<crate::window_preferences::WindowPreferencesHost>()
+    {
+        preferences.show_live_search_window(window);
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+pub async fn live_product_search_ready(window: WebviewWindow) -> Result<(), String> {
+    if !is_search_window(&window) {
+        return Err("就绪通知仅适用于跨场次商品搜索合并窗口。".into());
+    }
+    if !window.is_visible().unwrap_or(true) {
+        reveal_search_window(&window);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn open_live_product_search(
     window: WebviewWindow,
@@ -71,14 +96,25 @@ pub async fn open_live_product_search(
         if existing.url().map_err(|error| error.to_string())? != url {
             existing.navigate(url).map_err(|error| error.to_string())?;
         }
+        let _ = existing.show();
         existing.unminimize().map_err(|error| error.to_string())?;
         return existing.set_focus().map_err(|error| error.to_string());
     }
+
+    let fallback_theme = window.theme().ok();
+    let background_color = app
+        .try_state::<crate::appearance_preferences::AppearanceHost>()
+        .map(|appearance| appearance.window_background_color(fallback_theme))
+        .unwrap_or_else(|| match fallback_theme {
+            Some(Theme::Dark) => Color(15, 20, 32, 255),
+            _ => Color(244, 247, 252, 255),
+        });
 
     let origin = url.origin();
     let search_window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("跨场次商品搜索与合并 · DouyinCut")
         .decorations(false)
+        .background_color(background_color)
         .inner_size(1160.0, 740.0)
         .min_inner_size(840.0, 520.0)
         .visible(false)
@@ -90,12 +126,21 @@ pub async fn open_live_product_search(
         appearance.apply_to_window(&search_window);
     }
     if let Some(preferences) = app.try_state::<crate::window_preferences::WindowPreferencesHost>() {
-        preferences.apply_live_search_window_startup(&search_window);
+        let _ = preferences.prepare_live_search_window_startup(&search_window);
     } else {
         let _ = search_window.center();
-        let _ = search_window.show();
-        let _ = search_window.set_focus();
     }
+    // Wait for live_product_search_ready after first painted frame, with a bounded fallback so
+    // the window can never remain stuck hidden if initial script loading is slow.
+    let fallback_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        if let Some(pending) = fallback_app.get_webview_window(LABEL) {
+            if !pending.is_visible().unwrap_or(true) {
+                reveal_search_window(&pending);
+            }
+        }
+    });
     Ok(())
 }
 

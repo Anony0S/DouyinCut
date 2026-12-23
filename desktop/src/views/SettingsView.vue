@@ -12,6 +12,7 @@ import LiveIcon from "../components/live/LiveIcon.vue";
 import ProductPlatformLoginCard from "../components/product/ProductPlatformLoginCard.vue";
 import DaduoduoSettingsCard from "../components/product/DaduoduoSettingsCard.vue";
 import XingdongliSettingsCard from "../components/product/XingdongliSettingsCard.vue";
+import FinecutCloudSettingsCard from "../components/finecut/FinecutCloudSettingsCard.vue";
 import { registerExitGuard } from "../exit-guards";
 const session = useSessionStore();
 const { busy, connected, error } = storeToRefs(session);
@@ -20,6 +21,7 @@ const cloudSections = [
   { id: "cover", label: "封面生图", icon: "image" },
   { id: "asr", label: "语音识别模型", icon: "mic" },
   { id: "oss", label: "OSS 存储", icon: "database" },
+  { id: "finecut", label: "智能精剪", icon: "video" },
   { id: "douyin", label: "抖音登录", icon: "qrcode" },
   { id: "product-platform", label: "平台", icon: "store" },
 ] as const;
@@ -30,18 +32,36 @@ const productPlatforms = [
   { id: "xingdongli", label: "星动力", desc: "短信登录 · 签约达人", icon: "bolt" },
 ] as const;
 type ProductPlatformId = (typeof productPlatforms)[number]["id"];
-const activeCloudSection = ref<CloudSectionId>("text");
-const activeProductPlatform = ref<ProductPlatformId>("xingdou");
+const props = defineProps<{
+  embedded?: boolean;
+  section?: CloudSectionId;
+  platform?: ProductPlatformId | null;
+}>();
+const emit = defineEmits<{
+  "meta-change": [meta: Record<CloudSectionId, { status: "ready" | "partial" | "empty"; dirty: boolean }>];
+}>();
+const activeCloudSection = ref<CloudSectionId>(props.section || "text");
+const activeProductPlatform = ref<ProductPlatformId>(props.platform || "xingdou");
 const platformHints = ref<Partial<Record<ProductPlatformId, { label: string; ok: boolean }>>>({});
 function updatePlatformHint(id: ProductPlatformId, hint: { label: string; ok: boolean }) {
   platformHints.value = { ...platformHints.value, [id]: hint };
 }
 const route = useRoute();
+watch(() => props.section, (value) => {
+  if (value) activeCloudSection.value = value;
+}, { immediate: true });
+watch(() => props.platform, (value) => {
+  if (value === "daduoduo" || value === "xingdongli" || value === "xingdou") {
+    activeProductPlatform.value = value;
+  }
+}, { immediate: true });
 watch(() => route.query.cloudTab, (value) => {
+  if (props.embedded) return;
   const section = cloudSections.find(section => section.id === value);
   if (section) activeCloudSection.value = section.id;
 }, { immediate: true });
 watch(() => route.query.platform, (value) => {
+  if (props.embedded) return;
   activeProductPlatform.value = value === "daduoduo" || value === "xingdongli" ? value : "xingdou";
 }, { immediate: true });
 function onCloudTabKeydown(event: KeyboardEvent, index: number) {
@@ -145,8 +165,10 @@ const canTestModel = computed(
     ),
 );
 let modelTestVersion = 0;
+const finecutSectionMeta = ref<SectionMeta>({ status: "empty", dirty: false });
 const hasUnsavedChanges = computed(
   () =>
+    finecutSectionMeta.value.dirty ||
     Boolean(
       savedConfig.value &&
       JSON.stringify(config.value) !== JSON.stringify(savedConfig.value),
@@ -221,6 +243,7 @@ const sectionMeta = computed<Record<CloudSectionId, SectionMeta>>(() => ({
       filled(secretDrafts.value.oss_access_key_id) ||
       filled(secretDrafts.value.oss_access_key_secret),
   },
+  finecut: finecutSectionMeta.value,
   douyin: {
     status: secrets.value.douyin_cookie ? "ready" : "empty",
     dirty: filled(douyinCookie.value),
@@ -430,6 +453,10 @@ onMounted(() => {
   unregisterExitGuard = registerExitGuard(() => hasUnsavedChanges.value);
   void session.act(loadSettings);
 });
+watch(sectionMeta, (meta) => {
+  if (props.embedded) emit("meta-change", meta);
+}, { immediate: true, deep: true });
+defineExpose({ hasUnsavedChanges, sectionMeta });
 onUnmounted(() => {
   unregisterExitGuard?.();
   disposed = true;
@@ -441,8 +468,8 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <section class="settings-panel mx-auto w-full min-w-0 max-w-[768px] pb-8">
-    <div class="cloud-page-heading">
+  <section class="settings-panel w-full min-w-0" :class="embedded ? 'is-embedded' : 'mx-auto max-w-[768px] pb-8'">
+    <div v-if="!embedded" class="cloud-page-heading">
       <div class="min-w-0">
         <h1 class="page-title"><LiveIcon name="settings" />云端设置</h1>
         <p class="cloud-page-subtitle">统一管理 AI 模型、对象存储与直播选品账号，各卡片独立保存。</p>
@@ -453,7 +480,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="settings-tabs" role="tablist" aria-label="云端设置">
+    <div v-if="!embedded" class="settings-tabs" role="tablist" aria-label="云端设置">
       <SelectionSlider :selection="activeCloudSection" />
       <button
         v-for="(section, index) in cloudSections"
@@ -954,6 +981,11 @@ onUnmounted(() => {
           </form>
         </div>
       </section>
+
+      <FinecutCloudSettingsCard
+        v-show="activeCloudSection === 'finecut'"
+        @meta-change="finecutSectionMeta = $event"
+      />
 
       <section
         id="settings-panel-douyin"

@@ -313,8 +313,7 @@ async function showSettings(section: 'storage' | 'update') {
     emit('openWorkbench', { kind: 'settings', section })
     return
   }
-  if (route!.name !== 'local-settings') await workspace!.go('local-settings')
-  if (route!.name === 'local-settings') session.settingsTarget = section
+  session.openSettings(section)
 }
 
 async function showRecording(room?: Recording) {
@@ -335,6 +334,13 @@ async function showRecording(room?: Recording) {
 async function showTask(job?: ActivityJob) {
   close()
   dismiss()
+  if (job?.kind === 'finecut') {
+    if (props.floating) {
+      emit('openWorkbench', { kind: 'finecut', sessionId: job.session_id || undefined })
+      return
+    }
+    return workspace!.openFinecut(job.session_id || undefined)
+  }
   if (props.floating) {
     emit('openWorkbench', {
       kind: 'projects',

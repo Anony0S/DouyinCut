@@ -17,7 +17,7 @@ from .media.processing import convert_to_mp4, import_asset
 from .core.storage import DATABASE_BUSY_MESSAGE, LeaseLost, SessionStopping, Store, is_database_busy, retry_database_busy
 
 logger = logging.getLogger("douyincut.worker")
-CLOUD_JOB_KINDS = ("analyze", "cover")
+CLOUD_JOB_KINDS = ("analyze", "cover", "finecut")
 LIVE_CLIP_JOB_KINDS = ("live_product_clips",)
 FAST_LOCAL_PRIORITY_KINDS = ("import",)
 
@@ -111,7 +111,29 @@ class Worker:
             LiveStore(store).finish_product_clip_import(payload["live_product_clip_id"], asset_id)
         if payload.get("auto_roughcut") and isinstance(snapshot, dict):
             result = self._enqueue_auto_roughcut(job, asset_id, payload, snapshot, result)
+        fc_snapshot = payload.get("auto_finecut_snapshot") if payload.get("auto_finecut") else None
+        if payload.get("auto_finecut") and isinstance(fc_snapshot, dict):
+            result = self._enqueue_auto_finecut(job, asset_id, payload, fc_snapshot, result)
         return result
+
+    def _enqueue_auto_finecut(self, job: dict, asset_id: str, payload: dict, snapshot: dict, result: dict) -> dict:
+        store = self.store
+        if result.get("finecut_job_id"):
+            return result
+        product_name = str(payload.get("product_name") or "").strip()
+        if not product_name:
+            logger.warning("Skipping auto finecut for asset %s: missing product name", asset_id)
+            return result
+        from .finecut.routes import enqueue_auto_finecut_for_asset
+        try:
+            fc_job = retry_database_busy(enqueue_auto_finecut_for_asset, store, asset_id, product_name, snapshot)
+        except SessionStopping:
+            logger.warning("Skipping auto finecut for asset %s because desktop session is stopping", asset_id)
+            return result
+        session_id = ((fc_job.get("payload") or {}).get("request") or {}).get("session") or ""
+        updated = {**result, "finecut_job_id": fc_job["id"], "finecut_session_id": session_id}
+        retry_database_busy(store.cache, f"job-result:{job['id']}", updated)
+        return updated
 
     def _enqueue_auto_roughcut(self, job: dict, asset_id: str, payload: dict, snapshot: dict, result: dict) -> dict:
         store = self.store
@@ -203,6 +225,9 @@ class Worker:
             from .live_monitoring.service import generate_period_product_clips
             result = generate_period_product_clips(store, settings, payload,
                                                     checkpoint=ctx.checkpoint, progress=ctx.progress)
+        elif job["kind"] == "finecut":
+            from .finecut.service import produce
+            result = produce(ctx, settings)
         elif job["kind"] == "cover":
             from .ai.image_generation import MAX_IMAGE_BYTES
             from .ai.providers import CloudConfig, ProviderError, interruptible_network_call
@@ -435,6 +460,11 @@ class Worker:
             if job["kind"] == "import" and job["payload"].get("live_product_clip_id"):
                 from .live_monitoring import LiveStore
                 LiveStore(self.store).retry_product_clip_import(job["payload"]["live_product_clip_id"])
+            if job["kind"] == "finecut" or (job["kind"] == "import" and job["payload"].get("auto_finecut")):
+                try:
+                    self._notify_finecut_failed(job, message)
+                except Exception:
+                    logger.exception("Failed to notify failure of finecut job %s", job["id"])
             if not sqlite_failure:
                 logger.error("job %s (%s) failed: %s: %s", job["id"], job["kind"], type(exc).__name__, message[:300],
                              exc_info=isinstance(exc, OSError) and job['kind'] in {'export', 'preview'})
@@ -444,6 +474,11 @@ class Worker:
                     self._notify_live_product_split(job["payload"])
                 except Exception:
                     logger.exception("Failed to notify completion of product clip job %s", job["id"])
+            elif job["kind"] == "finecut":
+                try:
+                    self._notify_finecut_complete(job, result)
+                except Exception:
+                    logger.exception("Failed to notify completion of finecut job %s", job["id"])
         finally:
             stop.set()
             thread.join(timeout=2)
@@ -478,6 +513,45 @@ class Worker:
             return
         from .live_monitoring.notifications import show_toast
         show_toast(f"{row['name'] or '抖音直播间'} 商品切分完成", "商品视频片段已生成，可在直播监控中查看")
+
+    def _notify_finecut_complete(self, job: dict, result):
+        payload = job.get("payload") or {}
+        product = str(payload.get("product_name") or (payload.get("request") or {}).get("product") or "商品视频").strip()
+        history = self.store.cached("finecut-progress:" + job["id"]) or {}
+        res_question = result.get("question") if isinstance(result, dict) else ""
+        needs_confirm = bool(history.get("question") or res_question)
+        version_ids = result.get("versions") if isinstance(result, dict) else None
+        if not needs_confirm and isinstance(version_ids, list) and version_ids:
+            from .finecut.service import can_handoff
+            for vid in version_ids:
+                try:
+                    ver = self.store.get("finecut", vid)
+                except KeyError:
+                    continue
+                if not can_handoff(ver):
+                    needs_confirm = True
+                    break
+        from .live_monitoring.notifications import show_toast
+        if needs_confirm:
+            body = (
+                "成片已生成但有待确认项，可点击顶部任务栏或直播监控进入处理"
+                if version_ids
+                else "素材核对未自动通过，可点击顶部任务栏或直播监控确认同款并继续剪辑"
+            )
+            show_toast(f"「{product[:40]}」智能精剪待确认", body)
+        else:
+            show_toast(
+                f"「{product[:40]}」智能精剪已完成",
+                "成片已就绪，可点击顶部任务栏或直播监控查看预览并发布",
+            )
+
+    def _notify_finecut_failed(self, job: dict, message: str):
+        payload = job.get("payload") or {}
+        product = str(payload.get("product_name") or (payload.get("request") or {}).get("product") or "商品视频").strip()
+        prefix = "导入失败，无法开始智能精剪" if job.get("kind") == "import" else "智能精剪失败"
+        detail = (message or "请打开智能精剪查看详情").strip()
+        from .live_monitoring.notifications import show_toast
+        show_toast(f"「{product[:40]}」{prefix}", detail[:160])
 
     def _run_slot(
         self,

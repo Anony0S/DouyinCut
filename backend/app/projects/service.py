@@ -24,6 +24,10 @@ class ProjectDraft(Model):
 class WorkspaceLayout(Model):
     # Left pane width of the roughcut workbench in pixels; None means the default width.
     left_width: float | None = Field(default=None, ge=230, le=10000)
+    # Left pane width of the finecut workbench in pixels; None means the default width.
+    finecut_left_width: float | None = Field(default=None, ge=280, le=10000)
+    # Centered content column width of the finecut single-card workbench in pixels; None means the default width.
+    finecut_single_width: float | None = Field(default=None, ge=480, le=10000)
     # Whether the right-hand task dock on the Projects view is pinned open.
     projects_tasks_pinned: bool = False
 
@@ -345,6 +349,92 @@ def project_workflow_statuses(conn, asset_ids):
     return statuses
 
 
+def finecut_clip_statuses(conn, asset_ids):
+    """Summarize the latest finecut session status for a batch of imported assets."""
+    if not asset_ids:
+        return {}
+    from ..finecut.service import can_handoff
+
+    active_states = ",".join(f"'{state}'" for state in ACTIVE_PROJECT_TASK_STATES)
+    rows = conn.execute(f"""
+        WITH assets AS (
+            SELECT value AS id FROM json_each(?)
+        ), ranked AS (
+            SELECT j.id AS job_id,
+                   j.state,
+                   j.error,
+                   j.result,
+                   json_extract(j.payload,'$.asset_id') AS asset_id,
+                   json_extract(j.payload,'$.request.session') AS session_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY json_extract(j.payload,'$.asset_id')
+                       ORDER BY (j.state IN ({active_states})) DESC, j.created DESC, j.id DESC
+                   ) AS rn
+            FROM jobs j
+            JOIN assets a ON a.id = json_extract(j.payload,'$.asset_id')
+            WHERE j.kind = 'finecut'
+        )
+        SELECT asset_id, job_id, session_id, state, error, result FROM ranked WHERE rn = 1
+    """, (json.dumps(sorted(asset_ids)),)).fetchall()
+    if not rows:
+        return {}
+    session_ids = [r["session_id"] for r in rows if r["session_id"]]
+    ver_rows = conn.execute(
+        "SELECT body FROM objects WHERE kind='finecut' AND json_extract(body,'$.session') IN "
+        "(SELECT value FROM json_each(?)) ORDER BY created DESC",
+        (json.dumps(session_ids),),
+    ).fetchall() if session_ids else []
+    version_counts: dict[str, int] = {}
+    approved_counts: dict[str, int] = {}
+    pending_jobs: set[str] = set()
+    for vr in ver_rows:
+        item = json.loads(vr["body"])
+        sid = item.get("session")
+        if not sid:
+            continue
+        version_counts[sid] = version_counts.get(sid, 0) + 1
+        if can_handoff(item):
+            approved_counts[sid] = approved_counts.get(sid, 0) + 1
+        elif item.get("job"):
+            pending_jobs.add(item["job"])
+
+    progress_keys = [f"finecut-progress:{r['job_id']}" for r in rows]
+    progress_map: dict[str, dict] = {}
+    if progress_keys:
+        for prow in conn.execute(
+            "SELECT key, body FROM cache WHERE key IN (SELECT value FROM json_each(?))",
+            (json.dumps(progress_keys),),
+        ).fetchall():
+            try:
+                progress_map[prow["key"]] = json.loads(prow["body"])
+            except (TypeError, ValueError):
+                pass
+
+    result = {}
+    for row in rows:
+        sid = row["session_id"] or ""
+        jid = row["job_id"]
+        history = progress_map.get(f"finecut-progress:{jid}") or {}
+        res_question = ""
+        if row["result"]:
+            try:
+                parsed_res = json.loads(row["result"])
+                if isinstance(parsed_res, dict) and parsed_res.get("question"):
+                    res_question = str(parsed_res["question"])
+            except (TypeError, ValueError):
+                pass
+        result[row["asset_id"]] = {
+            "session_id": sid,
+            "job_id": jid,
+            "state": row["state"],
+            "has_question": bool(history.get("question") or res_question) or jid in pending_jobs,
+            "approved_count": approved_counts.get(sid, 0),
+            "version_count": version_counts.get(sid, 0),
+            "error": row["error"] or "",
+        }
+    return result
+
+
 def save_draft(store, asset_id, draft):
     store.get("asset", asset_id)
     data = {"id": asset_id, "draft": draft.model_dump()}
@@ -484,6 +574,11 @@ def delete_project(store, asset_id, data_dir):
                                  "ORDER BY revision DESC LIMIT 1", (asset_id,)).fetchone()
         if asset_row is None:
             raise KeyError(asset_id)
+        if conn.execute("""SELECT 1 FROM jobs j, json_each(j.payload,'$.request.sources') s
+                            WHERE j.kind='finecut' AND json_extract(s.value,'$.id')=?
+                            AND j.state IN ('queued','running','pause_requested','paused','cancel_requested')
+                            LIMIT 1""", (asset_id,)).fetchone():
+            raise ValueError("精剪任务仍在使用该视频，请完成或取消任务后再删除")
         asset = json.loads(asset_row[0])
         plan_rows = conn.execute(LATEST + "SELECT id,body FROM source_plans WHERE asset_id=?", (asset_id,)).fetchall()
         plan_ids = [row[0] for row in plan_rows]

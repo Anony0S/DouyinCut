@@ -4,18 +4,48 @@ import { api, type JobSummary } from '../api'
 import { jobsApi } from '../services/jobs'
 import { errorMessage } from '../error-message'
 
+export type SettingsSectionId =
+  | 'appearance'
+  | 'window'
+  | 'jianying'
+  | 'storage'
+  | 'text'
+  | 'cover'
+  | 'asr'
+  | 'finecut'
+  | 'oss'
+  | 'douyin'
+  | 'product-platform'
+  | 'update'
+  | 'about'
+
+export type SettingsPlatformId = 'xingdou' | 'daduoduo' | 'xingdongli'
+
 export const useSessionStore = defineStore('session', () => {
   const connected = ref(false), busy = ref(false), navigating = ref(false)
   const activeJobs = ref(0), attentionJobs = ref(0), liveClipsActive = ref(0), liveClipsAttention = ref(0)
   const activityRevision = ref(0)
   const recordingTarget = ref<{ id: string; sessionId: string } | null>(null)
+  const finecutHandoff = ref<{ assetId?: string; importJobId?: string; productName?: string } | null>(null)
   const settingsTarget = ref<'storage' | 'update' | null>(null)
+  const settingsModalOpen = ref(false)
+  const settingsSection = ref<SettingsSectionId>('appearance')
+  const settingsPlatform = ref<SettingsPlatformId | null>(null)
+  const hasUpdateAvailable = ref(false)
   const error = ref(''), errorRevision = ref(0), message = ref(''), pendingImportId = ref('')
   let connecting: Promise<void> | undefined
   async function connect() {
     if (connected.value) return
     if (!connecting) connecting = api('/auth', 'POST').then(() => { connected.value = true }).finally(() => { connecting = undefined })
     await connecting
+  }
+  function openSettings(section?: SettingsSectionId, platform?: SettingsPlatformId | null) {
+    if (section) settingsSection.value = section
+    if (platform !== undefined) settingsPlatform.value = platform
+    settingsModalOpen.value = true
+  }
+  function closeSettings() {
+    settingsModalOpen.value = false
   }
   function report(cause: unknown) { error.value = errorMessage(cause); errorRevision.value++ }
   async function act(action: () => Promise<unknown>) {
@@ -39,7 +69,9 @@ export const useSessionStore = defineStore('session', () => {
   }
   return {
     connected, busy, navigating, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention,
-    activityRevision, recordingTarget, settingsTarget,
+    activityRevision, recordingTarget, finecutHandoff, settingsTarget,
+    settingsModalOpen, settingsSection, settingsPlatform, hasUpdateAvailable,
+    openSettings, closeSettings,
     error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary, applySummary,
   }
 })

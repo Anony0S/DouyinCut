@@ -341,6 +341,29 @@ function verifyFormattingHelper() {
     formatTitleSuggestionFullText({ title: '无话题标题', hashtags: [] }),
     '无话题标题',
   )
+  assert.equal(
+    formatTitleSuggestionFullText({
+      title: '白色收腰羽绒服实拍',
+      body: '170 实穿 2 码，可拆大毛领细节全展示。',
+      hashtags: ['#雪山物语', '显瘦穿搭'],
+    }),
+    '白色收腰羽绒服实拍\n170 实穿 2 码，可拆大毛领细节全展示。\n#雪山物语 #显瘦穿搭',
+  )
+  const { rangeValue, revisionBrief, blank } = load('services/finecut.ts')
+  const src = { id: 'a', start: 0, end: 5000 }
+  assert.equal(rangeValue(src, 'start', Number.NaN, 8_000_000), null)
+  assert.equal(rangeValue(src, 'end', 0.2, 8_000_000), null)
+  assert.equal(rangeValue(src, 'end', 9, 8_000_000), null)
+  assert.equal(rangeValue(src, 'start', 1.25, 8_000_000), 1250)
+  const parent = { ...blank(), product: '外套', sources: [src], music: 'pulse', track: 't1' }
+  const composite = revisionBrief(parent, 'v1', 1200, 'position', 'keep', ' 把这里画面换掉，顺便不要配乐 ')
+  assert.equal(composite.target, 'position')
+  assert.equal(composite.music, 'keep')
+  assert.equal(composite.track, 't1')
+  assert.equal(composite.instructions, '把这里画面换掉，顺便不要配乐')
+  const subOnly = revisionBrief(parent, 'v1', 1200, 'subtitle', 'keep', '把所有字幕往上移')
+  assert.equal(subOnly.target, 'subtitle')
+  assert.equal(subOnly.music, 'keep')
 }
 
 async function verifyAssistantSidebar() {
@@ -582,6 +605,12 @@ async function verifyMainPublishList() {
     data.accounts = []
     data.folders = []
     data.videos = []
+    data.finecut_issues = [{ session: 's1', version: 'v1', product: '羊毛大衣', revision: 2, angle: '垂感实拍' }]
+    await click(button(root, '刷新扫描'))
+    assert.ok(text(root).includes('视频或封面缺失、内容不符'))
+    assert.ok(text(root).includes('缺少审片或本机核验记录'))
+    assert.ok(text(root).includes('查看原版本'))
+    data.finecut_issues = []
     await click(button(root, '刷新扫描'))
     assert.ok(text(root).includes('准备好第一条成片'))
     await click(button(root, '添加账号'))

@@ -139,6 +139,23 @@ def clear_shutdown():
     _SHUTDOWN.clear()
 
 
+def _oss_error_reason(exc: BaseException) -> str:
+    """Return a bounded exception class chain without raw error messages, URLs, or credentials."""
+    names: list[str] = []
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen and len(names) < 3:
+        seen.add(id(cur))
+        name = type(cur).__name__
+        if re.fullmatch(r"[A-Za-z0-9_]{1,80}", name) and (not names or names[-1] != name):
+            names.append(name)
+        nxt = getattr(cur, "exception", None)
+        if not isinstance(nxt, BaseException):
+            nxt = cur.__cause__ if isinstance(cur.__cause__, BaseException) else None
+        cur = nxt
+    return ": ".join(names) if names else "RequestError"
+
+
 def _network_child(pipe, kind, args, kwargs):
     try:
         if kind in {"asr", "planner", "model_test"}:
@@ -161,7 +178,7 @@ def _network_child(pipe, kind, args, kwargs):
             code = getattr(exc, "code", None)
             status = getattr(exc, "status", None)
             details = {"stage": "oss_upload", "error_source": "transport",
-                       "reason": type(exc).__name__, "response_body": None}
+                       "reason": _oss_error_reason(exc), "response_body": None}
             if isinstance(status, int) and 100 <= status <= 599:
                 details["http_status"] = status
                 details["error_source"] = "http_response"
@@ -220,6 +237,8 @@ def interruptible_network_call(kind, args, *, store=None, operation_id=None, cac
                 if message[0] == "ok":
                     body = None
                     if kind == "asr":
+                        body = {"status": "response_received", "response": cached_audio_response(message[1], args[3])}
+                    elif kind == "planner" and cache_key:
                         body = {"status": "response_received", "response": cached_audio_response(message[1], args[3])}
                     elif kind == "upload":
                         config, object_id = args[1], args[2]
@@ -438,14 +457,49 @@ def _test_oss_request(config: CloudConfig, object_id: str, access_key_id: str, a
     return True
 
 
+OSS_UPLOAD_CONNECT_TIMEOUT = 30
+OSS_UPLOAD_RETRY_DELAYS = (0.6, 1.5, 3.0)
+_OSS_RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _is_retryable_oss_error(exc: BaseException, oss2_mod) -> bool:
+    if isinstance(exc, oss2_mod.exceptions.RequestError):
+        return True
+    if isinstance(exc, oss2_mod.exceptions.ServerError):
+        return getattr(exc, "status", None) in _OSS_RETRYABLE_STATUSES
+    return False
+
+
 def _upload_audio_request(audio: Path, config: CloudConfig, object_id: str, access_key_id: str,
                          access_key_secret: str) -> str:
     import oss2
     auth = oss2.Auth(access_key_id, access_key_secret)
-    bucket = oss2.Bucket(auth, config.oss_endpoint, config.oss_bucket)
     key = f"douyincut/audio/{object_id}.wav"
-    bucket.put_object_from_file(key, str(audio))
-    return bucket.sign_url("GET", key, 24 * 3600)
+    total_attempts = len(OSS_UPLOAD_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        # Fresh session per attempt so a dropped/corrupted TLS socket is never reused on retry.
+        oss_session = oss2.Session()
+        try:
+            bucket = oss2.Bucket(
+                auth,
+                config.oss_endpoint,
+                config.oss_bucket,
+                session=oss_session,
+                connect_timeout=OSS_UPLOAD_CONNECT_TIMEOUT,
+            )
+            bucket.put_object_from_file(key, str(audio))
+            return bucket.sign_url("GET", key, 24 * 3600)
+        except Exception as exc:
+            if attempt + 1 < total_attempts and _is_retryable_oss_error(exc, oss2):
+                time.sleep(OSS_UPLOAD_RETRY_DELAYS[attempt])
+                continue
+            raise
+        finally:
+            try:
+                oss_session.session.close()
+            except Exception:
+                pass
+    raise RuntimeError("OSS upload loop exited unexpectedly")
 
 
 def _signed_audio_url(config: CloudConfig, object_id: str, access_key_id: str, access_key_secret: str) -> str:
@@ -865,7 +919,8 @@ def audio_segments(response, asset_id: str, start_us: int, end_us: int) -> list[
 
 def transcribe(asset, config, settings, store, workdir, checkpoint, progress=None, *, require_sentence_timing=False,
                refresh_scope: str | None = None, job_id: str | None = None,
-               max_concurrency: int | None = None):
+               max_concurrency: int | None = None, source_range: tuple[int, int] | None = None,
+               on_chunk=None, finish_inflight=False):
     key = asr_api_key(config)
     metrics = current_performance()
     configured_concurrency = getattr(config, "asr_concurrency", ASR_CHUNK_CONCURRENCY)
@@ -873,7 +928,10 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
     audio_start_us = (probe_stream_timing(Path(asset.path), settings)["audio_start_us"]
                       if Path(asset.path).is_file() else getattr(asset, "audio_start_us", 0))
     endpoint_hash = hashlib.sha256(config.asr_url.encode()).hexdigest()
-    total = (asset.duration_us + ASR_CHUNK_US - 1) // ASR_CHUNK_US
+    first, last = source_range or (0, asset.duration_us)
+    if not 0 <= first < last <= asset.duration_us:
+        raise ValueError("无效的语音识别范围")
+    total = (last - first + ASR_CHUNK_US - 1) // ASR_CHUNK_US
     if total <= 0:
         return []
 
@@ -923,8 +981,8 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
 
     # Pre-scan cache and anti-resubmission state before launching any workers so cached
     # chunks do not occupy concurrency slots and submitting/invalid cached states fail fast.
-    for index, start in enumerate(range(0, asset.duration_us, ASR_CHUNK_US)):
-        end = min(start + ASR_CHUNK_US, asset.duration_us)
+    for index, start in enumerate(range(first, last, ASR_CHUNK_US)):
+        end = min(start + ASR_CHUNK_US, last)
         if end - start < ASR_MIN_CHUNK_US:
             # Ignore ffprobe rounding noise at the end of a file instead of
             # producing and uploading a header-only WAV.
@@ -951,12 +1009,16 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                 cached_write(cache_key, state)
             validate_chunk_segments(chunk_segments, state, cache_key)
             metrics.cache("asr", True)
+            if on_chunk:
+                on_chunk(start, end, True, state["response"])
             results[index] = chunk_segments
             has_verified_chunk = True
             report_progress()
             continue
         if state and state.get("status") == "submitting":
             checkpoint()
+            if job_id and finish_inflight:
+                store.remember_blocker(job_id, cache_key, state)
             raise ProviderError(f"Qwen 语音片段 {index + 1} 的请求结果不确定，停止自动重提以避免重复计费；请核查该模型请求记录",
                                 state.get("error_detail"))
         metrics.cache("asr", False)
@@ -985,6 +1047,10 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     raise
 
         def asr_checkpoint():
+            if finish_inflight and operation_id:
+                if store.interruptible_operation(operation_id):
+                    raise ExitInterrupted("显式退出中断语音识别")
+                return
             chunk_checkpoint(abort_on_any=False)
 
         try:
@@ -1033,6 +1099,8 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     store.cache(cache_key, submitting)
 
             try:
+                if on_chunk:
+                    on_chunk(start, end, False, None)
                 args = ("POST", config.asr_url, qwen_audio_payload(config.asr_model, file_url), key)
                 with metrics.measure("asr_wait"):
                     if operation_id:
@@ -1044,6 +1112,8 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     else:
                         response = cloud_json(*args, sse=False, operation="asr",
                                               timeout_seconds=config.asr_timeout_seconds)
+                if on_chunk:
+                    on_chunk(start, end, False, response)
             except ProviderHTTPError as exc:
                 if exc.status_code in ASR_REJECTED_HTTP_STATUSES:
                     rejection = {"status": "rejected", "http_status": exc.status_code}
@@ -1060,6 +1130,9 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     store.cache(cache_key, updated)
                     if refresh_scope:
                         store.cache(base_key, updated)
+                if job_id and finish_inflight:
+                    store.remember_blocker(job_id, cache_key, updated)
+                    raise ProviderError("语音请求结果不确定，请核查云端记录", exc.details) from None
                 raise
             except ProviderError as exc:
                 with store_lock:
@@ -1067,6 +1140,9 @@ def transcribe(asset, config, settings, store, workdir, checkpoint, progress=Non
                     store.cache(cache_key, updated)
                     if refresh_scope:
                         store.cache(base_key, updated)
+                if job_id and finish_inflight:
+                    store.remember_blocker(job_id, cache_key, updated)
+                    raise ProviderError("语音请求结果不确定，请核查云端记录", exc.details) from None
                 raise
 
             try:

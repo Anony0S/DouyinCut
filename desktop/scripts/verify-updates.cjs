@@ -154,7 +154,7 @@ async function verifyExitCoordination() {
   let monitors = [], summaryError = false, nativeError = false, monitorReads = 0
   const native = [], reports = []
   let sizeMatches = true
-  const session = vue.reactive({ busy: false, connected: true, activeJobs: 0, error: '', errorRevision: 0, message: '', report: cause => reports.push(String(cause)) })
+  const session = vue.reactive({ busy: false, connected: true, activeJobs: 0, settingsModalOpen: false, hasUpdateAvailable: false, openSettings() { this.settingsModalOpen = true }, closeSettings() { this.settingsModalOpen = false }, error: '', errorRevision: 0, message: '', report: cause => reports.push(String(cause)) })
   const project = vue.reactive({ savedDraft: '', planDirty: false, assetId: null, currentDraft: () => ({}) })
   const mocks = {
     pinia: { storeToRefs: vue.toRefs },
@@ -169,6 +169,7 @@ async function verifyExitCoordination() {
     './window-preferences': { matchesMainWindowSize: async () => sizeMatches },
     './components/WindowTitlebar.vue': { default: empty },
     './components/ActivityIsland.vue': { default: empty },
+    './components/UnifiedSettingsModal.vue': { default: empty },
     './appearance': { activityPreferences: vue.ref({ enabled: true }), appearanceReady: vue.ref(true) },
     './exit-guards': { hasUnsavedChanges: () => false },
     './services/jobs': { jobsApi: { summary: async () => { if (summaryError) throw new Error('summary unavailable'); return { active: 125 } }, list: async () => [] } },
@@ -199,11 +200,16 @@ async function verifyExitCoordination() {
   assert.ok(labels.every(label => !label.props['aria-hidden']))
   sidebarToggle().props.onClick(); await settle()
   assert.equal(sidebarToggle().props['aria-expanded'], false)
-  assert.deepEqual(tooltipLabels(), ['直播监控', '素材与粗剪', '视频项目', '抖音发布', '云端设置', '本地设置', '运行日志'])
+  assert.deepEqual(tooltipLabels(), ['直播监控', '智能粗剪', '智能精剪', '视频项目', '抖音发布', '运行日志', '设置'])
   assert.ok(labels.every((label, index) => label === captions()[index] && label.props['aria-hidden']),
     'Collapsing keeps the same label nodes for the fade transition')
-  const workspaceLink = all(mounted.root, el => el.props['aria-label'] === '素材与粗剪')[0]
-  assert.equal(workspaceLink.props.disabled, true)
+  const workspaceLink = all(mounted.root, el => el.props['aria-label'] === '智能粗剪')[0]
+  assert.equal(workspaceLink.props.disabled, false)
+  const settingsBtn = all(mounted.root, el => el.props['aria-label'] === '设置')[0]
+  assert.ok(settingsBtn, 'Collapsed sidebar exposes 设置 button in footer')
+  settingsBtn.props.onClick(); await settle()
+  assert.equal(session.settingsModalOpen, true)
+  session.settingsModalOpen = false; await settle()
   sidebarToggle().props.onClick(); await settle()
   assert.equal(sidebarToggle().props['aria-expanded'], true)
   const expanded = () => sidebarToggle().props['aria-expanded']

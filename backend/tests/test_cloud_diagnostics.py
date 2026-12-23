@@ -76,6 +76,80 @@ class CloudDiagnosticsTests(unittest.TestCase):
         self.assertEqual(pipe.value[2]["reason"], "RuntimeError")
         self.assertNotIn("secret", str(pipe.value))
 
+    def test_upload_child_includes_safe_inner_exception_type(self):
+        import oss2
+
+        class Pipe:
+            def send(self, value):
+                self.value = value
+            def close(self):
+                pass
+
+        pipe = Pipe()
+        inner = ConnectionResetError("secret https://host/?signature=secret")
+        err = oss2.exceptions.RequestError(inner)
+        with patch("app.ai.providers._upload_audio_request", side_effect=err):
+            _network_child(pipe, "upload", (), {})
+        self.assertEqual(pipe.value[2]["reason"], "RequestError: ConnectionResetError")
+        self.assertNotIn("secret", str(pipe.value))
+
+    def test_upload_retries_transient_request_error_and_succeeds(self):
+        import oss2
+        from app.ai.providers import _upload_audio_request
+
+        audio = Path(self.temp.name) / "retry.wav"
+        audio.write_bytes(b"audio bytes")
+        config = CloudConfig(oss_endpoint="https://oss-cn-test.aliyuncs.com", oss_bucket="test-bucket")
+        calls = 0
+
+        class FakeBucket:
+            def __init__(self, *_args, **kwargs):
+                self.session = kwargs.get("session")
+                self.connect_timeout = kwargs.get("connect_timeout")
+
+            def put_object_from_file(self, _key, _path):
+                nonlocal calls
+                calls += 1
+                if calls < 3:
+                    raise oss2.exceptions.RequestError(ConnectionResetError("transient"))
+
+            def sign_url(self, _method, key, _expires):
+                return f"https://oss-cn-test.aliyuncs.com/{key}?Signature=ok"
+
+        with patch("oss2.Bucket", FakeBucket), \
+                patch("app.ai.providers.OSS_UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0)), \
+                patch("app.ai.providers.time.sleep") as mock_sleep:
+            url = _upload_audio_request(audio, config, "obj1", "id", "secret")
+        self.assertEqual(calls, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        self.assertIn("douyincut/audio/obj1.wav", url)
+
+    def test_upload_does_not_retry_client_403_error(self):
+        import oss2
+        from app.ai.providers import _upload_audio_request
+
+        audio = Path(self.temp.name) / "forbidden.wav"
+        audio.write_bytes(b"audio bytes")
+        config = CloudConfig(oss_endpoint="https://oss-cn-test.aliyuncs.com", oss_bucket="test-bucket")
+        calls = 0
+
+        class FakeBucket:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def put_object_from_file(self, _key, _path):
+                nonlocal calls
+                calls += 1
+                raise oss2.exceptions.ServerError(403, {}, b"", {"Code": "AccessDenied"})
+
+        with patch("oss2.Bucket", FakeBucket), \
+                patch("app.ai.providers.OSS_UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0)), \
+                patch("app.ai.providers.time.sleep") as mock_sleep:
+            with self.assertRaises(oss2.exceptions.ServerError):
+                _upload_audio_request(audio, config, "obj2", "id", "secret")
+        self.assertEqual(calls, 1)
+        mock_sleep.assert_not_called()
+
     def test_upload_preserves_safe_process_diagnostics(self):
         config = CloudConfig(oss_endpoint="https://oss-cn-test.aliyuncs.com", oss_bucket="test-bucket")
         details = {"stage": "process_exit", "reason": "exit code: 1", "response_body": None}

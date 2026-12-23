@@ -19,6 +19,7 @@ const api=async(url,method='GET',body)=>{
     const query=new URLSearchParams(url.split('?')[1]),page=Number(query.get('page'))
     return {items:[],total:43,page:Math.min(page,3),page_size:20,pages:3}
   }
+  if(url==='/finecut') return []
   if(url==='/jobs') return []
   if(url.startsWith('/projects/')) {
     const id=url.split('/').at(-1)
@@ -157,6 +158,14 @@ async function verify() {
   const env=environment(),{router,project,list,session,workspace,loaded}=env
   await router.push('/');await router.isReady()
   assert.equal(router.currentRoute.value.name,'live-monitoring','Startup opens live monitoring')
+  const requestsBeforeEmptyEditor = requests.length
+  await workspace.goEditor()
+  assert.equal(router.currentRoute.value.name,'workspace','Sidebar editor entry opens workspace even without an active project')
+  assert.equal(router.currentRoute.value.fullPath,'/projects/edit')
+  assert.equal(project.assetId,'')
+  await workspace.refresh()
+  assert.ok(!requests.slice(requestsBeforeEmptyEditor).some(r=>r.url.startsWith('/projects/')),
+    'Opening or refreshing empty workspace must not request /projects/:id')
   await router.push('/projects?page=2&search=奶黄&status=completed');await router.isReady()
   assert.equal(session.connected,true)
   await workspace.refresh()
@@ -217,6 +226,13 @@ async function verify() {
   await router.push('/projects/missing/edit')
   assert.equal(router.currentRoute.value.fullPath,'/projects/b/edit')
   assert.equal(project.assetId,'b')
+  await workspace.go('live-monitoring')
+  await workspace.goEditor()
+  assert.equal(router.currentRoute.value.fullPath,'/projects/b/edit','goEditor reopens the active project when one is loaded')
+  await workspace.goProjects()
+  project.clear()
+  await workspace.goEditor()
+  assert.equal(router.currentRoute.value.fullPath,'/projects/edit','Clearing active project makes goEditor open the empty workspace')
   // A new Pinia/router pair simulates refreshing a bookmarked project URL.
   const reopened=environment()
   await reopened.router.push('/projects/a/edit')
@@ -237,4 +253,104 @@ async function verify() {
   assert.ok(!requests.some(r=>['/assets','/plans','/candidates','/exports'].includes(r.url)))
   console.log('Router/Pinia checks passed: deep links, query/history restore, draft/save guards, cancellation, isolation and no cloud submission.')
 }
-verify().then(verifyEvents).catch(error=>{console.error(error);process.exitCode=1})
+async function verifyProjectsUnifiedLoading() {
+  let releaseFinecut
+  let finecutFail = false
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const env = environment(async (url, ...args) => {
+    if (url.startsWith('/projects?')) {
+      return {
+        items: [{ id: 'p1', name: '粗剪项目.mp4', product_name: '粗剪商品', updated_at: 100, created_at: 100, status: 'completed', output_duration_us: 30e6 }],
+        total: 1, page: 1, page_size: 24, pages: 1,
+        status_counts: { all: 1, processing: 0, attention: 0, paused: 0, failed: 0, pending: 0, completed: 1, cancelled: 0 },
+        pending_imports: [],
+      }
+    }
+    if (url === '/finecut') {
+      if (finecutFail) throw new Error('finecut transient error')
+      await new Promise(resolve => { releaseFinecut = resolve })
+      return [{ id: 'f1', product: '精剪商品', created: 200, updated: 200, state: 'succeeded' }]
+    }
+    return api(url, ...args)
+  })
+  const { router, workspace, list, session } = env
+  await router.push('/projects')
+  assert.equal(session.connected, true)
+  const loadingPromise = workspace.refreshProjects({ page: 1, search: '', status: 'all', sort: 'created' })
+  // Must enter loading synchronously when already connected to avoid an empty-state flash.
+  assert.equal(list.loading, true, 'refreshProjects sets loading synchronously once connected')
+  await settle()
+  // Roughcut /projects has already resolved, but /finecut is still pending: neither should leak early.
+  assert.equal(list.projectPage.items.length, 0, 'Roughcut projects must wait for finecut sessions before first commit')
+  assert.equal(list.finecutSessions.length, 0)
+  assert.equal(list.loading, true)
+  releaseFinecut()
+  await loadingPromise
+  assert.equal(list.loading, false)
+  assert.equal(list.projectPage.items.length, 1, 'Roughcut projects commit once both endpoints resolve')
+  assert.equal(list.finecutSessions.length, 1, 'Finecut sessions persist in projects store alongside roughcut projects')
+  assert.equal(list.finecutSessions[0].id, 'f1')
+  // Transient finecut failure during a subsequent refresh must preserve cached finecut sessions.
+  finecutFail = true
+  await workspace.refreshProjects({ page: 1, search: '', status: 'all', sort: 'created' }, true)
+  assert.equal(list.finecutSessions.length, 1, 'Cached finecut sessions are preserved on transient refresh error')
+  console.log('Projects unified loading checks passed: atomic commit, synchronous loading and cached finecut retention.')
+}
+async function verifyKeepAliveWithPersistentVideoRoutes() {
+  const vue = require('vue')
+  const { createRouter, createMemoryHistory, RouterView, useRoute } = require('vue-router')
+  const node = type => ({ type, children: [], parent: null, props: {} })
+  const renderer = vue.createRenderer({
+    createElement: t => node(t),
+    createText: t => ({ type: '#text', text: t, parent: null }),
+    createComment: t => ({ type: '#comment', text: t, parent: null }),
+    setText: (n, t) => { n.text = t },
+    setElementText: (n, t) => { n.children = [{ type: '#text', text: t, parent: n }] },
+    insert: (el, p, anchor) => {
+      if (el.parent) el.parent.children = el.parent.children.filter(c => c !== el)
+      el.parent = p
+      const i = anchor ? p.children.indexOf(anchor) : -1
+      if (i >= 0) p.children.splice(i, 0, el); else p.children.push(el)
+    },
+    remove: el => { if (el.parent) { el.parent.children = el.parent.children.filter(c => c !== el); el.parent = null } },
+    parentNode: el => el.parent,
+    nextSibling: el => { if (!el.parent) return null; const i = el.parent.children.indexOf(el); return el.parent.children[i + 1] || null },
+    patchProp: () => {},
+  })
+  const Live = vue.defineComponent({ name: 'LiveMonitoringView', render: () => vue.h('div', 'live') })
+  const Logs = vue.defineComponent({ name: 'LogsView', render: () => vue.h('div', 'logs') })
+  const Finecut = vue.defineComponent({ name: 'FinecutView', render: () => vue.h('div', 'finecut') })
+  const EmptyRouteView = vue.defineComponent({ name: 'EmptyRouteView', render: () => null })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/live-monitoring', name: 'live-monitoring', component: Live },
+      { path: '/finecut', name: 'finecut', component: Finecut },
+      { path: '/logs', name: 'logs', component: Logs },
+    ],
+  })
+  await router.push('/live-monitoring')
+  await router.isReady()
+  const Shell = vue.defineComponent({
+    setup() {
+      const route = useRoute()
+      return () => vue.h(RouterView, null, {
+        default: ({ Component }) => vue.h(vue.KeepAlive, { include: 'LiveMonitoringView,LogsView' }, {
+          default: () => vue.h(route.name === 'finecut' ? EmptyRouteView : Component),
+        }),
+      })
+    },
+  })
+  const errors = []
+  const app = renderer.createApp(Shell)
+  app.config.errorHandler = err => errors.push(err)
+  app.use(router).mount(node('root'))
+  for (const target of ['/finecut', '/logs', '/finecut', '/live-monitoring', '/logs', '/live-monitoring']) {
+    await router.push(target)
+    await vue.nextTick()
+  }
+  assert.deepEqual(errors, [], 'Switching between KeepAlive views and persistent video routes must not throw deactivate errors')
+  app.unmount()
+  console.log('KeepAlive + persistent video route checks passed: zero deactivate errors across transitions.')
+}
+verify().then(verifyEvents).then(verifyProjectsUnifiedLoading).then(verifyKeepAliveWithPersistentVideoRoutes).catch(error=>{console.error(error);process.exitCode=1})

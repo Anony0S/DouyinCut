@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,7 +29,7 @@ from ..core.domain import Model, new_id
 from ..core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 from ..product_platform.availability import LiveProductAvailabilityWatcher, resolve_session_period_availability
 from ..product_platform.schemas import RoomPlatformBinding
-from ..projects.service import new_project_draft, project_workflow_statuses
+from ..projects.service import finecut_clip_statuses, new_project_draft, project_workflow_statuses
 from ..work_directory import REQUIRED_COLUMNS
 from .catalog import ProductCatalogRefresher
 
@@ -56,6 +56,7 @@ class AutoRoughcutConfigError(ValueError):
 
 class LiveProductClipImportRequest(Model):
     auto_roughcut: bool = False
+    auto_finecut: bool = False
 
 
 class LiveProductClipBatchImportRequest(Model):
@@ -443,6 +444,44 @@ class LiveStore:
                     monitor["sessions"].append(session)
         return monitors
 
+    def recording_dates(self, monitor_id: str, window_start: float, window_end: float) -> dict:
+        if window_start >= window_end:
+            raise ValueError("录制时间窗口的开始必须早于结束")
+        if window_end - window_start > 400 * 86400:
+            raise ValueError("录制日期查询范围不能超过 400 天")
+        with self.store.connection() as conn:
+            rows = conn.execute(
+                "SELECT status,started,ended FROM live_sessions "
+                "WHERE monitor_id=? AND ((started<? AND ended>?) OR (status='recording' AND started<?)) "
+                "ORDER BY started ASC",
+                (monitor_id, window_end, window_start, window_end),
+            ).fetchall()
+        if not rows:
+            return {"monitor_id": monitor_id, "dates": []}
+        now = time.time()
+        dates: list[str] = []
+        day = datetime.fromtimestamp(window_start).date()
+        while True:
+            day_start = datetime(day.year, day.month, day.day).timestamp()
+            if day_start >= window_end:
+                break
+            next_day = day + timedelta(days=1)
+            day_end = datetime(next_day.year, next_day.month, next_day.day).timestamp()
+            if day_end > window_start:
+                for row in rows:
+                    started = float(row["started"])
+                    ended = None if row["ended"] is None else float(row["ended"])
+                    if row["status"] == "recording":
+                        effective_end = max(now, started)
+                        if started < day_end and day_start <= effective_end:
+                            dates.append(day.isoformat())
+                            break
+                    elif ended is not None and started < day_end and ended > day_start:
+                        dates.append(day.isoformat())
+                        break
+            day = next_day
+        return {"monitor_id": monitor_id, "dates": dates}
+
     def recording_session(self, monitor_id: str, session_id: str):
         with self.store.connection() as conn:
             conn.execute("BEGIN")
@@ -452,12 +491,15 @@ class LiveStore:
                 return None
             detail = self._session_detail(conn, row)
             clips = detail["product_clips"]
-            statuses = project_workflow_statuses(
-                conn, {clip["asset_id"] for clip in clips if clip["status"] == "imported" and clip["asset_id"]},
-            )
+            imported_asset_ids = {clip["asset_id"] for clip in clips if clip["status"] == "imported" and clip["asset_id"]}
+            statuses = project_workflow_statuses(conn, imported_asset_ids)
+            fc_statuses = finecut_clip_statuses(conn, imported_asset_ids)
             for clip in clips:
                 clip["project_status"] = (
                     statuses.get(clip["asset_id"], "project_missing") if clip["status"] == "imported" else None
+                )
+                clip["finecut_status"] = (
+                    fc_statuses.get(clip["asset_id"]) if clip["status"] == "imported" and clip["asset_id"] else None
                 )
             availability = resolve_session_period_availability(conn, monitor_id, detail["product_periods"])
             for period in detail["product_periods"]:
@@ -1851,8 +1893,12 @@ class LiveStore:
         *,
         auto_roughcut: bool = False,
         auto_roughcut_snapshot: dict | None = None,
+        auto_finecut: bool = False,
+        auto_finecut_snapshot: dict | None = None,
         _require_completed: bool = False,
     ):
+        if auto_roughcut and auto_finecut:
+            raise ValueError("不能同时开启自动粗剪与智能精剪")
         snapshot = None
         if auto_roughcut:
             snapshot = (
@@ -1860,6 +1906,19 @@ class LiveStore:
                 if auto_roughcut_snapshot is not None
                 else prepare_auto_roughcut_snapshot(self.store)
             )
+        fc_snapshot = None
+        if auto_finecut:
+            from ..finecut.routes import (
+                enqueue_auto_finecut_for_asset,
+                prepare_auto_finecut_snapshot,
+                sanitize_auto_finecut_snapshot,
+            )
+            fc_snapshot = (
+                sanitize_auto_finecut_snapshot(auto_finecut_snapshot)
+                if auto_finecut_snapshot is not None
+                else prepare_auto_finecut_snapshot(self.store)
+            )
+        imported_asset_for_finecut: tuple[str, str] | None = None
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM live_segment_product_clips WHERE id=?", (clip_id,)).fetchone()
@@ -1874,34 +1933,53 @@ class LiveStore:
                 raise KeyError(clip_id)
             clip = dict(row)
             if clip["status"] == "imported":
-                if _require_completed or auto_roughcut:
-                    raise ValueError("该商品视频片段已导入")
-                return {"asset_id": clip["asset_id"], "state": "imported"}
-            if clip["status"] not in {"completed", "importing"}:
-                raise ValueError("只有已生成的商品视频片段可以导入")
-            if clip["status"] == "importing" and (_require_completed or auto_roughcut):
-                raise ValueError("该商品视频片段正在导入中")
-            if not Path(clip["path"]).is_file():
-                raise ValueError("商品视频片段文件已不存在")
-            if clip["status"] == "importing":
-                return self.store.job(clip["import_job_id"])
-            if auto_roughcut and not (clip.get("product_name") or "").strip():
-                raise ValueError("该商品片段暂无商品名称，无法自动粗剪")
-            job_id, now = new_id("job"), time.time()
-            if table == "live_cross_session_merged_clips":
-                source_monitor_id = clip["monitor_id"]
+                if auto_finecut:
+                    asset_id = clip.get("asset_id") or ""
+                    if not asset_id:
+                        raise ValueError("已导入的视频项目不存在，请重新切分或删除记录")
+                    exists = conn.execute("SELECT 1 FROM objects WHERE kind='asset' AND id=? LIMIT 1", (asset_id,)).fetchone()
+                    if exists is None:
+                        raise ValueError("已导入的视频项目不存在，请重新切分或删除记录")
+                    product_name = (clip.get("product_name") or "").strip()
+                    if not product_name:
+                        raise ValueError("该商品片段暂无商品名称，无法自动精剪")
+                    imported_asset_for_finecut = (asset_id, product_name)
+                else:
+                    if _require_completed or auto_roughcut:
+                        raise ValueError("该商品视频片段已导入")
+                    return {"asset_id": clip["asset_id"], "state": "imported"}
             else:
-                room = conn.execute("SELECT monitor_id FROM live_sessions WHERE id=?", (clip["session_id"],)).fetchone()
-                source_monitor_id = room["monitor_id"]
-            payload = {"path": clip["path"], "display_name": Path(clip["path"]).name,
-                       "live_product_clip_id": clip_id, "product_name": clip["product_name"],
-                       "source_monitor_id": source_monitor_id}
-            if auto_roughcut:
-                payload["auto_roughcut"] = True
-                payload["auto_roughcut_snapshot"] = snapshot
-            conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
-                         (job_id, "import", json.dumps(payload, ensure_ascii=False), now, now))
-            conn.execute(f"UPDATE {table} SET status='importing',import_job_id=? WHERE id=?", (job_id, clip_id))
+                if clip["status"] not in {"completed", "importing"}:
+                    raise ValueError("只有已生成的商品视频片段可以导入")
+                if clip["status"] == "importing" and (_require_completed or auto_roughcut or auto_finecut):
+                    raise ValueError("该商品视频片段正在导入中")
+                if not Path(clip["path"]).is_file():
+                    raise ValueError("商品视频片段文件已不存在")
+                if clip["status"] == "importing":
+                    return self.store.job(clip["import_job_id"])
+                if (auto_roughcut or auto_finecut) and not (clip.get("product_name") or "").strip():
+                    raise ValueError("该商品片段暂无商品名称，无法自动精剪" if auto_finecut else "该商品片段暂无商品名称，无法自动粗剪")
+                job_id, now = new_id("job"), time.time()
+                if table == "live_cross_session_merged_clips":
+                    source_monitor_id = clip["monitor_id"]
+                else:
+                    room = conn.execute("SELECT monitor_id FROM live_sessions WHERE id=?", (clip["session_id"],)).fetchone()
+                    source_monitor_id = room["monitor_id"]
+                payload = {"path": clip["path"], "display_name": Path(clip["path"]).name,
+                           "live_product_clip_id": clip_id, "product_name": clip["product_name"],
+                           "source_monitor_id": source_monitor_id}
+                if auto_roughcut:
+                    payload["auto_roughcut"] = True
+                    payload["auto_roughcut_snapshot"] = snapshot
+                if auto_finecut:
+                    payload["auto_finecut"] = True
+                    payload["auto_finecut_snapshot"] = fc_snapshot
+                conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
+                             (job_id, "import", json.dumps(payload, ensure_ascii=False), now, now))
+                conn.execute(f"UPDATE {table} SET status='importing',import_job_id=? WHERE id=?", (job_id, clip_id))
+        if imported_asset_for_finecut is not None:
+            asset_id, product_name = imported_asset_for_finecut
+            return enqueue_auto_finecut_for_asset(self.store, asset_id, product_name, fc_snapshot)
         return self.store.job(job_id)
 
     def batch_import_product_clips(

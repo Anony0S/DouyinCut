@@ -1,0 +1,776 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vue = require('vue')
+const ts = require('typescript')
+const { parse, compileScript } = require('vue/compiler-sfc')
+const { createPinia, setActivePinia } = require('pinia')
+
+const src = path.resolve(__dirname, '../src')
+const cache = new Map()
+const calls = []
+const winListeners = {}
+globalThis.window = {
+  setTimeout,
+  clearTimeout,
+  addEventListener(type, fn) { (winListeners[type] ||= []).push(fn) },
+  removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter(f => f !== fn) },
+}
+const dispatchWindowKey = key => {
+  for (const fn of [...(winListeners.keydown || [])]) fn({ key, preventDefault() {} })
+}
+
+const routeState = vue.reactive({ query: {} })
+const pushedRoutes = []
+const router = {
+  useRoute: () => routeState,
+  useRouter: () => ({ push: async target => { pushedRoutes.push(target) } }),
+  RouterLink: { setup: (_props, { slots }) => () => vue.h('a', slots.default?.()) },
+}
+const vShow = {
+  beforeMount(el, { value }) { el.hidden = !value },
+  updated(el, { value }) { el.hidden = !value },
+}
+const vModelText = {
+  beforeMount(el, { value }) { el.value = value ?? '' },
+  updated(el, { value }) { el.value = value ?? '' },
+}
+
+function load(file) {
+  file = path.resolve(src, file)
+  if (file.endsWith('.css')) return {}
+  if (cache.has(file)) return cache.get(file).exports
+  let source = fs.readFileSync(file, 'utf8')
+  if (file.endsWith('.vue')) {
+    source = compileScript(parse(source).descriptor, {
+      id: file,
+      inlineTemplate: true,
+      templateOptions: { compilerOptions: { hoistStatic: false } },
+    }).content
+  }
+  source = source.replace("import.meta.env.VITE_SESSION_TOKEN || ''", "'isolated-local-session'")
+  const module = { exports: {} }
+  cache.set(file, module)
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  new Function('require', 'module', 'exports', code)(name => {
+    if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText, vModelCheckbox: {}, vModelSelect: {}, vShow }
+    if (name === 'vue-router') return router
+    if (name.endsWith('.css')) return {}
+    if (!name.startsWith('.')) return require(name)
+    const dep = path.resolve(path.dirname(file), name)
+    return load(path.extname(dep) ? dep : dep + '.ts')
+  }, module, module.exports)
+  return module.exports
+}
+
+const node = type => ({
+  type,
+  props: {},
+  children: [],
+  parent: null,
+  text: '',
+  currentTime: 0,
+  duration: 2.5,
+  readyState: 0,
+  focus() {},
+})
+const body = node('body')
+const removeNode = el => {
+  if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1)
+  el.parent = null
+}
+const insertNode = (el, parent, anchor) => {
+  if (el.parent) removeNode(el)
+  const index = parent.children.indexOf(anchor)
+  parent.children.splice(index < 0 ? parent.children.length : index, 0, el)
+  el.parent = parent
+}
+const renderer = vue.createRenderer({
+  createElement: node,
+  createComment: node,
+  createText: text => Object.assign(node('text'), { text }),
+  setText: (el, text) => { el.text = text },
+  setElementText: (el, text) => { el.text = text },
+  patchProp: (el, key, _old, value) => { el.props[key] = value },
+  insert: insertNode,
+  remove: removeNode,
+  parentNode: el => el.parent,
+  nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1],
+  querySelector: () => body,
+  insertStaticContent(content, parent, anchor) {
+    const el = Object.assign(node('static'), { text: content })
+    insertNode(el, parent, anchor)
+    return [el, el]
+  },
+})
+
+const all = (root, pred) => [...(pred(root) ? [root] : []), ...root.children.flatMap(c => all(c, pred))]
+const text = root => root.text + root.children.map(text).join('')
+const buttonsContaining = (root, sub) => all(root, el => el.type === 'button' && text(el).includes(sub))
+const settle = async () => {
+  for (let i = 0; i < 30; i++) {
+    await Promise.resolve()
+    await vue.nextTick()
+  }
+}
+const click = async el => {
+  assert.ok(el, 'Expected button to exist')
+  assert.ok(!el.props.disabled, `Expected button "${text(el).trim()}" to be enabled`)
+  await el.props.onClick?.({ currentTarget: el, target: el, preventDefault() {}, stopPropagation() {} })
+  await settle()
+}
+const deferred = () => {
+  let resolve
+  const promise = new Promise(r => { resolve = r })
+  return { promise, resolve }
+}
+
+let respond
+globalThis.fetch = async (url, init = {}) => {
+  const method = (init.method || 'GET').toUpperCase()
+  calls.push({ method, url: String(url), body: init.body })
+  const payload = await respond(method, String(url), init.body)
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  }
+}
+
+async function run() {
+  // 1. Pure service helpers
+  const svc = load('services/finecut.ts')
+  const scenes = [
+    { duration: 1000, panels: [{ source: 0, start: 0 }], voice: { source: 0, start: 0 }, caption: '开场', evidence: '实拍' },
+    { duration: 1500, panels: [{ source: 0, start: 1000 }], voice: null, caption: '补镜', evidence: '细节' },
+  ]
+  const tl = svc.sceneTimeline(scenes)
+  assert.equal(tl[0].start, 0)
+  assert.equal(tl[0].end, 1000)
+  assert.equal(tl[1].start, 1000)
+  assert.equal(tl[1].end, 2500)
+  assert.equal(svc.activeSceneAt(scenes, 1200).index, 1)
+
+  const v1 = {
+    id: 'v1', work: 'w1', job: 'j1', revision: 1, base: '', position: 0, moved: false, duration: 2500, approved: true, product: '马甲', reviews: [], video: '', cover: '',
+    cut: {
+      angle: '工艺',
+      title: 'T1',
+      publish_title: '白色收腰羽绒服实拍上身，显瘦不臃肿',
+      publish_body: '170 实穿 2 码，可拆卸大毛领与窄绗缝实拍细节。',
+      hashtags: ['#雪山物语', '#显瘦羽绒服', '#冬季穿搭'],
+      music: 'pulse',
+      changes: '首版',
+      alternatives: [],
+      cover: { title: 'C1', headline: '白色羽绒服', brand_kicker: '雪山物语', subheadline: '收腰也能叠穿？', caption_note: '170cm 实穿 2 码' },
+      scenes,
+    },
+  }
+  const v2 = {
+    ...v1,
+    id: 'v2',
+    revision: 2,
+    base: 'v1',
+    approved: false,
+    repair_stop_reason: 'media_unreadable',
+    reviews: [{
+      verdict: '待确认',
+      summary: '未收到可播放的混音成片，封面存在促销文字',
+      can_inspect_video: false,
+      can_inspect_audio: false,
+      findings: [
+        { level: '必须修复', where: '独立封面顶部', observation: '残留促销文字', remedy: '更换无促销挂件的实拍封面' },
+        { level: '必须修复', where: '00:00–00:30 主视频', observation: '没有可播放的混音成片', remedy: '补交混音成片后核实' },
+      ],
+    }],
+    cut: { ...v1.cut, changes: '二版', cover: { title: 'C2' } },
+  }
+  const v3 = { ...v1, id: 'v3', revision: 3, base: 'v1', position: 1200, approved: true, cut: { ...v1.cut, changes: '基于V1改封面', cover: { title: 'C3' } } }
+  assert.equal(svc.compareBaseVersion([v1, v2, v3], v3)?.id, 'v1', 'V3 branched from V1 must compare against V1')
+  assert.equal(svc.reviewDiagnosis(v2).kind, 'media_unreadable', 'Unreadable video/audio must diagnose media_unreadable')
+  const held = { ...v2, evidence_gap: '贴纸与口播不一致' }
+  assert.equal(svc.reviewDiagnosis(held).kind, 'needs_confirmation')
+  assert.match(svc.reviewDiagnosis(held).detail, /贴纸与口播不一致/)
+  assert.equal(svc.reviewRepairDraft(held).scope, 'all')
+  assert.equal(svc.reviewRepairDraft(held).text, '')
+  const legacyUnreadable = { ...v2, repair_stop_reason: undefined, reviews: [{ ...v2.reviews[0], can_inspect_video: undefined, can_inspect_audio: undefined }] }
+  assert.equal(svc.reviewDiagnosis(legacyUnreadable).kind, 'media_unreadable', 'Legacy 待确认 review mentioning 未收到可播放 must also diagnose media_unreadable')
+  const repairDraft = svc.reviewRepairDraft(v2)
+  assert.equal(repairDraft.scope, 'review')
+  assert.ok(!repairDraft.text.includes('更换无促销挂件的实拍封面'))
+  assert.equal(svc.rangeValue({ id: 'a', start: 0, end: 5000 }, 'end', Number.NaN, 10_000_000), null)
+  assert.equal(svc.rangeValue({ id: 'a', start: 0, end: 5000 }, 'end', 0.2, 10_000_000), null)
+  assert.equal(svc.rangeValue({ id: 'a', start: 0, end: 5000 }, 'end', 4.5, 10_000_000), 4500)
+  assert.equal(svc.revisionBrief(svc.blank(), 'v1', 1200, 'position', 'pulse', '这里换画面顺便不要配乐').target, 'position')
+  assert.equal(svc.revisionBrief(svc.blank(), 'v1', 1200, 'subtitle', 'pulse', '改第二镜字幕').position, 1200)
+  assert.equal(svc.inferRevisionScope('重新生成封面', false, true), 'cover', 'Cover regeneration routes to lightweight cover fast-path')
+  assert.equal(svc.inferRevisionScope('把封面主标题改成显瘦神裤', false, true), 'cover', 'Cover title edit routes to cover fast-path')
+  assert.equal(svc.inferRevisionScope('重绘封面背景', false, true), 'cover_redraw', 'Pure AI backdrop redraw routes to 0-LLM cover_redraw when ready')
+  assert.equal(svc.inferRevisionScope('重绘封面背景', false, false), 'cover', 'Redraw falls back to cover fast-path when AI cover is unavailable')
+  assert.equal(svc.inferRevisionScope('重新生成封面，顺便把开头字幕改短', false, true), 'agent', 'Mixed cover + subtitle edit routes to Orchestrator Agent')
+  assert.equal(svc.inferRevisionScope('把发布标题改口语一点', false, true), 'agent', 'Copy-only revision routes to Orchestrator Agent')
+  assert.equal(svc.inferRevisionScope('', true, true), 'music', 'Music-only change with empty text routes to music')
+
+  // 2. Mount FinecutView & cover all Round 3 + Round 4 invariants
+  const baseDetail = {
+    jobs: [{
+      id: 'j1', kind: 'finecut', state: 'succeeded', progress: 1, error: null, result: null, created: 100, updated: 120,
+      request: { ...svc.blank(), session: 's1', product: '羽绒马甲', sources: [{ id: 'p1', confirmed: true, start: 0, end: 12000 }] },
+      history: {
+        events: [{ label: '已保留本次结果', time: 119 }],
+        tool_traces: [
+          { tool: 'search_speech', summary: '检索「收腰」命中 2 句原话', ms: 12, cached: false, ok: true },
+          { tool: 'browse_contact_sheet', summary: '浏览 4×4 网格 0–12000ms', ms: 180, cached: false, ok: true },
+          { tool: 'preview_scene_frame', summary: '自检第 1 镜构图无裁头', ms: 95, cached: true, ok: true },
+        ],
+        usage: [{ stage: 'create', cached: false, input: 100, output: 50, ms: 420 }],
+      },
+    }],
+    versions: [v1, v2, v3],
+    source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true, has_audio: true, has_transcript: true } },
+    handed_off: [],
+  }
+
+  const cancelledDetail = {
+    jobs: [{
+      id: 'j_cancel', kind: 'finecut', state: 'cancelled', progress: 0.2, error: null, result: null, created: 200, updated: 205,
+      request: { ...svc.blank(), session: 's_cancel', product: '已取消商品', sources: [{ id: 'p1', confirmed: true, start: 0, end: 12000 }] },
+      history: { events: [{ label: '核验素材 1 · 原件与授权范围', time: 201 }], usage: [] },
+    }],
+    versions: [],
+    source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true } },
+    handed_off: [],
+  }
+
+  const failedUncertainDetail = {
+    jobs: [{
+      id: 'j_fail', kind: 'finecut', state: 'failed', progress: 0.6, error: '云端响应不确定，请核查后重试', result: null, created: 300, updated: 310,
+      request: { ...svc.blank(), session: 's_fail', product: '失败商品', sources: [{ id: 'p1', confirmed: true, start: 0, end: 12000 }] },
+      history: {
+        events: [
+          { label: '核验素材 1 · 原件与授权范围', time: 301 },
+          { label: '规划作品 · 筛选购买疑问与实拍依据', time: 302 },
+          { label: '作品 1 · 剪辑与混音 · 版型', time: 303 },
+        ],
+        usage: [],
+      },
+    }],
+    versions: [],
+    source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true } },
+    handed_off: [],
+  }
+
+  const questionDetail = {
+    ...failedUncertainDetail,
+    jobs: [{
+      ...failedUncertainDetail.jobs[0], state: 'succeeded', error: null, progress: 1,
+      request: { ...failedUncertainDetail.jobs[0].request, session: 's_question', instructions: '保留主播原声' },
+      history: {
+        question: '请核对主视频和商品。前后一致，未见换款。',
+        events: [
+          { label: '核验素材 1 · 原件与授权范围', time: 301 },
+          { label: '分析素材 1 · 检查款式与无声动作', time: 302 },
+        ],
+      },
+    }],
+  }
+  const stage2FailDetail = {
+    jobs: [{
+      id: 'j_plan_fail', kind: 'finecut', state: 'failed', progress: 0.3, error: '第 1 镜口播句号范围 0..99 无效', has_error_detail: true, result: null, created: 350, updated: 355,
+      request: { ...svc.blank(), session: 's_plan_fail', product: '规划失败商品', sources: [{ id: 'p1', confirmed: true, start: 0, end: 12000 }] },
+      history: {
+        events: [
+          { label: '核验素材 1 · 原件与授权范围', time: 351 },
+          { label: '分析素材 1 · 检查款式与无声动作', time: 352 },
+          { label: '规划作品 · 筛选购买疑问与实拍依据', time: 353 },
+          { label: '已保留本次结果', time: 354 },
+        ],
+        usage: [],
+      },
+    }],
+    versions: [],
+    source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true } },
+    handed_off: [],
+  }
+
+  let savedSettings = {
+    music_dir: '',
+    export_dir: '',
+    review_base_url: '',
+    review_model_id: '',
+    review_api_key_slot: '',
+    has_review_api_key: false,
+    review_api_key_preview: '',
+  }
+  const copiedTexts = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async value => { copiedTexts.push(value) } },
+  })
+
+  let freshSession = null
+  let slowSessionGate = null
+  let slowSettingsGate = null
+  respond = async (method, url, bodyStr) => {
+    if (url.endsWith('/settings/workspace-layout')) {
+      const patch = method === 'PUT' && bodyStr ? JSON.parse(bodyStr) : {}
+      return { left_width: null, finecut_left_width: null, finecut_single_width: patch.finecut_single_width ?? null, projects_tasks_pinned: false }
+    }
+    if (url.endsWith('/finecut/skills') && method === 'GET') {
+      return {
+        skills: [
+          { id: 'apparel-live-selling', name: '服装直播带货 · 五段式实拍', category: 'editing', category_label: '剪辑流程', description: '五段式带货节奏', body: '五段式说明', default: true, is_builtin: true, is_override: false, tags: [] },
+          { id: 'cover-editorial-studio', name: '极简画报棚拍封面', category: 'cover', category_label: '封面美学', description: '顶部留白画报', body: '封面说明', default: true, is_builtin: true, is_override: false, tags: [] },
+          { id: 'copy-douyin-natural', name: '抖音自然口语种草文案', category: 'copy', category_label: '发布文案', description: '口语化种草标题', body: '文案说明', default: true, is_builtin: true, is_override: false, tags: [] },
+        ],
+        active_default_ids: ['apparel-live-selling', 'cover-editorial-studio', 'copy-douyin-natural'],
+        categories: [{ id: 'editing', label: '剪辑流程' }, { id: 'cover', label: '封面美学' }, { id: 'copy', label: '发布文案' }],
+      }
+    }
+    if (url.endsWith('/finecut/settings') && method === 'GET') {
+      if (slowSettingsGate) {
+        const g = slowSettingsGate
+        slowSettingsGate = null
+        await g.promise
+      }
+      return savedSettings
+    }
+    if (url.endsWith('/finecut/settings/test-review') && method === 'POST') {
+      return { ok: true, endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', model: 'qwen-omni-turbo', key_source: '独立审片密钥', elapsed_ms: 120, reply_preview: 'OK' }
+    }
+    if (url.endsWith('/finecut/settings') && method === 'PUT') {
+      const patch = JSON.parse(bodyStr)
+      savedSettings = {
+        music_dir: patch.music_dir ?? savedSettings.music_dir ?? '',
+        export_dir: patch.export_dir !== undefined ? (patch.export_dir || '') : (savedSettings.export_dir || ''),
+        review_base_url: patch.review_base_url || '',
+        review_model_id: patch.review_model_id || '',
+        review_api_key_slot: patch.review_api_key_slot || (patch.review_api_key ? 'finecut_review_api_key' : ''),
+        has_review_api_key: patch.clear_review_api_key ? false : Boolean(patch.review_api_key || savedSettings.has_review_api_key),
+        review_api_key_preview: patch.clear_review_api_key ? '' : (patch.review_api_key ? 'sk-rev*****9999' : savedSettings.review_api_key_preview),
+      }
+      return savedSettings
+    }
+    if (url.endsWith('/finecut/music-library/scan') && method === 'POST') {
+      const req = JSON.parse(bodyStr)
+      return {
+        directory: req.directory,
+        tracks: [
+          { id: 'lib_abcdef012345', name: '暖冬轻快.mp3', duration_ms: 42000, rms_db: -18.4 },
+        ],
+      }
+    }
+    if (url.endsWith('/finecut/scope')) return { boundary: null, has_speech: true }
+    if (url.includes('/assets/upload?filename=')) return { id: 'import1', state: 'succeeded', result: { asset_id: 'p4' } }
+    if (url.endsWith('/projects/p4')) return { asset: { id: 'p4', name: '样片.mp4', duration_us: 7000000 }, draft: { product_name: '测试样片' } }
+    if (url.includes('/settings/cloud')) return { config: { planner_model: 'qwen-vl-max', asr_model: 'paraformer-v2', base_url: 'https://example.test' }, secrets: {}, secret_previews: {} }
+    if (url.includes('/projects?')) {
+      const p2 = url.includes('page=2')
+      return {
+        items: p2
+          ? [{ id: 'p3', name: '第二页辅助.mp4', product_name: '羽绒马甲', duration_us: 9_000_000, width: 720, height: 1280, status: 'completed', created_at: 3, updated_at: 3 }]
+          : [
+              { id: 'p1', name: '07号马甲.mp4', product_name: '羽绒马甲', duration_us: 12_000_000, width: 720, height: 1280, status: 'completed', created_at: 1, updated_at: 1 },
+              { id: 'p2', name: '07号细节补镜.mp4', product_name: '羽绒马甲', duration_us: 8_000_000, width: 720, height: 1280, status: 'completed', created_at: 2, updated_at: 2 },
+            ],
+        total: 3, page: p2 ? 2 : 1, page_size: 24, pages: 2, status_counts: {}, pending_imports: [],
+      }
+    }
+    if (url.endsWith('/finecut') && method === 'GET') return [
+      { id: 's1', product: '羽绒马甲', created: 100, updated: 600, state: 'succeeded', work_count: 1, version_count: 3, cover_version_id: 'v3' },
+      { id: 's_cancel', product: '已取消商品', created: 200, updated: 500, state: 'cancelled', work_count: 0, version_count: 0 },
+      { id: 's_fail', product: '失败商品', created: 300, updated: 400, state: 'failed', work_count: 0, version_count: 0 },
+      { id: 's_plan_fail', product: '规划失败商品', created: 350, updated: 355, state: 'failed', work_count: 0, version_count: 0 },
+      { id: 's_question', product: '云水蓝羽绒服', created: 310, updated: 320, state: 'succeeded', has_question: true, work_count: 0, version_count: 0 },
+      { id: 's_older', product: '更早第六条商品', created: 50, updated: 60, state: 'succeeded', work_count: 1, version_count: 1 },
+    ]
+    if (url.endsWith('/finecut') && method === 'POST') {
+      const req = JSON.parse(bodyStr)
+      const request = { ...req, session: req.session || 's_uploaded' }
+      if (request.session === 's_uploaded') {
+        freshSession = {
+          jobs: [{...questionDetail.jobs[0], request, id: 'j_new'}],
+          source_info: {p4: {name: '样片.mp4', duration_us: 7000000, available: true}},
+          versions: [],
+        }
+      }
+      return { id: 'j_new', payload: { request } }
+    }
+    if (url.endsWith('/finecut/s_running')) return {
+      jobs: [{
+        id: 'j_run', state: 'running', error: '', has_error_detail: false,
+        request: {
+          product: '高领拉链针织开衫', facts: '', instructions: '开头突出上身效果', count: 1, target_duration: 60,
+          music: 'auto', track: '', session: 's_running', base: '', target: 'all', position: 0,
+          sources: [{ id: 'p1', start: 0, end: 12000, confirmed: true }],
+        },
+        history: {
+          events: [
+            { label: '核验素材 · 已核对 1 段素材', time: 400 },
+            { label: '规划作品 · 正在查找拉链与领口特写', time: 405 },
+          ],
+          usage: [], tool_traces: [], question: '',
+        },
+      }],
+      source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true } },
+      versions: [],
+    }
+    if (url.endsWith('/finecut/s_uploaded')) return freshSession
+    if (url.endsWith('/finecut/s1')) {
+      if (slowSessionGate) {
+        const g = slowSessionGate
+        slowSessionGate = null
+        await g.promise
+      }
+      return baseDetail
+    }
+    if (url.endsWith('/finecut/s_cancel')) return cancelledDetail
+    if (url.endsWith('/finecut/s_fail')) return failedUncertainDetail
+    if (url.endsWith('/finecut/s_plan_fail')) return stage2FailDetail
+    if (url.endsWith('/finecut/s_question')) return questionDetail
+    if (url.endsWith('/finecut/v2/confirm') && method === 'POST') return { version: 'v2', manual_confirmed: true, manual_confirmed_at: 400, can_handoff: true }
+    if (url.endsWith('/finecut/v3/handoff') && method === 'POST') return { version: 'v3', created: true }
+    if (url.endsWith('/finecut/v3/export') && method === 'POST') {
+      const req = JSON.parse(bodyStr || '{}')
+      const dir = `${req.directory || 'D:\\Exports'}\\${req.title || '导出'}`
+      return { version: 'v3', directory: dir, video: `${dir}\\video.mp4`, cover: `${dir}\\cover.jpg`, opened: false }
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`)
+  }
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const root = node('root')
+  const FinecutView = load('views/FinecutView.vue').default
+  const app = renderer.createApp(FinecutView)
+  const vueErrors = []
+  app.config.errorHandler = err => { vueErrors.push(err); console.error('VUE_ERROR:', err) }
+  app.use(pinia).mount(root)
+  await settle()
+  const openSessionRoute = async sid => {
+    routeState.query = { session: sid }
+    await settle()
+  }
+  const splitHandles = () => all(root, e => e.props.role === 'separator' && String(e.props.class || '').includes('workspace-splitter'))
+  const singleEdges = () => all(root, e => e.props.role === 'separator' && String(e.props.class || '').includes('fc-single-edge'))
+  // Empty state: progressive single-card layout (no dual-card splitter, two symmetric content edges, no product input before video)
+  assert.equal(splitHandles().length, 0, 'Empty Finecut page must start in single-card mode without dual-card splitter')
+  assert.equal(singleEdges().length, 2, 'Single-card mode must expose left and right content width resize edges')
+  await singleEdges()[1].props.onKeydown?.({ key: 'ArrowRight', shiftKey: false, preventDefault() {} })
+  await settle()
+  const singleWidthSave = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/settings/workspace-layout')).pop()
+  assert.equal(JSON.parse(singleWidthSave.body).finecut_single_width, 784, 'Nudging single-card edge must persist updated finecut_single_width')
+  await singleEdges()[1].props.onDblclick?.()
+  await settle()
+  const singleWidthReset = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/settings/workspace-layout')).pop()
+  assert.equal(JSON.parse(singleWidthReset.body).finecut_single_width, null, 'Double-clicking single-card edge must reset finecut_single_width')
+  assert.equal(all(root, e => e.type === 'input' && e.props.id === 'fc-product-name').length, 0, 'Product input must stay hidden until a video is added')
+  assert.ok(all(root, e => e.props.role === 'separator' && e.props['aria-orientation'] === 'horizontal').length === 1, 'Finecut composer must render upward resize handle')
+  assert.ok(all(root, e => e.type === 'textarea' && e.props['aria-label'] === '剪辑要求').length === 1)
+  assert.ok(text(root).includes('拖入视频') && text(root).includes('从已有视频项目选择'))
+  assert.ok(buttonsContaining(root, '60s ±15s').length > 0 && buttonsContaining(root, '自动配乐').length > 0, 'Brief parameter chips must stay visible before adding a video')
+  assert.ok(buttonsContaining(root, '开始剪辑')[0].props.disabled)
+
+  // Composer settings chip replaces "更多" & header "设置"/"历史"; left floating recent button starts collapsed and morph-expands on hover/click (visible in both single & split modes)
+  assert.equal(buttonsContaining(root, '历史').length, 0, 'Header must no longer show 历史 button')
+  const recentCard = all(root, e => e.type === 'aside' && String(e.props.class || '').includes('fc-float-recent-morph'))[0]
+  assert.ok(recentCard, 'Floating recent morph card must render')
+  assert.ok(!String(recentCard.props.class || '').includes('is-open'), 'Recent card must start collapsed by default')
+  await recentCard.props.onMouseenter?.()
+  await new Promise(r => setTimeout(r, 60))
+  await settle()
+  assert.ok(String(recentCard.props.class || '').includes('is-open'), 'Hovering recent button must expand morph card')
+  assert.ok(text(root).includes('最近精剪') && text(root).includes('羽绒马甲') && !text(root).includes('更早第六条商品'), 'Left floating recent card must display at most 5 newest finecut items')
+  const recentItems = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-recent-item'))
+  assert.equal(recentItems.length, 5, 'Left floating recent card must show 5 recent finecut sessions')
+  await click(buttonsContaining(root, '设置')[0])
+  const settingsSession = load('stores/session.ts').useSessionStore(pinia)
+  assert.equal(settingsSession.settingsModalOpen, true)
+  assert.equal(settingsSession.settingsSection, 'finecut')
+  settingsSession.closeSettings()
+  const recentMoreBtn = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-recent-more'))[0]
+  await click(recentMoreBtn)
+  assert.deepEqual(pushedRoutes.at(-1), { name: 'projects', query: { kind: 'finecut' } })
+  assert.ok(!String(recentCard.props.class || '').includes('is-open'), 'Clicking 更多 must collapse recent card')
+  const dropZone = all(root, e => e.props.onDrop)[0]
+  await dropZone.props.onDrop({ preventDefault() {}, dataTransfer: { files: [{name: '样片.mp4', type: 'video/mp4'}] } })
+  await settle()
+  assert.ok(text(root).includes('样片.mp4'))
+  // Finecut v2: no mandatory pre-cut checkbox gate; dropping a video enables 开始剪辑 directly.
+  assert.equal(all(root, e => e.type === 'input' && e.props.type === 'checkbox').length, 0, 'Must not require manual confirmation checkbox before starting')
+  assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Dropping a video with product name enables 开始剪辑 immediately')
+  await all(root, e => e.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const request = JSON.parse(calls.find(c => c.method === 'POST' && c.url.endsWith('/finecut')).body)
+  assert.equal(request.authorized, true)
+  assert.equal(request.instructions, '')
+  assert.equal(request.product, '测试样片')
+  assert.deepEqual(request.sources, [{id:'p4',start:0,end:7000,confirmed:true}])
+  assert.ok(!text(root).includes('确认本次云端创作'))
+  assert.ok(text(root).includes('待确认'))
+  all(root, e => e.type === 'textarea')[0].props['onUpdate:modelValue']('只用同款画面')
+  await settle()
+  await all(root, e => e.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const followup = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+  assert.equal(followup.session, 's_uploaded')
+  assert.equal(followup.instructions, '只用同款画面')
+  await click(buttonsContaining(root, '新建会话')[0])
+  await click(buttonsContaining(root, '从已有视频项目选择')[0])
+  await click(all(root, e => e.type === 'button' && text(e).trim() === '添加')[0])
+  const productInput = all(root, el => el.type === 'input' && el.props.maxlength === '200')[0]
+  assert.ok(productInput, 'Product input must appear after adding a video and enforce maxlength=200')
+  assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Adding valid catalog video enables 开始剪辑 without checkbox gate')
+  await click(buttonsContaining(root, '下一页')[0])
+  assert.ok(text(root).includes('第 2 / 2 页'), 'Aux picker modal must expose pagination')
+  assert.ok(text(root).includes('07号马甲.mp4'), 'Main video name must persist across project pagination')
+  assert.ok(text(root).includes('原片 12.000s'), 'Main video duration must persist across pagination')
+  assert.ok(!text(root).includes('原文件不可用'), 'Main video must not degrade to unavailable after pagination')
+  dispatchWindowKey('Escape')
+  await settle()
+  assert.ok(!text(root).includes('已有素材（已选'))
+  // Clicking 预览 / 裁剪 expands right detail card with draggable splitter & range editor; 收起 folds it back
+  await click(buttonsContaining(root, '预览 / 裁剪')[0])
+  assert.equal(splitHandles().length, 1, 'Expanding source preview must render draggable vertical splitter')
+  assert.equal(singleEdges().length, 2, 'Expanding source preview keeps left content & composer resize edges')
+  const endInput = all(root, el => el.type === 'input' && el.props.type === 'number')[1]
+  await endInput.props.onChange({ target: { value: '10' } })
+  await settle()
+  assert.equal(all(root, el => el.type === 'input' && el.props.type === 'number')[1].props.value, '10.000', 'Range adjustment must succeed after paginating catalog')
+  await click(buttonsContaining(root, '收起')[0])
+  assert.equal(splitHandles().length, 0, 'Collapsing detail panel must return to single-card mode')
+  assert.equal(singleEdges().length, 2, 'Collapsing detail panel restores single-card edges')
+  assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled)
+
+  // Finecut v2: Roughcut-style compact toolbar chips & upward popovers (60s ±15s / 1条 / 自动配乐 / 设置)
+  await click(all(root, e => e.type === 'button' && e.props.title === '目标时长与允许偏差')[0])
+  assert.ok(text(root).includes('目标时长') && text(root).includes('允许偏差'))
+  await click(buttonsContaining(root, '90s')[0])
+  await click(buttonsContaining(root, '±10s')[0])
+  assert.ok(text(root).includes('约 90 秒') && text(root).includes('± 10 秒') && text(root).includes('80～100 秒'))
+  await click(all(root, e => e.type === 'button' && e.props.title === '生成数量')[0])
+  await click(all(root, e => e.type === 'button' && text(e).trim() === '2 条')[0])
+  await click(all(root, e => e.type === 'button' && e.props.title === '成片配乐')[0])
+  assert.ok(text(root).includes('成片配乐'))
+  dispatchWindowKey('Escape')
+  await settle()
+
+  // Cloud Settings -> Finecut Agent card scans local music directory & saves defaults (order-independent skills defaults!)
+  const settingsGate = deferred()
+  slowSettingsGate = settingsGate
+  const settingsRoot = node('settings-root')
+  const FinecutCloudSettingsCard = load('components/finecut/FinecutCloudSettingsCard.vue').default
+  const settingsApp = renderer.createApp(FinecutCloudSettingsCard)
+  settingsApp.config.errorHandler = err => { vueErrors.push(err); console.error('VUE_ERROR:', err) }
+  const sessionStore = load('stores/session.ts').useSessionStore(pinia)
+  sessionStore.connected = true
+  settingsApp.use(pinia).mount(settingsRoot)
+  await settle()
+  // listSkills resolved first; now release delayed GET /finecut/settings (with empty default_skills)
+  settingsGate.resolve()
+  await settle()
+  assert.equal(buttonsContaining(settingsRoot, '默认启用').length, 3, 'Delayed GET /finecut/settings with empty default_skills must not wipe active default skills')
+  assert.equal(all(settingsRoot, el => el.type === 'input' && el.props.id === 'finecut-review-base-url').length, 0, 'Review model config must be removed from Finecut settings')
+  const musicDirInput = all(settingsRoot, el => el.type === 'input' && el.props.id === 'finecut-music-dir')[0]
+  assert.ok(musicDirInput, 'Music directory input must exist in Cloud Settings Finecut card')
+  musicDirInput.props['onUpdate:modelValue']('D:\\Music\\BGM')
+  await settle()
+  await click(buttonsContaining(settingsRoot, '扫描曲库')[0])
+  assert.ok(text(settingsRoot).includes('暖冬轻快.mp3'), 'Scanned local music track must appear in Cloud Settings')
+  const aiCoverToggle = all(settingsRoot, el => el.type === 'input' && el.props.id === 'finecut-ai-cover-enabled')[0]
+  assert.ok(aiCoverToggle, 'Cloud Settings Finecut card must expose AI cover backdrop toggle')
+  assert.equal(all(settingsRoot, el => el.type === 'textarea' && el.props.id === 'finecut-ai-cover-prompt').length, 0, 'Global AI cover prompt input must be removed in favor of Cover Skills')
+  assert.equal(all(settingsRoot, el => el.type === 'textarea' && el.props['aria-label'] === '默认剪辑要求（选填）').length, 0, 'Default instructions input must be removed in favor of Editing Skills')
+  assert.equal(all(settingsRoot, el => el.type === 'input' && el.props.id === 'finecut-export-dir').length, 0, 'Export dir input must be removed from Settings (managed in Export modal)')
+  await settle()
+  await all(settingsRoot, el => el.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const settingsPut = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/finecut/settings')).pop()
+  assert.ok(settingsPut, 'Saving settings must call PUT /finecut/settings')
+  const settingsPutBody = JSON.parse(settingsPut.body)
+  assert.equal(settingsPutBody.ai_cover_enabled, true)
+  settingsApp.unmount()
+
+  // 【高 7】Race protection: slow openSession('s1') followed immediately by startNewSession() must not overwrite new state!
+  const gate = deferred()
+  slowSessionGate = gate
+  routeState.query = { session: 's1' }
+  await vue.nextTick()
+  await Promise.resolve()
+  await click(buttonsContaining(root, '新建会话')[0])
+  gate.resolve()
+  await settle()
+  assert.ok(text(root).includes('拖入视频'), 'Stale openSession response must not overwrite new session')
+
+  // Restore V3 at the saved position when reopening a session via route query -> auto-expands dual-card review workbench!
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s1')
+  assert.equal(splitHandles().length, 1, 'Completed review session must auto-expand into dual-card split with draggable splitter')
+  assert.equal(singleEdges().length, 2, 'Dual-card mode must also expose left/right content & composer width resize edges')
+  // Dual-card shell must use proportional width expression so wide->narrow window resize preserves left/right ratio
+  const fcShell = all(root, e => String(e.props.class || '').includes('fc-shell'))[0]
+  assert.ok(String(fcShell?.props?.style?.['--workspace-left-width'] || '').includes('calc((100% - 8px) * '), 'Dual-card split must scale proportionally via CSS ratio')
+  // Dual-card splitter drag & keyboard adjustment must resize and persist finecut_left_width
+  await splitHandles()[0].props.onKeydown?.({ key: 'ArrowRight', shiftKey: true, preventDefault() {} })
+  await settle()
+  const leftWidthSave = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/settings/workspace-layout')).pop()
+  assert.equal(JSON.parse(leftWidthSave.body).finecut_left_width, 450, 'Widening dual-card splitter must persist finecut_left_width')
+  await splitHandles()[0].props.onDblclick?.()
+  await settle()
+  const leftWidthReset = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/settings/workspace-layout')).pop()
+  assert.equal(JSON.parse(leftWidthReset.body).finecut_left_width, null, 'Double-clicking dual-card splitter must reset finecut_left_width')
+  assert.equal(all(root, e => e.type === 'aside' && String(e.props.class || '').includes('fc-float-recent-morph')).length, 1, 'Recent finecut morph button must remain visible when detail panel is expanded')
+  assert.equal(buttonsContaining(root, '版本对比').length, 0, 'Version diff tab must be removed')
+  // Review tab removed & process moved into left chat column as collapsible conversation process turns
+  assert.equal(buttonsContaining(root, '审片').length, 0, 'Review tab must be removed')
+  assert.equal(all(root, e => e.props.role === 'tab' && text(e).includes('过程')).length, 0, 'Right-side process tab must stay removed')
+  const procToggle = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-chat-proc-toggle'))[0]
+  assert.ok(procToggle, 'Left chat column must render collapsible conversation process toggle')
+  assert.ok(text(procToggle).includes('3 次看片'), 'Collapsed chat process toggle must summarize tool traces')
+  assert.ok(!text(root).includes('检索「收腰」命中 2 句原话'), 'Completed version process must start collapsed')
+  await click(procToggle)
+  assert.ok(text(root).includes('检索「收腰」命中 2 句原话') && text(root).includes('构图自检'), 'Expanding chat process toggle must reveal timeline and tool traces')
+  assert.ok(buttonsContaining(root, '交给发布助手').length > 0, 'Delivery section must render 交给发布助手 button')
+  assert.ok(buttonsContaining(root, '导出成片与封面').length > 0, 'Delivery section must render 导出成片与封面 button')
+  assert.equal(buttonsContaining(root, '设置导出文件夹').length, 0, 'Standalone 设置导出文件夹 button must be removed')
+  // Clicking 导出成片与封面 opens unified export modal with prefilled title & remembered export folder
+  await click(buttonsContaining(root, '导出成片与封面')[0])
+  const exportDialog = all(root, el => el.props?.['aria-labelledby'] === 'fc-export-modal-title')[0]
+  assert.ok(exportDialog, 'Clicking 导出成片与封面 must open export modal')
+  const exportInputs = all(exportDialog, el => el.type === 'input')
+  assert.equal(exportInputs.length, 2, 'Export modal must contain title and directory inputs')
+  assert.equal(exportInputs[0].value, '白色收腰羽绒服实拍上身，显瘦不臃肿', 'Export title must default to current publish title')
+  exportInputs[0].props['onUpdate:modelValue']('自定义导出标题')
+  exportInputs[1].props['onUpdate:modelValue']('D:\\Exports\\Finecut')
+  await settle()
+  await click(buttonsContaining(exportDialog, '开始导出')[0])
+  const exportCall = calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut/v3/export')).pop()
+  assert.ok(exportCall, 'Submitting export modal must call POST /finecut/v3/export')
+  const exportBody = JSON.parse(exportCall.body)
+  assert.equal(exportBody.title, '自定义导出标题')
+  assert.equal(exportBody.directory, 'D:\\Exports\\Finecut')
+  assert.equal(savedSettings.export_dir, 'D:\\Exports\\Finecut', 'Successful export must remember export_dir in settings')
+  // Reopening export modal must default to the remembered folder
+  await click(buttonsContaining(root, '导出成片与封面')[0])
+  const exportDialogAgain = all(root, el => el.props?.['aria-labelledby'] === 'fc-export-modal-title')[0]
+  const exportInputsAgain = all(exportDialogAgain, el => el.type === 'input')
+  assert.equal(exportInputsAgain[1].value, 'D:\\Exports\\Finecut', 'Reopened export modal must default to remembered export folder')
+  await click(buttonsContaining(exportDialogAgain, '取消')[0])
+  // Finecut v2: publish title, body, hashtags and one-click copy
+  assert.ok(text(root).includes('白色收腰羽绒服实拍上身，显瘦不臃肿'), 'Publish title card must render')
+  assert.ok(text(root).includes('#雪山物语'), 'Hashtag pills must render')
+  await click(buttonsContaining(root, '全部复制')[0])
+  assert.ok(copiedTexts.some(item => item.includes('白色收腰羽绒服实拍上身') && item.includes('#雪山物语')), 'Copy-all must copy title, body and hashtags')
+  // Free-form revision mode: no redundant scope selector row; compact playhead reference badge & music chip stay available.
+  assert.equal(buttonsContaining(root, '全片重编').length, 0, 'Revision mode must not render redundant scope buttons')
+  assert.ok(buttonsContaining(root, '配乐').length > 0, 'Revision mode must keep compact music picker chip')
+  const videoEl = all(root, el => el.type === 'video')[0]
+  assert.ok(videoEl, 'Video element must be mounted')
+  videoEl.props.onLoadedmetadata?.()
+  await settle()
+  assert.equal(videoEl.currentTime, 1.2, 'Opening V3 must seek video to version.position (1.2s) on loadedmetadata')
+
+  // Switch between V3 and V1 -> video preview remains mounted cleanly
+  await click(buttonsContaining(root, 'V1')[0])
+  assert.ok(all(root, el => el.type === 'video').length === 1, 'Switching to V1 must keep video preview mounted')
+
+  // Seek to Shot #2 (1000ms), type direct instruction to Agent, submit -> POST sends target='all', position=0, music='keep' without default playhead pin!
+  await click(buttonsContaining(root, 'V3')[0])
+  await click(buttonsContaining(root, '#2 00:01')[0])
+  assert.equal(all(root, el => el.props?.class?.includes?.('fc-anchor-badge')).length, 0, 'Revision composer must not render pinned anchor badge')
+  const chatArea = all(root, el => el.type === 'textarea')[0]
+  assert.ok(String(chatArea?.props?.placeholder || '').includes('基于 V3 修改'), 'Revision textarea placeholder must indicate target version')
+  chatArea.props['onUpdate:modelValue']?.('把第二镜字幕改短')
+  await settle()
+  const chatForm = all(root, el => el.type === 'form')[0]
+  await chatForm.props.onSubmit?.({ preventDefault() {} })
+  await settle()
+  assert.ok(!text(root).includes('确认本次云端创作'), 'Revision must submit directly without cloud auth modal')
+  const subCall = calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop()
+  const subBody = JSON.parse(subCall.body)
+  assert.equal(subBody.target, 'agent', 'Free-form natural-language revision routes to Orchestrator Agent')
+  assert.equal(subBody.music, 'keep', 'Free-form revision without explicit music change must preserve existing music')
+  assert.equal(subBody.position, 0, 'Free-form revision must not send default playhead position')
+
+  // Adding another work keeps the prior result available.
+  await click(buttonsContaining(root, '另做一条')[0])
+  assert.ok(text(root).includes('商品（已锁定）'), 'Extra work enters locked input mode')
+  const createForm = all(root, el => el.type === 'form')[0]
+  await createForm.props.onSubmit?.({ preventDefault() {} })
+  await settle()
+  assert.ok(text(root).includes('本会话作品列表') || text(root).includes('交给发布助手'), 'Submitting extra work must return directly to Stage 3 complete view')
+  assert.ok(all(root, el => el.props['aria-label'] === '修改要求').length, 'Restore revision composer')
+
+  // Direct handoff without review gate (even for legacy unapproved V2) + Frozen Handoff
+  await click(buttonsContaining(root, 'V2')[0])
+  assert.ok(!buttonsContaining(root, '交给发布助手')[0]?.props.disabled, 'Handoff must stay directly available without review gate')
+  await click(buttonsContaining(root, 'V3')[0])
+  await click(buttonsContaining(root, '交给发布助手')[0])
+  assert.ok(text(root).includes('白色收腰羽绒服实拍上身') && text(root).includes('#雪山物语'), 'Handoff modal must preview publish title and hashtags')
+  await click(buttonsContaining(root, '确认交给发布助手')[0])
+  assert.ok(calls.some(c => c.method === 'POST' && c.url.endsWith('/finecut/v3/handoff')))
+  await click(buttonsContaining(root, '关闭')[0])
+
+  // Running session: starts in single-card mode with floating mini progress card + next-version idea staging; 展开详情 -> dual-card split; 收起 -> back to float
+  await openSessionRoute('s_running')
+  assert.equal(splitHandles().length, 0, 'Running session starts in single-card mode with floating progress card')
+  assert.equal(singleEdges().length, 2, 'Running single-card session retains symmetric content width resize edges')
+  assert.ok(text(root).includes('第 2 / 3 步'), 'Floating progress card must show 3-step ratio')
+  assert.ok(buttonsContaining(root, '展开详情').length > 0, 'Floating progress card must offer 展开详情')
+  const stageTextarea = all(root, el => el.type === 'textarea' && el.props['aria-label'] === '暂存下一版想法')[0]
+  assert.ok(stageTextarea && !stageTextarea.props.disabled, 'Running session must allow staging next-version ideas')
+  stageTextarea.props['onUpdate:modelValue']('下一版开头换成拉链特写')
+  await settle()
+  await click(buttonsContaining(root, '暂存想法')[0])
+  await click(buttonsContaining(root, '展开详情')[0])
+  assert.equal(splitHandles().length, 1, 'Clicking 展开详情 must expand dual-card split')
+  assert.equal(singleEdges().length, 2, 'Dual-card split keeps left content & composer resize edges')
+  await click(buttonsContaining(root, '收起')[0])
+  assert.equal(splitHandles().length, 0, 'Clicking 收起 must collapse back to single card with float summary')
+
+  // 【高 6】Cancelled job has NO Retry button; Failed uncertain job matches real backend events + error stage + unlock button
+  await openSessionRoute('s_cancel')
+  assert.equal(buttonsContaining(root, '重试').length, 0, 'Cancelled job must not show invalid Retry button')
+  assert.ok(buttonsContaining(root, '重新创作').length > 0, 'Cancelled job offers 重新创作 instead')
+
+  await openSessionRoute('s_fail')
+  assert.ok(buttonsContaining(root, '重试').length > 0, 'Failed job shows Retry')
+  assert.ok(buttonsContaining(root, '核查云端请求').length > 0, 'Uncertain failed job shows unlock button')
+  assert.ok(text(root).includes('合成成片'))
+  await openSessionRoute('s_plan_fail')
+  assert.ok(text(root).includes('编排剪辑'))
+  assert.ok(!text(root).includes('合成成片'))
+  await openSessionRoute('s_question')
+  assert.ok(text(root).includes('核对素材待确认'))
+  assert.ok(!text(root).includes('成片预览'))
+  const skipBtn = buttonsContaining(root, '确认是同款，继续剪辑')[0]
+  assert.ok(skipBtn, 'Question banner without output must show direct confirm-and-continue button')
+  await click(skipBtn)
+  const skippedBody = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+  assert.equal(skippedBody.skip_product_check, true)
+  await all(root, el => el.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const continued = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+  assert.ok(continued.instructions.includes('保留主播原声'))
+  questionDetail.jobs[0].history.events.push(
+    { label: '素材 1 · 可作封面，建议审片时复核', time: 303 },
+    { label: '规划作品 · 筛选购买疑问与实拍依据', time: 304 },
+  )
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s_question')
+  assert.ok(text(root).includes('编排剪辑待确认'))
+  assert.ok(!text(root).includes('合成成片'))
+  assert.equal(vueErrors.length, 0, 'Expected zero Vue runtime errors')
+  console.log('verify-finecut.cjs passed (composer, progress, revision, recovery and handoff)!')
+}
+
+run().catch(err => {
+  console.error(err)
+  process.exit(1)
+})

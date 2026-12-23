@@ -53,6 +53,8 @@ function setClipSortMode(mode: ClipSortMode) {
 const emit = defineEmits<{
   "import-product-clip": [id: string, autoRoughcut?: boolean];
   "batch-import-product-clips": [clipIds: string[], autoRoughcut: boolean];
+  "send-to-finecut": [clip: LiveSession["product_clips"][number]];
+  "open-finecut": [sessionId: string];
   open: [assetId: string];
   "open-file": [id: string, reveal: boolean];
   "product-searched": [];
@@ -73,7 +75,7 @@ function positionSplitMenu() {
     Math.max(12, window.innerWidth - menuWidth - 12),
   );
   const spaceBelow = window.innerHeight - rect.bottom - 14;
-  const openBelow = spaceBelow >= 96 || spaceBelow >= rect.top - 14;
+  const openBelow = spaceBelow >= 132 || spaceBelow >= rect.top - 14;
   splitMenuStyle.value = {
     width: `${menuWidth}px`,
     left: `${Math.round(left)}px`,
@@ -131,6 +133,58 @@ function runSplitImport(clipId: string) {
   emit("import-product-clip", clipId);
 }
 
+function runSplitFinecut(clip: LiveSession["product_clips"][number]) {
+  closeSplitMenu();
+  if (isFinecutActive(clip) && clip.finecut_status?.session_id) {
+    emit("open-finecut", clip.finecut_status.session_id);
+    return;
+  }
+  emit("send-to-finecut", clip);
+}
+
+function isFinecutActive(clip: LiveSession["product_clips"][number]) {
+  const state = clip.finecut_status?.state;
+  return Boolean(state && ["queued", "running", "pause_requested", "paused", "cancel_requested"].includes(state));
+}
+
+function finecutChip(clip: LiveSession["product_clips"][number]) {
+  const fc = clip.finecut_status;
+  if (!fc || !fc.session_id) return null;
+  if (["queued", "running", "pause_requested", "paused", "cancel_requested"].includes(fc.state)) {
+    return {
+      label: fc.state === "queued" ? "精剪排队中" : "精剪中",
+      cls: "is-running",
+      title: "后台正在智能精剪，点击查看实时进度",
+    };
+  }
+  if (fc.state === "succeeded") {
+    return fc.has_question
+      ? {
+          label: "精剪待确认",
+          cls: "is-confirm",
+          title: fc.version_count > 0
+            ? "智能精剪成片已生成，有待确认项，点击进入处理"
+            : "素材核对未自动通过，点击进入确认并继续剪辑",
+        }
+      : {
+          label: "精剪已完成",
+          cls: "is-ready",
+          title: "智能精剪成片已就绪，点击进入预览或发布",
+        };
+  }
+  if (fc.state === "failed") {
+    return {
+      label: "精剪失败",
+      cls: "is-error",
+      title: fc.error ? `智能精剪失败：${fc.error}（点击查看详情）` : "智能精剪失败，点击查看详情或重试",
+    };
+  }
+  return {
+    label: "精剪已取消",
+    cls: "is-muted",
+    title: "智能精剪已取消，点击查看会话",
+  };
+}
 watch(() => props.session.id, closeSplitMenu);
 onDeactivated(closeSplitMenu);
 onUnmounted(closeSplitMenu);
@@ -561,6 +615,17 @@ const listenerNote = computed(() => {
                 <span class="badge badge-xs badge-soft shrink-0" :class="badge.color">
                   {{ badge.label }}
                 </span>
+                <button
+                  v-if="finecutChip(clip)"
+                  type="button"
+                  class="live-clip-finecut-chip"
+                  :class="finecutChip(clip)!.cls"
+                  :title="finecutChip(clip)!.title"
+                  @click="$emit('open-finecut', clip.finecut_status!.session_id)">
+                  <span v-if="finecutChip(clip)!.cls === 'is-running'" class="live-clip-finecut-dot" aria-hidden="true"></span>
+                  <LiveIcon v-else name="sparkles" class="size-3" />
+                  <span>{{ finecutChip(clip)!.label }}</span>
+                </button>
               </div>
               <div class="live-segment-meta items-center">
                 <div v-if="clip.source_periods.length > 1" class="live-clip-period-time" :style="productColorStyle(clip.promotion_id)">
@@ -665,7 +730,7 @@ const listenerNote = computed(() => {
                   :class="{ 'is-open': openSplitClipId === clip.id }"
                   :disabled="busy"
                   aria-label="更多剪辑方式"
-                  title="仅导入剪辑"
+                  title="仅导入剪辑 / 直接去智能精剪"
                   :aria-expanded="openSplitClipId === clip.id"
                   aria-haspopup="menu"
                   @click="toggleSplitMenu(clip.id, $event)">
@@ -676,6 +741,20 @@ const listenerNote = computed(() => {
                   class="live-clip-split-menu clip-context-menu"
                   role="menu"
                   :style="splitMenuStyle">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="live-clip-menu-item live-segment-action-finecut"
+                    :disabled="busy || !hasClipProductName(clip)"
+                    :title="hasClipProductName(clip) ? '留在当前页，后台自动导入并按默认参数开始智能精剪' : '暂无商品名称，无法自动精剪'"
+                    aria-label="直接去智能精剪"
+                    @click="runSplitFinecut(clip)">
+                    <LiveIcon name="sparkles" />
+                    <span class="live-clip-menu-copy">
+                      <strong>直接去智能精剪</strong>
+                      <small>后台自动导入并开剪，完成后通知你</small>
+                    </span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -702,16 +781,54 @@ const listenerNote = computed(() => {
                 <span>导入中…</span>
               </button>
 
-              <button
+              <div
                 v-else-if="clip.status === 'imported' && clip.asset_id && clip.project_status !== 'project_missing'"
-                type="button"
-                class="live-clip-action-btn is-outline live-segment-action-project"
-                :disabled="busy"
-                aria-label="打开项目"
-                @click="$emit('open', clip.asset_id)">
-                <LiveIcon name="external" />
-                <span>打开项目</span>
-              </button>
+                class="live-clip-split is-outline"
+                role="group"
+                aria-label="项目与精剪">
+                <button
+                  type="button"
+                  class="live-clip-split-main live-segment-action-project"
+                  :disabled="busy"
+                  aria-label="打开项目"
+                  @click="$emit('open', clip.asset_id)">
+                  <LiveIcon name="external" />
+                  <span>打开项目</span>
+                </button>
+                <span class="live-clip-split-divider" aria-hidden="true"></span>
+                <button
+                  type="button"
+                  class="live-clip-split-caret"
+                  :class="{ 'is-open': openSplitClipId === clip.id }"
+                  :disabled="busy"
+                  aria-label="更多剪辑方式"
+                  title="去智能精剪"
+                  :aria-expanded="openSplitClipId === clip.id"
+                  aria-haspopup="menu"
+                  @click="toggleSplitMenu(clip.id, $event)">
+                  <LiveIcon name="chevron-down" />
+                </button>
+                <div
+                  v-if="openSplitClipId === clip.id"
+                  class="live-clip-split-menu clip-context-menu"
+                  role="menu"
+                  :style="splitMenuStyle">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="live-clip-menu-item live-segment-action-finecut"
+                    :disabled="busy || (!isFinecutActive(clip) && !hasClipProductName(clip))"
+                    :title="isFinecutActive(clip) ? '查看当前后台精剪进度' : (hasClipProductName(clip) ? '留在当前页，按默认参数后台直接开始智能精剪' : '暂无商品名称，无法自动精剪')"
+                    :aria-label="isFinecutActive(clip) ? '查看精剪进度' : '直接去智能精剪'"
+                    @click="runSplitFinecut(clip)">
+                    <LiveIcon name="sparkles" />
+                    <span class="live-clip-menu-copy">
+                      <strong>{{ isFinecutActive(clip) ? '查看精剪进度' : '直接去智能精剪' }}</strong>
+                      <small>{{ isFinecutActive(clip) ? '后台正在精剪，点击查看进度' : '留在当前页，按默认参数后台开剪' }}</small>
+                    </span>
+                  </button>
+                </div>
+              </div>
 
               <ConfirmPopover
                 v-if="!['processing', 'importing'].includes(clip.status)"

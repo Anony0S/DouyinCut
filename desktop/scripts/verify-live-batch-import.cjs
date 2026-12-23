@@ -150,6 +150,7 @@ async function verifyServiceApi() {
   await liveMonitoringApi.importProductClip('clip-a')
   await liveMonitoringApi.importProductClip('clip-a', { autoRoughcut: false })
   await liveMonitoringApi.importProductClip('clip-a', { autoRoughcut: true })
+  await liveMonitoringApi.importProductClip('clip-a', { autoFinecut: true })
   await liveMonitoringApi.batchImportProductClips(['clip-1', 'clip-2'])
   await liveMonitoringApi.batchImportProductClips(['clip-1', 'clip-2'], { autoRoughcut: true })
 
@@ -157,6 +158,7 @@ async function verifyServiceApi() {
     { url: '/live/product-clips/clip-a/import', method: 'POST', body: undefined },
     { url: '/live/product-clips/clip-a/import', method: 'POST', body: undefined },
     { url: '/live/product-clips/clip-a/import', method: 'POST', body: { auto_roughcut: true } },
+    { url: '/live/product-clips/clip-a/import', method: 'POST', body: { auto_finecut: true } },
     {
       url: '/live/product-clips/batch-import',
       method: 'POST',
@@ -174,6 +176,7 @@ async function verifyPanelInteractions() {
   const { default: LiveSessionPanel } = load(path.join(src, 'components/live/LiveSessionPanel.vue'))
   const importEvents = []
   const batchEvents = []
+  const openFinecutEvents = []
 
   const state = vue.reactive({
     monitorId: 'mon-1',
@@ -200,6 +203,7 @@ async function verifyPanelInteractions() {
         onRetryProductListener: async () => {},
         onImportProductClip: (id, autoRoughcut) => importEvents.push({ id, autoRoughcut }),
         onBatchImportProductClips: (clipIds, autoRoughcut) => batchEvents.push({ clipIds, autoRoughcut }),
+        onOpenFinecut: sessionId => openFinecutEvents.push(sessionId),
       })
     },
   })
@@ -333,9 +337,23 @@ async function verifyPanelInteractions() {
     await settle()
     assert.equal(all(root, el => el.type === 'button' && textOf(el).includes('批量导入')).length, 0, 'session switch clears selection')
 
-    // 9. When no completed clips remain, batch bar is hidden
+    // 9. When no completed clips remain, batch bar is hidden & finecut status chip navigates directly
     state.session = makeSession('sess-2', [
-      makeClip({ id: 'clip-imported', product_name: '已导入商品', status: 'imported', asset_id: 'asset-1' }),
+      makeClip({
+        id: 'clip-imported',
+        product_name: '已导入商品',
+        status: 'imported',
+        asset_id: 'asset-1',
+        finecut_status: {
+          session_id: 'session-fc-99',
+          job_id: 'job-fc-99',
+          state: 'succeeded',
+          has_question: true,
+          approved_count: 0,
+          version_count: 1,
+          error: '',
+        },
+      }),
     ])
     await settle()
     assert.equal(
@@ -343,6 +361,11 @@ async function verifyPanelInteractions() {
       0,
       'batch bar is hidden when no completed clips exist',
     )
+    const fcChip = all(root, el => el.type === 'button' && String(el.props.class || '').includes('live-clip-finecut-chip'))[0]
+    assert.ok(fcChip, 'imported clip with finecut status renders clickable finecut status chip')
+    assert.ok(textOf(fcChip).includes('精剪待确认'))
+    fcChip.props.onClick()
+    assert.deepEqual(openFinecutEvents, ['session-fc-99'])
   } finally {
     app.unmount()
   }

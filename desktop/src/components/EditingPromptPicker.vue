@@ -325,53 +325,60 @@ async function remove() {
       </div>
     </div>
 
-    <p v-if="loading" class="m-0 text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
-    <div v-else-if="loadError" class="flex flex-wrap items-center gap-2 text-xs text-error" role="alert">
-      <span>{{ loadError }}</span>
-      <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
-    </div>
-    <div v-else-if="hasDetachedSnapshot"
-      class="rounded-box border border-warning/40 bg-warning/8 px-2.5 py-2 text-xs">
-      <div class="flex flex-wrap items-center justify-between gap-1.5">
-        <span class="font-medium text-base-content">
-          当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}
-        </span>
-        <div class="flex flex-wrap gap-1">
-          <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" @click="openSnapshotView">查看</button>
-          <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" :disabled="disabled || !connected"
-            @click="openSaveSnapshotAsTemplate">另存为模板</button>
+    <div class="editing-prompt-toolbar-wrap">
+      <div class="editing-prompt-toolbar">
+        <div class="editing-prompt-main">
+        <p v-if="loading" class="m-0 flex w-full items-center text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
+        <div v-else-if="loadError" class="flex w-full flex-wrap items-center gap-2 text-xs text-error" role="alert">
+          <span>{{ loadError }}</span>
+          <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
+        </div>
+        <div v-else-if="hasDetachedSnapshot"
+          class="flex w-full items-center rounded-box border border-warning/40 bg-warning/8 px-2.5 py-2 text-xs">
+          <div class="flex w-full flex-wrap items-center justify-between gap-1.5">
+            <span class="font-medium text-base-content">
+              当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}
+            </span>
+            <div class="flex flex-wrap gap-1">
+              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" @click="openSnapshotView">查看</button>
+              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" :disabled="disabled || !connected"
+                @click="openSaveSnapshotAsTemplate">另存为模板</button>
+            </div>
+          </div>
+        </div>
+        <div v-else-if="!prompts.length"
+          class="flex w-full items-center rounded-box border border-dashed border-base-300 bg-base-100/70 px-2.5 py-2 text-xs text-base-content/60">
+          暂无剪辑要求模板。点击右上角“新增模板”后即可使用。
+        </div>
+        <div v-else
+          class="flex w-full items-center gap-1.5 rounded-box border border-primary/35 bg-base-100 px-2 py-1.5 shadow-xs shadow-base-content/5 transition-colors hover:border-primary/60">
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-sm! font-semibold! shadow-none!"
+            :aria-expanded="pickerOpen"
+            aria-controls="editing-prompt-popover"
+            title="点击切换其他剪辑要求模板"
+            @click="togglePicker"
+          >
+            <span class="truncate">{{ activeDisplayName }}</span>
+            <span v-if="matchedPrompt?.is_default" class="badge badge-soft badge-primary badge-xs shrink-0 font-normal">默认</span>
+          </button>
+          <div v-if="matchedPrompt" class="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+              @click="open('view', matchedPrompt)"
+            >查看</button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+              :disabled="disabled || !connected"
+              @click="open('edit', matchedPrompt)"
+            >编辑</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div v-else-if="!prompts.length"
-      class="rounded-box border border-dashed border-base-300 bg-base-100/70 px-2.5 py-2 text-xs text-base-content/60">
-      暂无剪辑要求模板。点击右上角“新增模板”后即可使用。
-    </div>
-    <div v-else
-      class="flex items-center gap-1.5 rounded-box border border-primary/35 bg-base-100 px-2 py-1.5 shadow-xs shadow-base-content/5 transition-colors hover:border-primary/60">
-      <button
-        type="button"
-        class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-sm! font-semibold! shadow-none!"
-        :aria-expanded="pickerOpen"
-        aria-controls="editing-prompt-popover"
-        title="点击切换其他剪辑要求模板"
-        @click="togglePicker"
-      >
-        <span class="truncate">{{ activeDisplayName }}</span>
-        <span v-if="matchedPrompt?.is_default" class="badge badge-soft badge-primary badge-xs shrink-0 font-normal">默认</span>
-      </button>
-      <div v-if="matchedPrompt" class="flex shrink-0 items-center gap-0.5">
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
-          @click="open('view', matchedPrompt)"
-        >查看</button>
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
-          :disabled="disabled || !connected"
-          @click="open('edit', matchedPrompt)"
-        >编辑</button>
+      <slot name="params" />
       </div>
     </div>
 

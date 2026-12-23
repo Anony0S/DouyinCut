@@ -2,44 +2,110 @@
 import SelectionSlider from '../components/SelectionSlider.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import type { Job, PendingImportJob, ProjectPrimaryJob, VideoProject } from '../api'
 import { useSessionStore } from '../stores/session'
+import { useProjectStore } from '../stores/project'
 import { useProjectsStore, projectFilter } from '../stores/projects'
 import { useJobsStore } from '../stores/jobs'
 import { PROJECT_PAGE_SIZE, type ProjectSort } from '../services/projects'
+import type { Session as FinecutSession } from '../services/finecut'
 import { kindLabels, stateLabels, updatedTime } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
 import ProjectCard from '../components/projects/ProjectCard.vue'
+import FinecutSessionCard from '../components/projects/FinecutSessionCard.vue'
 import ProjectTaskDock from '../components/projects/ProjectTaskDock.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import LiveIcon from '../components/live/LiveIcon.vue'
 
 const session = useSessionStore()
+const project = useProjectStore()
 const list = useProjectsStore()
 const jobsStore = useJobsStore()
 const route = useRoute()
+const router = useRouter()
 const workspace = useWorkspace()
 
 const { busy, connected, pendingImportId, activeJobs, liveClipsActive, liveClipsAttention } = storeToRefs(session)
-const { projectPage, loading: projectLoading, error: projectError } = storeToRefs(list)
+const { projectPage, finecutSessions, loading: projectLoading, error: projectError } = storeToRefs(list)
 const { pinned: dockPinned, drawerOpen: dockDrawerOpen, assetId: dockAssetId, liveClipJobs } = storeToRefs(jobsStore)
 
+type ProjectKindFilter = 'all' | 'roughcut' | 'finecut'
 const searchInput = ref<HTMLInputElement>()
 const projectSearch = ref('')
 const projectStatus = ref('all')
 const projectSort = ref<ProjectSort>('created')
+const projectKind = ref<ProjectKindFilter>('all')
 const highlightedAssetId = ref<string | null>(null)
 const narrowQuery = window.matchMedia('(max-width: 1160px)')
 const narrowViewport = ref(narrowQuery.matches)
 
 const appliedSearch = computed(() => list.filter.search)
 const { chooseNewVideo } = useVideoImport()
-const hasFilters = computed(() => Boolean(appliedSearch.value) || projectStatus.value !== 'all')
+const hasFilters = computed(() => Boolean(appliedSearch.value) || projectStatus.value !== 'all' || projectKind.value !== 'all')
 const importDisabled = computed(() => busy.value || !connected.value || Boolean(pendingImportId.value))
 
 const isPinnedEffective = computed(() => dockPinned.value && !narrowViewport.value)
+
+function finecutMatchesStatus(item: FinecutSession, st: string): boolean {
+  if (st === 'all') return true
+  if (st === 'processing') return ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(item.state)
+  if (st === 'attention') return ['failed', 'paused'].includes(item.state) || (Boolean(item.has_question) && ['succeeded', 'completed'].includes(item.state))
+  if (st === 'completed') return ['succeeded', 'completed'].includes(item.state) && !item.has_question
+  if (st === 'cancelled') return item.state === 'cancelled'
+  return false
+}
+
+const filteredFinecutSessions = computed<FinecutSession[]>(() => {
+  if (projectKind.value === 'roughcut') return []
+  const q = appliedSearch.value.trim().toLowerCase()
+  const matched = finecutSessions.value.filter(item => {
+    if (!finecutMatchesStatus(item, projectStatus.value)) return false
+    if (!q) return true
+    return (
+      (item.product || '').toLowerCase().includes(q)
+      || (item.source_name || '').toLowerCase().includes(q)
+    )
+  })
+  return [...matched].sort((a, b) => {
+    const ta = projectSort.value === 'updated' ? (a.updated ?? a.created) : a.created
+    const tb = projectSort.value === 'updated' ? (b.updated ?? b.created) : b.created
+    return tb - ta
+  })
+})
+
+const visibleFinecutSessions = computed<FinecutSession[]>(() => {
+  if (projectKind.value === 'finecut') return filteredFinecutSessions.value
+  return projectPage.value.page === 1 ? filteredFinecutSessions.value : []
+})
+
+type UnifiedCardEntry =
+  | { kind: 'project'; sortTime: number; project: VideoProject }
+  | { kind: 'finecut'; sortTime: number; session: FinecutSession }
+
+const unifiedCards = computed<UnifiedCardEntry[]>(() => {
+  const entries: UnifiedCardEntry[] = []
+  if (projectKind.value !== 'finecut') {
+    for (const p of projectPage.value.items) {
+      entries.push({
+        kind: 'project',
+        sortTime: projectSort.value === 'updated' ? p.updated_at : (p.created_at ?? p.updated_at),
+        project: p,
+      })
+    }
+  }
+  for (const s of visibleFinecutSessions.value) {
+    entries.push({
+      kind: 'finecut',
+      sortTime: projectSort.value === 'updated' ? (s.updated ?? s.created) : s.created,
+      session: s,
+    })
+  }
+  return entries.sort((a, b) => b.sortTime - a.sortTime)
+})
+
+const showPendingImports = computed(() => projectKind.value !== 'finecut')
 
 const statusChips = computed(() => {
   const counts = projectPage.value.status_counts
@@ -88,7 +154,13 @@ function onViewportChange(event: MediaQueryListEvent) {
 }
 
 async function filterProjects() {
-  await workspace.goProjects({ page: 1, search: projectSearch.value.trim(), status: projectStatus.value, sort: projectSort.value })
+  const query: Record<string, string | undefined> = {
+    ...(projectSearch.value.trim() ? { search: projectSearch.value.trim() } : {}),
+    ...(projectStatus.value !== 'all' ? { status: projectStatus.value } : {}),
+    ...(projectSort.value === 'updated' ? { sort: 'updated' } : {}),
+    ...(projectKind.value !== 'all' ? { kind: projectKind.value } : {}),
+  }
+  await router.push({ name: 'projects', query })
 }
 
 async function selectStatus(nextStatus: string) {
@@ -102,6 +174,12 @@ async function selectSort(nextSort: ProjectSort) {
   await filterProjects()
 }
 
+async function selectKind(nextKind: ProjectKindFilter) {
+  if (projectKind.value === nextKind) return
+  projectKind.value = nextKind
+  await filterProjects()
+}
+
 async function clearSearch() {
   if (!projectSearch.value && !appliedSearch.value) return
   projectSearch.value = ''
@@ -111,12 +189,13 @@ async function clearSearch() {
 
 async function resetFilters() {
   projectSearch.value = ''
+  projectKind.value = 'all'
   searchInput.value?.focus()
   await selectStatus('all')
 }
 
 async function retryProjects() {
-  await workspace.refreshProjects(list.filter)
+  await workspace.refreshProjects(list.filter, true)
 }
 
 async function changeProjectPage(page: number) {
@@ -125,9 +204,14 @@ async function changeProjectPage(page: number) {
 
 const openProject = workspace.openProject
 
+function openFinecutSession(sessionId: string) {
+  void router.push({ name: 'finecut', query: { session: sessionId } })
+}
+
 async function deleteProject(id: string) {
   await session.act(async () => {
     const result = await list.remove(id)
+    if (project.assetId === id) project.clear()
     if (dockAssetId.value === id) void jobsStore.clearProjectFocus()
     if (highlightedAssetId.value === id) highlightedAssetId.value = null
     session.message = result.cleanup_pending.length
@@ -175,6 +259,7 @@ watch(
     projectSearch.value = filter.search
     projectStatus.value = filter.status
     projectSort.value = filter.sort ?? 'created'
+    projectKind.value = route.query.kind === 'finecut' || route.query.kind === 'roughcut' ? route.query.kind : 'all'
     void workspace.refreshProjects(filter)
   },
   { immediate: true },
@@ -274,6 +359,33 @@ onUnmounted(() => {
               <button v-if="hasFilters" class="btn btn-ghost btn-xs" @click="resetFilters">
                 <LiveIcon name="close" />清除筛选
               </button>
+              <div class="projects-sort-toggle" role="group" aria-label="项目类型筛选">
+                <SelectionSlider :selection="projectKind" />
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :aria-pressed="projectKind === 'all'"
+                  @click="selectKind('all')"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :aria-pressed="projectKind === 'roughcut'"
+                  @click="selectKind('roughcut')"
+                >
+                  粗剪
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost"
+                  :aria-pressed="projectKind === 'finecut'"
+                  @click="selectKind('finecut')"
+                >
+                  精剪<template v-if="finecutSessions.length"> {{ finecutSessions.length }}</template>
+                </button>
+              </div>
               <div class="projects-sort-toggle" role="group" aria-label="项目排序方式">
                 <SelectionSlider :selection="projectSort" />
                 <button
@@ -300,7 +412,7 @@ onUnmounted(() => {
         </div>
 
         <p v-if="pendingImportId" class="hint projects-import-hint" role="status">
-          视频正在导入，完成后会自动进入素材与粗剪。
+          视频正在导入，完成后会自动进入智能粗剪。
         </p>
 
         <!-- Non-project live clip activity strip (hidden when right dock is pinned to avoid duplicate info) -->
@@ -364,10 +476,11 @@ onUnmounted(() => {
 
         <div class="project-grid-scroll" :aria-busy="projectLoading">
           <div
-            v-if="visiblePendingImports.length || projectPage.items.length"
+            v-if="(showPendingImports && visiblePendingImports.length) || unifiedCards.length"
             class="project-card-grid"
           >
             <!-- Pending/Failed pre-project import virtual cards -->
+            <template v-if="showPendingImports">
             <article
               v-for="imp in visiblePendingImports"
               :key="imp.id"
@@ -458,23 +571,32 @@ onUnmounted(() => {
                 </div>
               </div>
             </article>
+            </template>
 
-            <!-- Regular Video Project Cards -->
-            <ProjectCard
-              v-for="project in projectPage.items"
-              :key="project.id"
-              :project="project"
-              :sort="projectSort"
-              :busy="busy"
-              :loading="projectLoading"
-              :highlighted="highlightedAssetId === project.id"
-              :task-focused="dockAssetId === project.id && (isPinnedEffective || dockDrawerOpen)"
-              @open="openProject"
-              @delete="deleteProject"
-              @select="highlightedAssetId = $event"
-              @inspect-tasks="inspectProjectTasks"
-              @control-job="handleControlJob"
-            />
+            <!-- Unified Video Project & Finecut Agent History Cards -->
+            <template v-for="entry in unifiedCards" :key="entry.kind === 'project' ? `p:${entry.project.id}` : `f:${entry.session.id}`">
+              <ProjectCard
+                v-if="entry.kind === 'project'"
+                :project="entry.project"
+                :sort="projectSort"
+                :busy="busy"
+                :loading="projectLoading"
+                :highlighted="highlightedAssetId === entry.project.id"
+                :task-focused="dockAssetId === entry.project.id && (isPinnedEffective || dockDrawerOpen)"
+                @open="openProject"
+                @delete="deleteProject"
+                @select="highlightedAssetId = $event"
+                @inspect-tasks="inspectProjectTasks"
+                @control-job="handleControlJob"
+              />
+              <FinecutSessionCard
+                v-else
+                :item="entry.session"
+                :sort="projectSort"
+                :busy="busy"
+                @open="openFinecutSession"
+              />
+            </template>
           </div>
 
           <div v-else class="project-empty-state">
@@ -505,7 +627,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="projectPage.total || projectPage.pages > 1" class="project-pagination">
+        <div v-if="projectKind !== 'finecut' && (projectPage.total || projectPage.pages > 1)" class="project-pagination">
           <span>共 {{ projectPage.total }} 个项目 · 每页 {{ PROJECT_PAGE_SIZE }} 条</span>
           <div class="join">
             <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</button>

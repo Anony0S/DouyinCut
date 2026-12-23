@@ -263,6 +263,13 @@ def _build_plan(conn, root: Path, *, retention_days: int, now: float) -> Storage
             jobs_by_asset[asset_id].append(dict(row))
             if row["kind"] in ("preview", "export"):
                 export_job_asset[job_id] = asset_id
+        if row["kind"] == "finecut":
+            for source in payload.get("request", {}).get("sources", []):
+                aid = source.get("id")
+                if aid and aid != asset_id:
+                    jobs_by_asset[aid].append(dict(row))
+                    if is_active:
+                        active_asset_ids.add(aid)
         if is_active:
             active_job_ids.add(job_id)
             if isinstance(asset_id, str) and asset_id:

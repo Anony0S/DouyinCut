@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useWorkspace } from '../workspace'
 import { writeClipboard } from '../clipboard'
@@ -8,6 +9,7 @@ import ConfirmPopover from '../components/ConfirmPopover.vue'
 import PublishSettings from '../components/PublishSettings.vue'
 import {
   formatPublishDuration,
+  formatTitleSuggestionFullText,
   hasNativePublishBridge,
   openDouyinCreatorWindow,
   publishApi,
@@ -16,6 +18,7 @@ import {
   type PublishFolder,
   type PublishMonitorOption,
   type PublishVideo,
+  type FinecutIssue,
 } from '../services/publish'
 
 const session = useSessionStore()
@@ -29,6 +32,8 @@ const loadError = ref('')
 
 const accounts = ref<PublishAccount[]>([])
 const folders = ref<PublishFolder[]>([])
+const finecutIssues = ref<FinecutIssue[]>([])
+const hasFinecuts = computed(() => videos.value.some(v => v.folder_id === 'finecut'))
 const monitors = ref<PublishMonitorOption[]>([])
 const videos = ref<PublishVideo[]>([])
 const scannedAt = ref<number | null>(null)
@@ -89,6 +94,7 @@ const matchingVideos = computed(() => {
       video.monitor_name || '',
       video.folder_name,
       video.draft_name || '',
+      video.finecut_angle || '',
       video.matched_account_name || '',
       video.published_account_name || '',
     ].join(' ').toLowerCase()
@@ -215,11 +221,12 @@ async function loadOverview(silent = false) {
       if (id && !accountsById.value.has(id)) delete selectedAccounts[key]
     }
     folders.value = data.folders
+    finecutIssues.value = data.finecut_issues ?? []
     monitors.value = data.monitors
     videos.value = data.videos
     scannedAt.value = data.scanned_at
     if (!accountFilters.value.some(item => item.id === accountFilter.value)) accountFilter.value = 'all'
-    if (!data.folders.some(item => item.id === folderFilter.value)) folderFilter.value = 'all'
+    if (!(folderFilter.value === 'finecut' && hasFinecuts.value) && !data.folders.some(item => item.id === folderFilter.value)) folderFilter.value = 'all'
     videoMenu.value = null
     if (!silent) {
       session.message = `扫描完成，共发现 ${data.videos.length} 个视频`
@@ -341,7 +348,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
       </div>
     </header>
 
-    <template v-if="folders.length">
+    <template v-if="folders.length || videos.length">
       <div class="toolbar">
         <div class="publish-tabs" role="group" aria-label="发布状态筛选">
           <button v-for="item in statuses" :key="item.id" :aria-pressed="statusFilter === item.id" @click="statusFilter = item.id">
@@ -351,6 +358,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         <div class="flex gap-2">
           <select v-model="folderFilter" class="select select-sm w-36" aria-label="按导出目录筛选">
             <option value="all">全部目录</option>
+            <option v-if="hasFinecuts" value="finecut">智能精剪</option>
             <option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option>
           </select>
           <label class="input input-sm w-64">
@@ -387,12 +395,16 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
     </template>
 
     <div ref="board" class="board">
+      <div v-for="item in finecutIssues" :key="item.version" class="alert alert-warning alert-soft mb-2" role="alert">
+        <span>精剪「{{item.product}} · {{item.angle}} V{{item.revision}}」未通过核验。请检查视频或封面缺失、内容不符等问题，恢复文件后刷新。若缺少审片或本机核验记录，请回到精剪重新制作。</span>
+        <RouterLink class="btn btn-xs" :to="{name:'finecut',query:{session:item.session,version:item.version}}">查看原版本</RouterLink>
+      </div>
       <div v-if="loadError" class="publish-empty">
         <p class="text-error">{{ loadError }}</p>
         <button class="btn btn-sm btn-primary" :disabled="loading" @click="loadOverview(false)">重试扫描</button>
       </div>
       <div v-else-if="!folders.length && loading" class="publish-empty">正在扫描成片…</div>
-      <div v-else-if="!folders.length" class="publish-empty">
+      <div v-else-if="!folders.length && !videos.length && !finecutIssues.length" class="publish-empty">
         <h2 class="text-xl font-semibold">准备好第一条成片</h2>
         <p>添加抖音账号和剪映导出目录，扫描后就能在这里挑选视频。</p>
         <div class="setup-grid">
@@ -412,7 +424,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
           </section>
         </div>
       </div>
-      <div v-else-if="!filteredVideos.length" class="publish-empty">
+      <div v-else-if="!filteredVideos.length && (!finecutIssues.length || videos.length)" class="publish-empty">
         <p>{{ videos.length ? '没有符合条件的成片' : '暂未扫描到视频文件（支持 MP4 / MOV / MKV / M4V）' }}</p>
         <button v-if="videos.length" class="btn btn-sm" @click="clearFilters">清空筛选</button>
         <button v-else class="btn btn-sm" @click="settings = 'folders'">检查目录</button>
@@ -443,8 +455,18 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                 </span>
                 <span v-else-if="statusFilter === 'all'" class="subtle">待发布</span>
                 <span v-if="video.reexported_after_publish" class="badge badge-xs badge-soft badge-warning">已重新导出</span>
-                <span v-if="!video.matched_draft" class="subtle">未匹配草稿</span>
+                <span v-if="video.finecut_version" class="truncate" :title="video.recommended_title || video.title_suggestions[0]?.title">精剪 V{{ video.revision }} · {{ video.finecut_angle }}</span>
+                <span v-else-if="!video.matched_draft" class="subtle">未匹配草稿</span>
               </div>
+              <button
+                v-if="video.finecut_version && (video.recommended_title || video.title_suggestions[0])"
+                type="button"
+                class="cart subtle"
+                aria-label="复制精剪推荐文案"
+                :title="formatTitleSuggestionFullText(video.title_suggestions[0] || { title: video.recommended_title || '', body: video.recommended_body || '', hashtags: video.recommended_hashtags || [] })"
+                @click="copyText(formatTitleSuggestionFullText(video.title_suggestions[0] || { title: video.recommended_title || '', body: video.recommended_body || '', hashtags: video.recommended_hashtags || [] }), '推荐标题与文案')">
+                文案：<span class="truncate">{{ video.recommended_title || video.title_suggestions[0]?.title }}</span><LiveIcon name="copy" />
+              </button>
               <button v-if="video.product_cart?.promotion_url" class="cart subtle" aria-label="复制商品链接"
                 :title="video.product_cart.promotion_url" @click="copyText(video.product_cart.promotion_url, '商品链接')">
                 商品链接：<span class="truncate">{{ video.product_cart.promotion_url }}</span><LiveIcon name="copy" />
@@ -507,6 +529,11 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <LiveIcon name="copy" />复制封面路径
           </button>
           <button @click="revealVideo(videoMenu.video)"><LiveIcon name="folder" />定位文件</button>
+          <RouterLink v-if="videoMenu.video.finecut_version && videoMenu.video.finecut_session"
+            :to="{ name: 'finecut', query: { session: videoMenu.video.finecut_session, version: videoMenu.video.finecut_version } }"
+            @click="videoMenu = null">
+            <LiveIcon name="sparkles" />查看精剪版本
+          </RouterLink>
           <button v-if="videoMenu.video.asset_id" @click="workspace.openProject(videoMenu.video.asset_id)">
             <LiveIcon name="external" />查看项目
           </button>

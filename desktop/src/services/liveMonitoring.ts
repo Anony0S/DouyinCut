@@ -23,8 +23,17 @@ export type LiveClipProjectStatus =
   | `roughcut_${ProjectTaskState | 'pending' | 'completed' | 'cancelled'}`
   | `draft_${ProjectTaskState | 'succeeded'}`
   | 'project_missing'
-export type LiveProductClip = { id:string; segment_id:string; segment_index:number; period_id:string; promotion_id:string; product_name:string; start:number; end:number; path:string; status:string; project_status:LiveClipProjectStatus|null; size_bytes:number; duration_us:number|null; asset_id:string|null; import_job_id:string|null; error:string; clip_kind:'single'|'merged'; source_periods:LiveProductClipSource[]; created?:number }
-export type LiveProductClipImportOptions = { autoRoughcut?: boolean }
+export type LiveClipFinecutStatus = {
+  session_id: string
+  job_id: string
+  state: string
+  has_question: boolean
+  approved_count: number
+  version_count: number
+  error: string
+}
+export type LiveProductClip = { id:string; segment_id:string; segment_index:number; period_id:string; promotion_id:string; product_name:string; start:number; end:number; path:string; status:string; project_status:LiveClipProjectStatus|null; finecut_status?:LiveClipFinecutStatus|null; size_bytes:number; duration_us:number|null; asset_id:string|null; import_job_id:string|null; error:string; clip_kind:'single'|'merged'; source_periods:LiveProductClipSource[]; created?:number }
+export type LiveProductClipImportOptions = { autoRoughcut?: boolean; autoFinecut?: boolean }
 export type LiveProductClipBatchImportQueuedItem = { clip_id: string; job_id: string; auto_roughcut: boolean }
 export type LiveProductClipBatchImportSkippedItem = { clip_id: string; reason: string }
 export type LiveProductClipBatchImportResult = {
@@ -120,10 +129,13 @@ export type LiveSession = { id:string; status:string; started:number; ended:numb
 /** Window list entry: enough for the timeline and attention markers; details are read per selected session. */
 export type LiveSessionSummary = { id:string; status:string; started:number; ended:number|null; end_time_source:'observed'|'recovery_check'|null; product_error:boolean }
 export type LiveSessionDeleteResult = { deleted_session_id:string; deleted_segments:number; deleted_product_clips:number; deleted_files:number; bytes_reclaimed:number; retained_files:number; cleanup_pending?:string[] }
+export type LiveRecordingDatesResult = { monitor_id:string; dates:string[] }
 export type LiveMonitorSettings = { auto_record?:boolean; notify_live?:boolean; notify_offline?:boolean; notify_split_complete?:boolean }
 export type LiveMonitor = { id:string; url:string; name:string; auto_record:boolean; notify_live:boolean; notify_offline:boolean; notify_split_complete:boolean; record_requested:boolean; record_held:boolean; retry_blocked:boolean; live_state:string; is_live:boolean|null; live_checked:number|null; last_checked:number|null; error:string|null; sessions:LiveSessionSummary[]; product_platform:RoomPlatformBinding|null }
 
 export const liveMonitoringApi = {
+  recordingDates: (monitorId: string, window: { start: number; end: number }) =>
+    api<LiveRecordingDatesResult>(`/live/monitors/${encodeURIComponent(monitorId)}/recording-dates?window_start=${window.start}&window_end=${window.end}`),
   session: (monitorId: string, sessionId: string) => api<LiveSession | null>(`/live/monitors/${encodeURIComponent(monitorId)}/sessions/${encodeURIComponent(sessionId)}`),
   retryProductListener: (monitorId: string, sessionId: string) => api<{session_id:string;state:'retrying'}>(`/live/monitors/${encodeURIComponent(monitorId)}/sessions/${encodeURIComponent(sessionId)}/product-listener/retry`,'POST'),
   deleteSession: (monitorId: string, sessionId: string) => api<LiveSessionDeleteResult>(`/live/monitors/${encodeURIComponent(monitorId)}/sessions/${encodeURIComponent(sessionId)}`,'DELETE'),
@@ -140,7 +152,11 @@ export const liveMonitoringApi = {
     api<Job|{asset_id:string;state:'imported'}>(
       `/live/product-clips/${encodeURIComponent(id)}/import`,
       'POST',
-      options?.autoRoughcut ? { auto_roughcut: true } : undefined,
+      options?.autoFinecut
+        ? { auto_finecut: true }
+        : options?.autoRoughcut
+          ? { auto_roughcut: true }
+          : undefined,
     ),
   batchImportProductClips: (clipIds: string[], options?: LiveProductClipImportOptions) =>
     api<LiveProductClipBatchImportResult>(

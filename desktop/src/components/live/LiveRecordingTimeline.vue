@@ -23,6 +23,8 @@ const props = defineProps<{
   label: string
   emptyMessage: string
   onDeleteSession: (id: string) => Promise<void>
+  loadRecordingDates?: (window: { start: number; end: number }) => Promise<string[]>
+  recordingDatesVersion?: number
 }>()
 const emit = defineEmits<{ select: [id: string]; 'date-change': [date: string] }>()
 const chronological = computed(() => [...props.sessions].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)))
@@ -99,13 +101,31 @@ function clipsLabel(item: LiveSession) {
 <template>
   <section class="card card-border bg-base-100 live-recording-timeline" aria-label="录制时间线">
     <div class="live-recording-timeline-heading">
-      <h3>录制场次</h3>
-      <span class="text-base-content/60">{{ label }} · {{ sessions.length }} 场</span>
+      <div class="live-recording-timeline-top">
+        <div class="live-recording-timeline-title">
+          <h3>录制场次</h3>
+          <span class="text-base-content/60">{{ label }} · {{ sessions.length }} 场</span>
+        </div>
+        <div class="live-recording-timeline-controls">
+          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading"
+            aria-label="前一天" @click="previousDay">前一天</button>
+          <RecordingDatePicker :value="date" :max="maxDate" :disabled="loading"
+            :load-dates="loadRecordingDates" :cache-version="recordingDatesVersion"
+            @change="emit('date-change', $event)" />
+          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading || !date || date >= maxDate"
+            aria-label="后一天" @click="nextDay">后一天</button>
+          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading || !date"
+            aria-label="回到今天" @click="$emit('date-change', '')">回到今天</button>
+          <span v-if="loading" role="status" class="live-sr-only">正在读取…</span>
+        </div>
+      </div>
       <div v-if="selectedSession" class="live-recording-timeline-summary" aria-live="polite">
-        <span>当前选择：</span>
-        <span>{{ formatLiveTime(selectedSession.started) }} — {{ selectedSession.status === 'recording' ? '至今' : formatLiveTime(selectedSession.ended) }}</span>
-        <span class="live-recording-timeline-duration">{{ duration(selectedSession) }}</span>
-        <span class="text-base-content/60">· {{ state(selectedSession) }}</span>
+        <div class="live-recording-timeline-summary-info">
+          <span>当前选择：</span>
+          <span>{{ formatLiveTime(selectedSession.started) }} — {{ selectedSession.status === 'recording' ? '至今' : formatLiveTime(selectedSession.ended) }}</span>
+          <span class="live-recording-timeline-duration">{{ duration(selectedSession) }}</span>
+          <span class="text-base-content/60">· {{ state(selectedSession) }}</span>
+        </div>
         <ConfirmPopover
           :key="selectedSession.id"
           :title="`删除录制场次「${formatLiveTime(selectedSession.started)}」？`"
@@ -114,7 +134,7 @@ function clipsLabel(item: LiveSession) {
           :confirm-action="() => deleteSession(selectedSession)"
           :disabled="busy || loading || selectedSession.status === 'recording'"
           v-slot="{ open, expanded, popoverId }">
-          <button type="button" class="btn btn-ghost btn-sm text-error"
+          <button type="button" class="btn btn-ghost btn-xs text-error shrink-0"
             :disabled="busy || loading || selectedSession.status === 'recording'"
             :title="selectedSession.status === 'recording' ? '录制中的场次不能删除' : '删除当前录制场次'"
             :aria-label="`删除录制场次：${summary(selectedSession)}`"
@@ -124,17 +144,6 @@ function clipsLabel(item: LiveSession) {
             删除场次
           </button>
         </ConfirmPopover>
-      </div>
-      <div class="live-recording-timeline-controls">
-        <button type="button" class="btn btn-ghost btn-sm" :disabled="loading"
-          aria-label="前一天" @click="previousDay">前一天</button>
-          <RecordingDatePicker :value="date" :max="maxDate" :disabled="loading"
-          @change="emit('date-change', $event)" />
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || !date || date >= maxDate"
-            aria-label="后一天" @click="nextDay">后一天</button>
-        <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || !date"
-          aria-label="回到今天" @click="$emit('date-change', '')">回到今天</button>
-        <span v-if="loading" role="status" class="live-sr-only">正在读取…</span>
       </div>
     </div>
     <div class="live-recording-timeline-scroll">

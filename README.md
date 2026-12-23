@@ -8,13 +8,14 @@ DouyinCut 是一款面向 Windows 的商品视频剪辑工具。它根据视频�
 
 - **视频项目**：按源视频管理素材、商品资料、剪辑要求和多个粗剪方案。
 - **语音粗剪**：使用云端语音识别获取带时间戳的口播，再由文本模型根据要求选择源视频区间。
+- **精剪 Agent**：面向单商品短视频的一体化精剪工作台；通过本地 FFmpeg 0-Token 视觉特征初筛、受控 4 工具主动看片（口播检索 / 4×4 拼图 / 动作条 / 分镜合成单帧自检）与结构化协议，自动渲染 9:16 成片（支持二维推近、段内补镜、双/三分屏、对照卡、画中画、高亮短字幕与微动效）和 3:4 独立封面；支持跨供应商独立带声审片、人工确认放行、本地音乐目录扫描以及完整推荐标题/正文/`#话题` 交接抖音发布助手。
 - **预览与导出**：查看入选理由和源片段，调整切点、顺序后预览，并生成剪映草稿继续精剪。
 - **直播监控与录制**：监控抖音直播间，在本机录制并记录商品讲解区间，手动切分后可导入视频项目。
 - **讲解轨道预览**：悬停查看已封存录制的画面和时间，右键打开所在录制文件，并按场次时间显示刻度。
 - **任务管理**：查看导入、分析、预览及导出任务的进度，并按任务状态进行暂停、恢复或重试。
 - **软件更新**：签名发行版默认启动检查 GitHub Releases，后台下载变动文件，确认后安装。可在本地设置关闭自动检查与下载。v0.27.1 起支持[官方旧版首次原目录覆盖升级](docs/software-updates.md#首次覆盖升级)。
 
-粗剪以口播文本为依据，不识别画面内容。建议使用主要讲解同一款商品的视频，并在导出前人工检查画面、切点和字幕。
+粗剪以口播文本为依据，不识别画面内容；精剪 Agent 会结合口播与主动抽帧看片，并经过本机核验与独立审片（或人工核实放行）。两条流程均建议输入主要讲解同一款商品的视频，并在发布前人工检查画面、切点、字幕与商品表述。
 
 ## 工作流程
 
@@ -86,16 +87,18 @@ Windows 安装、升级和卸载的完整生命周期仍在验收中。随包 FF
 ## 测试
 
 ```powershell
-# 后端测试
-uv run python -m unittest discover -s backend/tests -v
+# 后端测试（pytest；精剪渲染测试需 PATH 可见 FFmpeg/ffprobe）
+$env:PATH = "$PWD\desktop\src-tauri\runtime\media;$env:PATH"
+uv run --project backend pytest backend/tests -q
 
 # 前端类型检查与生产构建
 pnpm --dir desktop run build
 
-# 示例：直播轨道与商品平台前端检查
+# 示例：精剪、发布、粗剪与直播前端检查
+pnpm --dir desktop run test:finecut
+pnpm --dir desktop run test:publish
+pnpm --dir desktop run test:roughcut
 pnpm --dir desktop run test:live-product-rail
-pnpm --dir desktop run test:timeline-thumbnail-scheduling
-pnpm --dir desktop run test:product-platform
 ```
 
 更多前端检查命令列在 [desktop/package.json](desktop/package.json)。模拟测试不代表真实云端接口、付费调用或安装包验收已通过。

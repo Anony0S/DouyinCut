@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { ProjectPage } from '../api'
 import { PROJECT_PAGE_SIZE, projectsApi, type ProjectFilter, type ProjectSort } from '../services/projects'
+import { finecut, type Session as FinecutSession } from '../services/finecut'
 import { projectFilterStatusLabels } from '../presentation'
 import type { LocationQuery } from 'vue-router'
 
@@ -29,13 +30,24 @@ export const useProjectsStore = defineStore('projects', () => {
     items: [], total: 0, page: 1, page_size: PROJECT_PAGE_SIZE, pages: 1,
     status_counts: emptyCounts(), pending_imports: [],
   })
+  const finecutSessions = ref<FinecutSession[]>([])
   const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all', sort: 'created' }), loading = ref(false), error = ref('')
   let request = 0
   async function load(next: ProjectFilter) {
     const current = ++request; filter.value = { ...next }; loading.value = true; error.value = ''
     try {
-      const result = await projectsApi.list(next)
-      if (current === request) { projectPage.value = result; filter.value.page = result.page }
+      const [result, sessionsResult] = await Promise.all([
+        projectsApi.list(next),
+        finecut.sessions().then(
+          sessions => ({ ok: true as const, sessions: Array.isArray(sessions) ? sessions : [] }),
+          () => ({ ok: false as const, sessions: null }),
+        ),
+      ])
+      if (current === request) {
+        projectPage.value = result
+        filter.value.page = result.page
+        if (sessionsResult.ok) finecutSessions.value = sessionsResult.sessions
+      }
     } catch (cause) {
       if (current === request) error.value = cause instanceof Error ? cause.message : '加载视频项目失败，请重试'
       throw cause
@@ -46,5 +58,5 @@ export const useProjectsStore = defineStore('projects', () => {
     await load({ ...filter.value })
     return result
   }
-  return { projectPage, filter, loading, error, load, remove }
+  return { projectPage, finecutSessions, filter, loading, error, load, remove }
 })

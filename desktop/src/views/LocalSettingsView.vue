@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from "../components/SelectionSlider.vue";
-import { nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { useSessionStore } from "../stores/session";
 import { api } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
@@ -21,8 +21,19 @@ const localSections = [
   { id: "update", label: "软件更新", icon: "download" },
 ] as const;
 type LocalSectionId = (typeof localSections)[number]["id"];
-const activeSection = ref<LocalSectionId>("appearance");
+const props = defineProps<{
+  embedded?: boolean;
+  section?: LocalSectionId;
+}>();
+const emit = defineEmits<{
+  "subtitle-dirty": [value: boolean];
+  "update-available": [value: boolean];
+}>();
+const activeSection = ref<LocalSectionId>(props.section || "appearance");
 const session = useSessionStore();
+watch(() => props.section, section => {
+  if (section) activeSection.value = section;
+}, { immediate: true });
 watch(() => session.settingsTarget, section => {
   if (!section) return;
   activeSection.value = section;
@@ -31,6 +42,10 @@ watch(() => session.settingsTarget, section => {
 const subtitleDirty = ref(false);
 const hasUpdateAvailable = ref(false);
 const workDirPath = ref("");
+watch(subtitleDirty, value => { if (props.embedded) emit("subtitle-dirty", value); }, { immediate: true });
+watch(hasUpdateAvailable, value => { if (props.embedded) emit("update-available", value); }, { immediate: true });
+const hasUnsavedChanges = computed(() => subtitleDirty.value);
+defineExpose({ hasUnsavedChanges });
 
 function onLocalTabKeydown(event: KeyboardEvent, index: number) {
   const nextIndex =
@@ -86,7 +101,10 @@ async function runDialogAction() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") closeDialog();
+  if (event.key === "Escape" && dialog.value) {
+    event.preventDefault();
+    closeDialog();
+  }
 }
 window.addEventListener("keydown", onKeydown);
 onUnmounted(() => {
@@ -115,8 +133,8 @@ async function openWorkDirectory() {
 </script>
 
 <template>
-  <section class="local-settings-page mx-auto w-full min-w-0 max-w-[768px] pb-8">
-    <div class="local-page-heading">
+  <section class="local-settings-page w-full min-w-0" :class="embedded ? 'is-embedded' : 'mx-auto max-w-[768px] pb-8'">
+    <div v-if="!embedded" class="local-page-heading">
       <div class="min-w-0">
         <h1 class="page-title"><LiveIcon name="server" />本地设置</h1>
         <p class="page-subtitle">管理界面外观、窗口启动行为、剪映草稿、工作目录与软件更新。</p>
@@ -127,7 +145,7 @@ async function openWorkDirectory() {
       </div>
     </div>
 
-    <div class="settings-tabs local-settings-tabs" role="tablist" aria-label="本地设置">
+    <div v-if="!embedded" class="settings-tabs local-settings-tabs" role="tablist" aria-label="本地设置">
       <SelectionSlider :selection="activeSection" />
       <button
         v-for="(section, index) in localSections"

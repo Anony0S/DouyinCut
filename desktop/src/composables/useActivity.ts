@@ -9,6 +9,7 @@ export type ActivityJob = {
   title: string
   state: string
   asset_id: string | null
+  session_id?: string | null
   progress: number
   updated: number
 }

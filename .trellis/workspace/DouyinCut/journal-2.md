@@ -1431,3 +1431,551 @@ Topics: [.trellis/spec/project/runtime-release.md](../../spec/project/runtime-re
 ### Status
 
 [OK] **Completed**
+
+
+## Session 135: 带货精剪 Agent 方案与三条样片交接
+<!-- trellis-session: v=2 fp=883498eea64c36bf -->
+
+**Date**: 2026-12-17
+**Task**: 带货精剪 Agent 方案与三条样片交接
+**Branch**: `master`
+
+### Summary
+
+项目接续见 .trellis/research/commerce-finecut.md。抖音视频 9:16、封面 3:4，优先用 07 作为样片。仅记录提案，未改应用。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Main Changes
+
+- 研究主题和三份历史剪辑 JSON。本机 .scratch/commerce-finecut/examples 保留原型和成片。
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对 22 个文档链接、32 段记录总帧数及三张封面，10 原片不在原路径。未测试应用或云端。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 核对同源画面替换与 Plan 修订、独立发布封面的接入方式。
+
+
+## Session 136: 带货精剪 Agent 独立页面与第一阶段视频理解
+<!-- trellis-session: v=2 fp=c3e78193a39c9f9e -->
+
+**Date**: 2026-12-17
+**Task**: 带货精剪 Agent 独立页面与第一阶段视频理解
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。确认独立页面，保留原粗剪。记录单视频精剪的创作自由、商品真实性、主动检索和分析复用建议。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 回读研究主题，区分已确认方向、技术建议与未实测目标。仅更新文档。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 讨论自我审片、局部返修和停止条件。
+
+
+## Session 137: 精剪 Agent 创作与审片独立分工
+<!-- trellis-session: v=2 fp=7efeeb0d0903452e -->
+
+**Date**: 2026-12-17
+**Task**: 精剪 Agent 创作与审片独立分工
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。确认创作与审片使用独立上下文和不同任务指令，记录结构化剪辑与工具能力不足时的替代策略。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 已回读研究笔记。未启动开发或调用模型接口。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 讨论审片意见的优先级、返修范围和停止条件。
+
+
+## Session 138: 精剪优先高质量与网络 API，实测后再定成本
+<!-- trellis-session: v=2 fp=820cecaadfddb9b1 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪优先高质量与网络 API，实测后再定成本
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。首阶段暂不预设单条费用上限，软件完成后实测再决定本地模型。记录 Agent 主动提问的条件。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 已核对笔记和本机硬件配置。未下载模型、调用付费接口或测试推理和渲染性能。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 139: 精剪首阶段通过对话调整成片
+<!-- trellis-session: v=2 fp=3810cdad07929567 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪首阶段通过对话调整成片
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。精剪暂不做手动编辑，调整交给创作 Agent。精剪可编辑工程导出仍待定。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 回读修改范围和预览交互建议。仅更新研究记录。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 140: 首版精剪暂不做自主平面设计
+<!-- trellis-session: v=2 fp=5f63ef245aa98799 -->
+
+**Date**: 2026-12-17
+**Task**: 首版精剪暂不做自主平面设计
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。自主平面设计后续待定，保留字幕和独立 3:4 封面。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 已回读首版范围，仅记录讨论结论。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 141: 精剪首版提供基础音乐与自行导入
+<!-- trellis-session: v=2 fp=34eb876d8e7ffb87 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪首版提供基础音乐与自行导入
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。配乐在剪辑阶段完成，选曲、混音和资源管理细节保留为建议。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 已核对研究笔记，未导入素材或启动开发。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 142: 精剪 Agent 长期记忆待定
+<!-- trellis-session: v=2 fp=c76eddfe9a338021 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪 Agent 长期记忆待定
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。个人偏好未必提升销量，保留当前作品的修改记录，暂缓跨作品偏好学习。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 已回读讨论结论与适用范围，仅更新文档。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 143: 精剪首版素材输入、作品管理与发布衔接
+<!-- trellis-session: v=2 fp=46dcf989ebed2a54 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪首版素材输入、作品管理与发布衔接
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。支持主视频加手动添加的辅助视频，默认一条、可生成多条作品，页内管理，审核后可交给发布助手。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对首版与后续自动检索、实际发布的边界，仅更新研究记录。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 144: 精剪首版选定动态工作台
+<!-- trellis-session: v=2 fp=b11e13f42570eaee -->
+
+**Date**: 2026-12-17
+**Task**: 精剪首版选定动态工作台
+**Branch**: `master`
+
+### Summary
+
+更新 .trellis/research/commerce-finecut.md。按创作阶段突出素材输入、任务进度、成片预览与对话修改。
+Topics: [.trellis/research/commerce-finecut.md](../../research/commerce-finecut.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 回读研究笔记，区分已选页面方向和待验证的布局建议。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 145: 精剪 Agent 工作树与首版验收盘点
+<!-- trellis-session: v=2 fp=90df39d1f6ca96a7 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪 Agent 工作树与首版验收盘点
+**Branch**: `master`
+
+### Summary
+
+进度统一查 docs/commerce-finecut-progress.md。设计、实现和主项目分开保留。开发树 05 V1 已生成但未过审。暂停扩展，下一步先验证选镜。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对 33 个本机链接、3 份历史成片摘要、04 与 07 原片在位和首轮取帧计算。未重跑模型或产品测试。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 先对照 04 戴帽和 07 腰线、背面实拍，保留候选与遗漏原因，再评审是否继续。
+
+
+## Session 146: 精剪选镜实测 04 与 07
+<!-- trellis-session: v=2 fp=eb3cc41a7fa72bf2 -->
+
+**Date**: 2026-12-17
+**Task**: 精剪选镜实测 04 与 07
+**Branch**: `master`
+
+### Summary
+
+更新 docs/commerce-finecut-progress.md 第 4 节和 F1 状态。主项目 .scratch/commerce-finecut/selection-r1/ 存本地实验和预览。戴帽与转身复选到同次动作，腰线另选。自动排序会误选尺码牌。实验需要看片复选，未证明 Agent 能自主选镜，未改正式应用。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 两条原片 8665 帧，三组共六段预览核对时长、同组音轨及三栏换画区间，Kettu 浏览器试播，41 个本机链接在位。未测正式模型及成交效果。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 等待用户看三组原声对照，决定继续选镜验证或进入剪辑质量验证。
+
+
+## Session 147: 三组选镜反馈与 07 固定选材试剪
+<!-- trellis-session: v=2 fp=bf4bd465be88ff62 -->
+
+**Date**: 2026-12-17
+**Task**: 三组选镜反馈与 07 固定选材试剪
+**Branch**: `master`
+
+### Summary
+
+更新 docs/commerce-finecut-progress.md 第 4 至 5 节。用户认可三组候选，正式 Agent 自主选镜待测。本机 quality-r1 保留 07 的 11.83 秒试剪、轻配乐与纯口播两版和 3:4 封面，小样待评。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对两版画面摘要、三段口播相关性、时长、双画幅和 44 个本机链接。在 Kettu 浏览器试播、切换音轨、跳转及放大封面。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 先看 07 小样，核对口型、语气衔接、下摆可见性和配乐听感。
+
+
+## Session 148: 07 试剪整体反馈
+<!-- trellis-session: v=2 fp=6d23289f88d00905 -->
+
+**Date**: 2026-12-17
+**Task**: 07 试剪整体反馈
+**Branch**: `master`
+
+### Summary
+
+docs/commerce-finecut-progress.md 已记录用户对 07 固定选材小样的整体评价“还可以”。未判定各单项或正式 Agent 通过。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对进度页第 4.1 节与阶段状态。本轮未运行模型或渲染。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 建议用相同口播和渲染方式对照自主选镜与已有样片，尚未执行。
+
+
+## Session 149: 07 模型选镜受阻与裁切后排序
+<!-- trellis-session: v=2 fp=8093066aaaf015fb -->
+
+**Date**: 2026-12-17
+**Task**: 07 模型选镜受阻与裁切后排序
+**Branch**: `master`
+
+### Summary
+
+更新 docs/commerce-finecut-progress.md 第 4.2 节。阿里云一次 401、RunToken 两次 403，本轮 3 次已用完，未发送原视频或音频。保留自动排序和同声对照，正式 Agent 无选镜结果。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对 3 次请求状态、4 份选镜摘要、对照视频音轨和差异区间、54 个本机链接。Kettu 浏览器试播两个区间。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 先核对接口、模型权限和开发凭据的对应关系。新增请求须另获授权。
+
+
+## Session 150: 07 RunToken 复测与模型配置核对
+<!-- trellis-session: v=2 fp=ea375ee105d5b6f0 -->
+
+**Date**: 2026-12-17
+**Task**: 07 RunToken 复测与模型配置核对
+**Branch**: `master`
+
+### Summary
+
+更新 docs/commerce-finecut-progress.md 第 4.3 节。开发树原客户端返回 HTTP 403 和 1010，同一配置用 SDK 比较候选返回 404。两次均无选镜结果，未改正式程序和配置。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 核对两次请求与错误状态、已保存模型、历史任务和 56 个本机链接。未发送视频音频。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 确认用户测通的连接与新增请求授权，再核实模型清单和选镜结果。
+
+
+## Session 151: 精剪开发版启动与测试配置更正
+<!-- trellis-session: v=2 fp=f57aaeaecdc35f9e -->
+
+**Date**: 2026-12-17
+**Task**: 精剪开发版启动与测试配置更正
+**Branch**: `master`
+
+### Summary
+
+已更正 docs/commerce-finecut-progress.md 第 4.2、4.3 节。此前 07 测试首请求误用旧阿里云地址，四次 RunToken 误用旧模型。已修正本地实验脚本读取顺序，未改用户配置或重发。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 本机核对 5174 设置页和数据库最新版本，开发树第 6 版、主项目第 42 版。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 如需联网复测，先确认接收地址与新授权。
+
+
+## Session 152: 07 候选选镜对照与开发版连接实测
+<!-- trellis-session: v=2 fp=304fc413c3119406 -->
+
+**Date**: 2026-12-17
+**Task**: 07 候选选镜对照与开发版连接实测
+**Branch**: `master`
+
+### Summary
+
+已更新 docs/commerce-finecut-progress.md 第 4.4 节。开发版仅修改文本模型地址。两次授权已用完，单帧验证和十选二均成功，选 G 收腰与 D 衣长。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 共 4747 Token，未上传原视频。复用原时间线，校验 355 帧、音轨摘要，在浏览器试播对照。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 待用户看片。全片自主选镜、独立审片尚未验证。
+
+
+## Session 153: 三轮 12 组实拍选镜明示对照
+<!-- trellis-session: v=2 fp=6adca55dd53567fd -->
+
+**Date**: 2026-12-17
+**Task**: 三轮 12 组实拍选镜明示对照
+**Branch**: `master`
+
+### Summary
+
+已更新 docs/commerce-finecut-progress.md 第 4.4、4.5 节。上一轮两版均能表意，本轮 12 组待反馈。两款同场同主播，候选内选镜。3 次授权已用完，合计 25268 Token。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] 校验样片帧数、时长、原声与画面，浏览器试播 12 组并测试反馈汇总。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 收集用户对照反馈，单列第 11 组实拍证据不足。
+
+
+## Session 154: 三轮选镜对照收到整体反馈
+<!-- trellis-session: v=2 fp=ef4752cf4f5f914c -->
+
+**Date**: 2026-12-17
+**Task**: 三轮选镜对照收到整体反馈
+**Branch**: `master`
+
+### Summary
+
+已更新 docs/commerce-finecut-progress.md 第 4.5 节，用户整体更认可右侧模型选镜，未给逐组评分。
+Topics: [docs/commerce-finecut-progress.md](../../../docs/commerce-finecut-progress.md)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**

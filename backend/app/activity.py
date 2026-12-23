@@ -34,11 +34,13 @@ def _tasks(conn, selection: str) -> list[dict]:
                     (SELECT json_extract(body,'$.clips[0].source_asset_id') FROM objects
                      WHERE kind='plan' AND id=json_extract(j.payload,'$.plan_id')
                      ORDER BY revision DESC LIMIT 1)) AS asset_id,
+                CASE WHEN kind='finecut' THEN json_extract(payload,'$.request.session') END AS session_id,
                 COALESCE(json_extract(payload,'$.product_name'),json_extract(payload,'$.name'),
                     CASE WHEN kind='import' THEN json_extract(payload,'$.path') END) AS label
             FROM jobs j {selection}
         )
-        SELECT id,kind,state,progress,updated,asset_id,COALESCE(
+        SELECT id,kind,state,progress,updated,asset_id,session_id,COALESCE(
+            CASE WHEN kind='finecut' THEN NULLIF(label,'') END,
             (SELECT NULLIF(json_extract(body,'$.product_name'),'') FROM objects
              WHERE kind='project' AND id=t.asset_id ORDER BY revision DESC LIMIT 1),
             (SELECT json_extract(body,'$.name') FROM objects

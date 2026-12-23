@@ -3,6 +3,7 @@ import type { Router } from 'vue-router'
 import type { Job, CloudConfig } from './api'
 import { subscribeJobEvents, type ProgressJob } from './events'
 import { jobsApi } from './services/jobs'
+import { preloadWorkspaceLayout } from './services/layout'
 import { useSessionStore } from './stores/session'
 import { useProjectStore } from './stores/project'
 import { useProjectsStore, filterQuery, projectFilter } from './stores/projects'
@@ -18,8 +19,14 @@ export function createWorkspace(router: Router) {
   }
   async function goProjects(filter: ProjectFilter = list.filter) {await push({name:'projects',query:filterQuery(filter)})}
   async function openProject(id: string) {await push({name:'workspace',params:{id}})}
-  async function goEditor() {if(project.assetId) await openProject(project.assetId)}
-  async function go(name: 'settings'|'local-settings'|'logs'|'live-monitoring'|'publish') {await push({name})}
+  async function openFinecut(sessionId?: string) {
+    await push(sessionId ? { name: 'finecut', query: { session: sessionId } } : { name: 'finecut' })
+  }
+  async function goEditor() {
+    if(project.assetId) await openProject(project.assetId)
+    else await push({name:'workspace',params:{id:''}})
+  }
+  async function go(name: 'settings'|'local-settings'|'logs'|'live-monitoring'|'publish'|'finecut') {await push({name})}
   let pageRequest: { key: string; promise: Promise<void> } | undefined
   function refreshProjects(filter: ProjectFilter, invalidated = false) {
     const key = JSON.stringify(filter)
@@ -28,7 +35,7 @@ export function createWorkspace(router: Router) {
     const request = (async () => {
       // A route load already in progress may predate a completion event.
       if (pending) await pending
-      await session.connect()
+      if (!session.connected) await session.connect()
       const onPage = () => {
         const route = router.currentRoute.value
         return route.name === 'projects' && JSON.stringify(projectFilter(route.query)) === key
@@ -36,7 +43,10 @@ export function createWorkspace(router: Router) {
       if (disposed || (invalidated && !onPage())) return
       await list.load(filter)
       if (onPage() && list.projectPage.page !== filter.page) {
-        await router.replace({name:'projects',query:filterQuery({...filter,page:list.projectPage.page})})
+        const query: Record<string, string | undefined> = filterQuery({...filter,page:list.projectPage.page})
+        const kind = router.currentRoute.value.query.kind
+        if (kind === 'finecut' || kind === 'roughcut') query.kind = kind
+        await router.replace({name:'projects',query})
       }
     })().catch(session.report).finally(() => {
       if (pageRequest?.promise === request) pageRequest = undefined
@@ -81,10 +91,11 @@ export function createWorkspace(router: Router) {
         tasks.push(jobs.refreshLiveClips())
       }
     }
-    if (route.name === 'workspace' && (!changes || changes.some(job =>
+    const workspaceId = route.name === 'workspace' && typeof route.params.id === 'string' ? route.params.id : ''
+    if (workspaceId && (!changes || changes.some(job =>
       project.jobs.some(row => row.id === job.id) || project.latestAnalysis?.id === job.id || project.pendingAnalyzeId === job.id
     ))) {
-      tasks.push(project.load(String(route.params.id), () =>
+      tasks.push(project.load(workspaceId, () =>
         !disposed && !session.navigating && router.currentRoute.value.fullPath === route.fullPath))
     }
     const results = await Promise.allSettled(tasks)
@@ -136,6 +147,7 @@ export function createWorkspace(router: Router) {
       disposed = false
       await router.isReady();await session.connect()
       if(disposed || stopEvents) return
+      void preloadWorkspaceLayout().catch(() => {})
       stopNavigation = router.afterEach(() => {
         if (fullRefresh || progress.size) void scheduleRefresh()
       })
@@ -178,10 +190,10 @@ export function createWorkspace(router: Router) {
     fullRefresh=needSummary=false
     progress.clear()
   }
-  return {goProjects,openProject,goEditor,go,refreshProjects,refresh,controlJob,start,stop}
+  return {goProjects,openProject,openFinecut,goEditor,go,refreshProjects,refresh,controlJob,start,stop}
 }
 export type Workspace = ReturnType<typeof createWorkspace>
-const key: InjectionKey<Workspace> = Symbol('workspace')
+const key: InjectionKey<Workspace> = Symbol.for('douyincut.workspace')
 export function provideWorkspace(workspace: Workspace) {provide(key,workspace)}
 export function useWorkspace() {
   const workspace=inject(key)

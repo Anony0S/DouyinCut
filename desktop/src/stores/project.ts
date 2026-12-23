@@ -209,6 +209,25 @@ async function refresh() {
   await load(id,()=>assetId.value===id && !session.navigating)
 }
 function invalidate() { detailRequest++ }
+function clear() {
+  invalidate()
+  assetId.value = ''
+  savedDraft.value = ''
+  assets.value = []
+  candidates.value = []
+  plans.value = []
+  jobs.value = []
+  artifacts.value = []
+  projectAnalysis.value = null
+  selectedPlan.value = null
+  clearClipHistory()
+  pendingAnalyzeId.value = ''
+  transcript.value = null
+  transcriptVisible.value = false
+  transcriptJobId = ''
+  transcriptLoading.value = false
+  transcriptRequest = null
+}
 async function refreshAfterCleanup() {
   const id = assetId.value
   if (!id) return
@@ -217,22 +236,7 @@ async function refreshAfterCleanup() {
   } catch (error) {
     if (assetId.value !== id) return
     if (!(error instanceof ApiError) || error.status !== 404) throw error
-    invalidate()
-    assetId.value = ''
-    assets.value = []
-    candidates.value = []
-    plans.value = []
-    jobs.value = []
-    artifacts.value = []
-    projectAnalysis.value = null
-    selectedPlan.value = null
-    clearClipHistory()
-    pendingAnalyzeId.value = ''
-    transcript.value = null
-    transcriptVisible.value = false
-    transcriptJobId = ''
-    transcriptLoading.value = false
-    transcriptRequest = null
+    clear()
   }
 }
 async function saveProjectInfo() {await session.act(async()=>{await persistDraft();session.message='项目资料与剪辑设置已保存'})}
@@ -417,6 +421,6 @@ return {projectAnalysis,savedDraft,assets,candidates,plans,jobs,artifacts,assetI
  defaultInstructions,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,transcript,transcriptVisible,transcriptLoading,selectedPlan,
  canUndoClips,clearClipHistory,
  activeAsset,assetPlans,previewArtifact,planDirty,assetJobs,analyzingAsset,latestAnalysis,
- currentDraft,persistDraft,saveProjectInfo,load,refresh,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
+ currentDraft,persistDraft,saveProjectInfo,load,refresh,clear,refreshAfterCleanup,invalidate,checkSwitch,trackRetry,
  analyze,ensureTranscriptLoaded,loadTranscript,expandClipBySentence,insertTranscriptSentence,removeClip,undoClips,createJianyingDraft,savePlan,restorePlan,deletePlan,moveClip,moveClipTo}
 })

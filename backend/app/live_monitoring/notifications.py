@@ -25,7 +25,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 
 def show_toast(title: str, body: str) -> bool:
     """Show a Windows notification-center toast without blocking the caller."""
-    if os.name != "nt":
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
         return False
     env = {**os.environ, "DOUYINCUT_TOAST_TITLE": title[:120], "DOUYINCUT_TOAST_BODY": body[:240],
            "DOUYINCUT_TOAST_APP": _APP_ID}

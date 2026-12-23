@@ -120,6 +120,11 @@ def _project_records(conn, root, cutoff, groups):
             group.files.add(root / "covers" / identifier)
             group.files.add(root / "previews" / "assets" / f"{identifier}.mp4")
             group.link("live_monitors", body.get("source_monitor_id"))
+        elif kind == "finecut":
+            group.link("jobs", body.get("job"))
+            group.link("finecut", body.get("base"))
+        elif kind == "finecut_handoff":
+            group.link("finecut", identifier)
         elif kind == "project":
             group.link("asset", identifier)
         elif kind == "transcript":
@@ -146,6 +151,14 @@ def _project_records(conn, root, cutoff, groups):
         group.link("live_cross_session_merged_clips", payload.get("cross_merge_clip_id"))
         group.files.update(_managed_paths(payload, ("path", "cover_path", "reference_path", "target_path"), roots))
         group.files.update(_managed_paths(result, ("path", "video_path", "original_path"), roots))
+        if row["kind"] == "finecut":
+            request = payload["request"]
+            group.link("finecut", request.get("base"))
+            group.link("finecut_music", request.get("track"))
+            for source in request["sources"]:
+                group.link("asset", source["id"])
+            for version in result.get("versions", []):
+                group.link("finecut", version)
         if row["kind"] == "import":
             _register_original(group, _path(payload.get("original_path")), payload.get("original_file_id"))
         group.files.add(root / "analysis" / identifier)
@@ -166,6 +179,8 @@ def _project_records(conn, root, cutoff, groups):
         group_key = cache_groups.get(cache_key)
         if prefix in ("job-result", "roughcut-timestamps-v1", "roughcut-transcript"):
             group_key = ("jobs", owner)
+        if prefix in ("finecut-progress", "finecut-plan", "finecut-work", "finecut-blocker"):
+            group_key = ("jobs", owner.partition(":")[0])
         if prefix == "qwen-audio-v1":
             asset_hash = owner.partition(":")[0]
             group_key = ("cache", cache_key)

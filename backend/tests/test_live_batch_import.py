@@ -476,6 +476,141 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in clips], [clip_late_split, clip_early_split])
         self.assertEqual([c["created"] for c in clips], [2100.0, 2000.0])
 
+    def test_auto_finecut_chains_import_to_finecut_with_defaults_status_activity_and_toasts(self):
+        clip_path = self._add_clip("clip_fc", product_name="轻羽三防羽绒服")
+        # 1. Missing cloud config rejects immediately with 400
+        res_missing = self.client.post(
+            "/api/v1/live/product-clips/clip_fc/import",
+            headers=self.headers,
+            json={"auto_finecut": True},
+        )
+        self.assertEqual(res_missing.status_code, 400, res_missing.text)
+
+        self._configure_cloud()
+        # 2. Save custom default finecut parameters
+        saved_settings = self.client.put(
+            "/api/v1/finecut/settings",
+            headers=self.headers,
+            json={
+                "music_dir": "",
+                "review_base_url": "",
+                "review_model_id": "",
+                "review_api_key_slot": "",
+                "default_target_duration": 45,
+                "default_count": 2,
+                "default_music": "pulse",
+                "default_skills": ["fast-hook-short", "cover-editorial-studio", "copy-douyin-natural"],
+            },
+        )
+        self.assertEqual(saved_settings.status_code, 200, saved_settings.text)
+        self.assertEqual(saved_settings.json()["default_target_duration"], 45)
+        self.assertEqual(saved_settings.json()["default_count"], 2)
+        self.assertEqual(saved_settings.json()["default_music"], "pulse")
+        self.assertEqual(
+            saved_settings.json()["default_skills"],
+            ["fast-hook-short", "cover-editorial-studio", "copy-douyin-natural"],
+        )
+
+        # 3. Enqueue auto_finecut on unimported clip
+        with self._patch_secrets(_full_secrets()):
+            res = self.client.post(
+                "/api/v1/live/product-clips/clip_fc/import",
+                headers=self.headers,
+                json={"auto_finecut": True},
+            )
+        self.assertEqual(res.status_code, 202, res.text)
+        import_job = res.json()
+        self.assertTrue(import_job["payload"]["auto_finecut"])
+
+        # 4. Worker executes import and automatically enqueues finecut job
+        # Use a sub-millisecond remainder >= 500us to guard against rounding above duration_us // 1000
+        fake_asset = Asset(
+            id="asset_fc001",
+            path=str(clip_path),
+            name=clip_path.name,
+            sha256="b" * 64,
+            duration_us=52_000_700,
+            width=1080,
+            height=1920,
+            has_audio=True,
+        )
+        worker = Worker(self.settings)
+        with patch("app.worker.import_asset", return_value=fake_asset):
+            self.assertTrue(worker.run_once(kinds=("import",)))
+
+        jobs = self.store.jobs(limit=20)
+        fc_jobs = [j for j in jobs if j["kind"] == "finecut"]
+        self.assertEqual(len(fc_jobs), 1)
+        fc_job = fc_jobs[0]
+        fc_req = fc_job["payload"]["request"]
+        self.assertEqual(fc_req["product"], "轻羽三防羽绒服")
+        self.assertEqual(fc_req["target_duration"], 45)
+        self.assertEqual(fc_req["count"], 2)
+        self.assertEqual(fc_req["music"], "pulse")
+        self.assertEqual(fc_req["instructions"], "")
+        self.assertEqual(
+            fc_req["skills"],
+            ["fast-hook-short", "cover-editorial-studio", "copy-douyin-natural"],
+        )
+        self.assertEqual(fc_req["sources"][0]["id"], "asset_fc001")
+        self.assertEqual(fc_req["sources"][0]["end"], 52_000)
+        from app.finecut.protocol import Request as FinecutRequest
+        from app.finecut.service import sources as validate_finecut_sources
+        self.assertIn(0, validate_finecut_sources(self.store, FinecutRequest.model_validate(fc_req)))
+        session_id = fc_req["session"]
+
+        # 5. Activity snapshot exposes session_id for direct navigation
+        from app.activity import activity_snapshot
+        snap = activity_snapshot(self.store)
+        fc_activity = [item for item in snap["jobs"] if item["kind"] == "finecut"]
+        self.assertEqual(len(fc_activity), 1)
+        self.assertEqual(fc_activity[0]["session_id"], session_id)
+        self.assertEqual(fc_activity[0]["title"], "轻羽三防羽绒服")
+
+        # 6. Recording session clip carries finecut_status
+        detail = self.live.recording_session(self.monitor["id"], self.session_id)
+        clip_row = next(c for c in detail["product_clips"] if c["id"] == "clip_fc")
+        self.assertEqual(clip_row["finecut_status"]["session_id"], session_id)
+        self.assertEqual(clip_row["finecut_status"]["state"], "queued")
+
+        # 7. Calling auto_finecut again on an already-imported clip with active finecut is idempotent
+        with self._patch_secrets(_full_secrets()):
+            res_again = self.client.post(
+                "/api/v1/live/product-clips/clip_fc/import",
+                headers=self.headers,
+                json={"auto_finecut": True},
+            )
+        self.assertEqual(res_again.status_code, 202, res_again.text)
+        self.assertEqual(res_again.json()["id"], fc_job["id"])
+
+        # 8. Finecut completion & failure emit Windows toast notifications
+        toasts: list[tuple[str, str]] = []
+        with (
+            patch("app.finecut.service.produce", return_value={"versions": []}),
+            patch("app.live_monitoring.notifications.show_toast", side_effect=lambda t, b: toasts.append((t, b)) or True),
+        ):
+            self.assertTrue(worker.run_once(kinds=("finecut",)))
+        self.assertEqual(len(toasts), 1)
+        self.assertIn("智能精剪已完成", toasts[0][0])
+
+        # 9. Already-imported clip after completion starts a fresh finecut job & failure notifies
+        with self._patch_secrets(_full_secrets()):
+            res_second = self.client.post(
+                "/api/v1/live/product-clips/clip_fc/import",
+                headers=self.headers,
+                json={"auto_finecut": True},
+            )
+        self.assertEqual(res_second.status_code, 202, res_second.text)
+        self.assertNotEqual(res_second.json()["id"], fc_job["id"])
+        with (
+            patch("app.finecut.service.produce", side_effect=RuntimeError("审片超时")),
+            patch("app.live_monitoring.notifications.show_toast", side_effect=lambda t, b: toasts.append((t, b)) or True),
+        ):
+            self.assertTrue(worker.run_once(kinds=("finecut",)))
+        self.assertEqual(len(toasts), 2)
+        self.assertIn("智能精剪失败", toasts[1][0])
+        self.assertIn("审片超时", toasts[1][1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1081,10 +1081,10 @@ impl WindowPreferencesHost {
         let _ = window.show();
     }
 
-    pub fn apply_live_search_window_startup(&self, window: &tauri::WebviewWindow) {
+    pub fn prepare_live_search_window_startup(&self, window: &tauri::WebviewWindow) -> bool {
         let (saved_search, zoom) = {
             let Ok(preferences) = self.preferences.lock() else {
-                return;
+                return false;
             };
             (
                 preferences.live_search_window.clone(),
@@ -1118,8 +1118,17 @@ impl WindowPreferencesHost {
         if saved_search.always_on_top {
             let _ = window.set_always_on_top(true);
         }
+        saved_search.maximized
+    }
+
+    pub fn show_live_search_window(&self, window: &tauri::WebviewWindow) {
+        let maximized = self
+            .preferences
+            .lock()
+            .map(|preferences| preferences.live_search_window.maximized)
+            .unwrap_or(false);
         let _ = window.show();
-        if saved_search.maximized {
+        if maximized {
             let _ = window.maximize();
         }
         let _ = window.set_focus();

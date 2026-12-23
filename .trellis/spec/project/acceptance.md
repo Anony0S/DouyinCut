@@ -102,3 +102,8 @@
 
 - 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.28.2 相同的 Ed25519 公钥，核验 `DouyinCut-0.29.0.json.sig`、`DouyinCut-0.29.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 231 个程序文件的逐段字节哈希；对照 v0.28.2 清单需更新 28 项（31,530,126 字节，约 30.1 MiB）、清理 8 项旧前端哈希产物。
 - 本次构建前通过 122 项直播监控与粗剪后端自动化测试（含 36 项子测试）及前端 `vue-tsc` + `vite build`。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启及真实直播原画流录制效果。
+
+#### 2026-12-24 v0.30.0 签名构建与附件核验
+
+- 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.29.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.30.0.json.sig`、`DouyinCut-0.30.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 236 个程序文件（含 `runtime/_internal/app/finecut/skills/` 下 5 个内置精剪 Skills）的逐段字节哈希；对照 v0.29.0 清单需更新 56 项（33,759,906 字节，约 32.2 MiB）、清理 36 项旧产物。
+- 合并构建前在 `master` 通过 154 项后端自动化测试（含 19 项子测试、16 项依赖 shell PATH FFmpeg 跳过）、前端 `vue-tsc` + `vite build` + 7 项前端验证脚本（`verify-finecut`、`verify-routing`、`verify-roughcut`、`verify-live-recording-timeline`、`verify-live-batch-import`、`verify-publish-assistant`、`verify-secret-input`）及 Tauri `cargo check`。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启。

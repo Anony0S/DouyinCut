@@ -112,3 +112,8 @@
 
 - 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.30.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.31.0.json.sig`、`DouyinCut-0.31.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 236 个程序文件的逐段字节哈希；对照 v0.30.0 清单需更新 47 项（33,729,939 字节，约 32.2 MiB）、清理 32 项旧前端哈希产物。
 - 构建前通过 86 项相关后端自动化测试（含精剪自动时长纠偏与超限确认、精剪会话删除、恢复、粗剪、JSON 引号容错与换款非阻塞提示；2 项依赖真实本地素材样本跳过）、前端 `vue-tsc` + `vite build` 及 6 项前端验证脚本（`verify-finecut`、`verify-job-error`、`verify-delete-confirmation-wiring`、`verify-roughcut`、`verify-asr-clip-linking`、`verify-confirmation-popover`）。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启及真实云端模型超限纠偏效果。
+
+#### 2026-12-24 v0.32.0 签名构建与附件核验
+
+- 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.31.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.32.0.json.sig`、`DouyinCut-0.32.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 236 个程序文件的逐段字节哈希；对照 v0.31.0 清单需更新 49 项（33,851,976 字节，约 32.3 MiB）、清理 34 项旧前端哈希产物。
+- 构建前通过 143 项相关后端自动化测试（覆盖模型服务商 Hub 与旧配置迁移、精剪 Agent v2 与单镜换画面/建议时长、精剪会话删除与专属素材回收、抖音发布弃用/恢复状态、直播批量导入、粗剪、API 与 ASR 恢复；8 项依赖本地样本跳过）、前端 `vue-tsc` + `vite build` 及 5 项前端验证脚本（`verify-finecut`、`verify-publish-assistant`、`verify-secret-input`、`verify-roughcut`、`verify-routing`）。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启及真实多服务商云端连通效果。

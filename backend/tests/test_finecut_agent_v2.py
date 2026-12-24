@@ -465,8 +465,8 @@ def test_target_duration_default_and_alternatives_not_false_blocked():
     with pytest.raises(ValidationError):
         Request(product="外套", sources=[Source(id="a1", start=0, end=5000)], duration_tolerance=31, authorized=True)
 
-    # Upper bound validation: target_duration=30 + duration_tolerance=5 => max 35s
-    src_long = Source(id="a1", start=0, end=60000)
+    # Soft target_duration: 36s with target_duration=30 + duration_tolerance=5 is allowed (under 180s safety cap)
+    src_long = Source(id="a1", start=0, end=200000)
     req_30_tol5 = Request(
         product="外套",
         sources=[src_long],
@@ -483,13 +483,22 @@ def test_target_duration_default_and_alternatives_not_false_blocked():
         cover=Cover(shot=Shot(source=0, start=0), title="外套"), changes="首版", alternatives=[],
     )
     assert validate(cut_ok, {0: src_long}, {0: []}, req_30_tol5)
-    over_scenes = [
+    soft_over_scenes = [
         Scene(voice=None, duration=18000, panels=[Shot(source=0, start=0)], caption="实拍一", line="lower", evidence="实拍"),
         Scene(voice=None, duration=18000, panels=[Shot(source=0, start=20000)], caption="实拍二", line="lower", evidence="实拍"),
     ]
-    cut_over = cut_ok.model_copy(update={"scenes": over_scenes})
-    with pytest.raises(ValueError, match="超过目标 30 秒允许的 ±5 秒上限"):
-        validate(cut_over, {0: src_long}, {0: []}, req_30_tol5)
+    cut_soft_over = cut_ok.model_copy(update={"scenes": soft_over_scenes})
+    assert validate(cut_soft_over, {0: src_long}, {0: []}, req_30_tol5)
+    # Hard safety cap (> 180s) still raises ValueError
+    cap_over_scenes = [
+        Scene(voice=None, duration=30000, panels=[Shot(source=0, start=i * 30000)], caption=f"实拍{i + 1}", line="lower", evidence="实拍")
+        for i in range(6)
+    ] + [
+        Scene(voice=None, duration=5000, panels=[Shot(source=0, start=180000)], caption="实拍7", line="lower", evidence="实拍"),
+    ]
+    cut_cap_over = cut_ok.model_copy(update={"scenes": cap_over_scenes})
+    with pytest.raises(ValueError, match="超出 180 秒安全上限"):
+        validate(cut_cap_over, {0: src_long}, {0: []}, req_30_tol5)
 
     # Internal model notes in cut.alternatives (e.g. "未用促销话术凑时长") must NOT false-trigger local_evidence block.
     prod = Production.__new__(Production)

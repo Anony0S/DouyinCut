@@ -120,7 +120,7 @@ class PublishFolderRequest(Model):
 
 class PublishVideoStatusRequest(Model):
     path: str = Field(min_length=1, max_length=32767)
-    status: Literal["pending", "published"]
+    status: Literal["pending", "published", "discarded"]
     account_id: str | None = Field(default=None, max_length=64)
 
 
@@ -1447,7 +1447,7 @@ class PublishStore:
             title_suggestions_map = self._load_title_suggestions_map(conn)
             record_rows = conn.execute(
                 "SELECT file_key, status, published_account_id, published_account_name, published_account_color, "
-                "published_at, published_file_size, published_file_mtime FROM publish_records"
+                "published_at, published_file_size, published_file_mtime, updated FROM publish_records"
             ).fetchall()
         records = {row["file_key"]: dict(row) for row in record_rows}
         accounts = self.list_accounts()
@@ -1521,7 +1521,11 @@ class PublishStore:
                     account_match_source = "folder"
 
                 record = records.get(file_key)
-                status = record["status"] if record and record["status"] in ("pending", "published") else "pending"
+                status = (
+                    record["status"]
+                    if record and record["status"] in ("pending", "published", "discarded")
+                    else "pending"
+                )
                 reexported_after_publish = False
                 if status == "published" and record:
                     prev_size = record.get("published_file_size")
@@ -1603,6 +1607,7 @@ class PublishStore:
                         else None
                     ),
                     "published_at": record["published_at"] if record and status == "published" else None,
+                    "discarded_at": record["updated"] if record and status == "discarded" else None,
                 })
 
         videos.sort(key=lambda item: (item["modified_at"], item["filename"]), reverse=True)
@@ -1650,6 +1655,23 @@ class PublishStore:
                     "updated=excluded.updated",
                     (file_key, str(resolved), account_id, account_name, account_color, now, stat.st_size, stat.st_mtime, now),
                 )
+            elif body.status == "discarded":
+                conn.execute(
+                    "INSERT INTO publish_records "
+                    "(file_key, path, status, published_account_id, published_account_name, published_account_color, "
+                    "published_at, published_file_size, published_file_mtime, updated) "
+                    "VALUES (?, ?, 'discarded', NULL, NULL, NULL, NULL, NULL, NULL, ?) "
+                    "ON CONFLICT(file_key) DO UPDATE SET "
+                    "path=excluded.path, status='discarded', "
+                    "published_account_id=NULL, "
+                    "published_account_name=NULL, "
+                    "published_account_color=NULL, "
+                    "published_at=NULL, "
+                    "published_file_size=NULL, "
+                    "published_file_mtime=NULL, "
+                    "updated=excluded.updated",
+                    (file_key, str(resolved), now),
+                )
             else:
                 conn.execute("DELETE FROM publish_records WHERE file_key=?", (file_key,))
         return {
@@ -1660,6 +1682,7 @@ class PublishStore:
             "published_account_name": account_name if body.status == "published" else None,
             "published_account_color": account_color if body.status == "published" else None,
             "published_at": now if body.status == "published" else None,
+            "discarded_at": now if body.status == "discarded" else None,
         }
 
     def open_video(self, body: PublishVideoOpenRequest) -> dict:

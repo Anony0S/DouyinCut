@@ -18,6 +18,7 @@ import {
   type PublishFolder,
   type PublishMonitorOption,
   type PublishVideo,
+  type PublishVideoStatus,
   type FinecutIssue,
 } from '../services/publish'
 
@@ -38,7 +39,7 @@ const monitors = ref<PublishMonitorOption[]>([])
 const videos = ref<PublishVideo[]>([])
 const scannedAt = ref<number | null>(null)
 
-const statusFilter = ref<'pending' | 'published' | 'all'>('pending')
+const statusFilter = ref<'pending' | 'published' | 'all' | 'discarded'>('pending')
 const accountFilter = ref<string>('all')
 const folderFilter = ref<string>('all')
 const search = ref('')
@@ -55,7 +56,7 @@ function showVideoMenu(video: PublishVideo, event: MouseEvent) {
   videoMenu.value = {
     video,
     left: Math.max(8, Math.min(anchor.left, window.innerWidth - 268)),
-    top: Math.max(8, Math.min(anchor.bottom + 4, window.innerHeight - 300)),
+    top: Math.max(8, Math.min(anchor.bottom + 4, window.innerHeight - 320)),
   }
 }
 
@@ -73,16 +74,20 @@ const accountsById = computed(() => new Map(accounts.value.map(item => [item.id,
 const missingFolders = computed(() => folders.value.filter(folder => !folder.exists))
 const pendingCount = computed(() => videos.value.filter(v => v.status === 'pending').length)
 const publishedCount = computed(() => videos.value.filter(v => v.status === 'published').length)
+const discardedCount = computed(() => videos.value.filter(v => v.status === 'discarded').length)
+const activeCount = computed(() => pendingCount.value + publishedCount.value)
 
 const statuses = computed(() => [
   { id: 'pending', label: '待发布', count: pendingCount.value },
   { id: 'published', label: '已发布', count: publishedCount.value },
-  { id: 'all', label: '全部', count: videos.value.length },
+  { id: 'all', label: '全部', count: activeCount.value },
+  { id: 'discarded', label: '已弃用', count: discardedCount.value },
 ] as const)
 
 const matchingVideos = computed(() => {
   const q = search.value.trim().toLowerCase()
   return videos.value.filter(video => {
+    if (statusFilter.value === 'all' && video.status === 'discarded') return false
     if (statusFilter.value !== 'all' && video.status !== statusFilter.value) return false
     if (folderFilter.value !== 'all' && video.folder_id !== folderFilter.value) return false
     if (!q) return true
@@ -177,7 +182,7 @@ function cancelAccountSwitch() {
 }
 
 function statusConfirmTitle(video: PublishVideo): string {
-  return video.status === 'published' ? '确认恢复为待发布？' : '确认标记为已发布？'
+  return video.status === 'pending' ? '确认标记为已发布？' : '确认恢复为待发布？'
 }
 
 function statusConfirmMessage(video: PublishVideo): string {
@@ -185,10 +190,18 @@ function statusConfirmMessage(video: PublishVideo): string {
   if (video.status === 'published') {
     return `将取消「${label}」的已发布状态，并重新放回待发布列表。`
   }
+  if (video.status === 'discarded') {
+    return `将把「${label}」从「已弃用」恢复到待发布列表。`
+  }
   const account = selectedAccountObject(video)
   return account
     ? `将把「${label}」标记为已发布（发布抖音号：${account.name}）。`
     : `将把「${label}」标记为已发布（当前未选择具体抖音号）。`
+}
+
+function discardConfirmMessage(video: PublishVideo): string {
+  const label = video.product_name || video.filename
+  return `将把「${label}」移入「已弃用」，不再显示在待发布列表与发布助手中；不会删除本地视频文件，可随时恢复。`
 }
 
 function matchSourceLabel(source: PublishAccountMatchSource): string {
@@ -261,20 +274,28 @@ async function publishVideoWithSelectedAccount(video: PublishVideo) {
   await openCreatorForAccount(account, video.file_key)
 }
 
-async function toggleVideoStatus(video: PublishVideo) {
+async function setVideoStatus(video: PublishVideo, nextStatus: PublishVideoStatus) {
   if (busyVideoKey.value) return
   busyVideoKey.value = video.file_key
-  const nextStatus = video.status === 'published' ? 'pending' : 'published'
   const accountId = nextStatus === 'published' ? (selectedAccountFor(video) || null) : null
   try {
     await publishApi.setVideoStatus(video.path, nextStatus, accountId)
     await loadOverview(true)
-    session.message = nextStatus === 'published' ? '已标记为已发布' : '已恢复为待发布'
+    session.message = nextStatus === 'published'
+      ? '已标记为已发布'
+      : nextStatus === 'discarded'
+        ? '已移入已弃用（未删除本地文件）'
+        : '已恢复为待发布'
   } catch (cause) {
     session.report(cause)
   } finally {
     busyVideoKey.value = ''
   }
+}
+
+async function toggleVideoStatus(video: PublishVideo) {
+  const nextStatus: PublishVideoStatus = video.status === 'pending' ? 'published' : 'pending'
+  await setVideoStatus(video, nextStatus)
 }
 
 async function revealVideo(video: PublishVideo) {
@@ -425,12 +446,12 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         </div>
       </div>
       <div v-else-if="!filteredVideos.length && (!finecutIssues.length || videos.length)" class="publish-empty">
-        <p>{{ videos.length ? '没有符合条件的成片' : '暂未扫描到视频文件（支持 MP4 / MOV / MKV / M4V）' }}</p>
+        <p>{{ videos.length ? (statusFilter === 'discarded' && !discardedCount ? '暂无已弃用的成片' : '没有符合条件的成片') : '暂未扫描到视频文件（支持 MP4 / MOV / MKV / M4V）' }}</p>
         <button v-if="videos.length" class="btn btn-sm" @click="clearFilters">清空筛选</button>
         <button v-else class="btn btn-sm" @click="settings = 'folders'">检查目录</button>
       </div>
       <ul v-else class="video-grid">
-        <li v-for="video in filteredVideos" :key="video.file_key" class="video-card">
+        <li v-for="video in filteredVideos" :key="video.file_key" class="video-card" :class="{ 'is-discarded': video.status === 'discarded' }">
           <div class="summary">
             <button class="cover" :disabled="!video.cover_url" :title="video.cover_url ? '点击预览 3:4 封面' : '暂无封面'"
               @click="openCoverPreview(video)">
@@ -449,9 +470,12 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                 <span>·</span>
                 <span>{{ formatTime(video.modified_at).slice(5) }}</span>
               </div>
-              <div v-if="video.status === 'published' || video.reexported_after_publish || !video.matched_draft || statusFilter === 'all'" class="meta">
+              <div v-if="video.status === 'published' || video.status === 'discarded' || video.reexported_after_publish || !video.matched_draft || statusFilter === 'all'" class="meta">
                 <span v-if="video.status === 'published'" class="published truncate" :title="formatTime(video.published_at)">
                   已发布 {{ video.published_account_name }}
+                </span>
+                <span v-else-if="video.status === 'discarded'" class="discarded truncate" :title="formatTime(video.discarded_at ?? null)">
+                  已弃用
                 </span>
                 <span v-else-if="statusFilter === 'all'" class="subtle">待发布</span>
                 <span v-if="video.reexported_after_publish" class="badge badge-xs badge-soft badge-warning">已重新导出</span>
@@ -490,18 +514,45 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             </div>
           </div>
           <div class="actions">
-            <button class="btn btn-sm btn-square btn-ghost mr-auto" aria-label="更多操作" title="更多操作" @click="showVideoMenu(video, $event)">
+            <button class="btn btn-sm btn-square btn-ghost more-btn" aria-label="更多操作" title="更多操作" @click="showVideoMenu(video, $event)">
               <LiveIcon name="more" />
             </button>
-            <ConfirmPopover v-slot="{ open }" :title="statusConfirmTitle(video)" :message="statusConfirmMessage(video)"
-              :confirm-label="video.status === 'published' ? '确认恢复' : '确认已发布'" confirm-color="neutral"
-              :disabled="!!busyVideoKey" :confirm-action="() => toggleVideoStatus(video)">
-              <button class="btn btn-sm btn-ghost" :disabled="!!busyVideoKey" @click="open">
-                <LiveIcon :name="video.status === 'published' ? 'refresh' : 'check'" />
-                {{ video.status === 'published' ? '恢复待发布' : '标记已发布' }}
+            <ConfirmPopover
+              v-if="video.status !== 'discarded'"
+              v-slot="{ open }"
+              title="确认弃用这条成片？"
+              :message="discardConfirmMessage(video)"
+              confirm-label="确认弃用"
+              confirm-color="error"
+              :disabled="!!busyVideoKey"
+              :confirm-action="() => setVideoStatus(video, 'discarded')">
+              <button
+                type="button"
+                class="btn btn-sm btn-square btn-ghost discard-btn"
+                aria-label="弃用"
+                title="弃用（不删除本地文件）"
+                :disabled="!!busyVideoKey"
+                @click="open">
+                <LiveIcon name="trash" />
               </button>
             </ConfirmPopover>
-            <button class="btn btn-sm btn-soft btn-primary" :disabled="!nativeSupported || !selectedAccountFor(video) || !!openingAccountId"
+            <span class="actions-spacer" aria-hidden="true"></span>
+            <ConfirmPopover v-slot="{ open }" :title="statusConfirmTitle(video)" :message="statusConfirmMessage(video)"
+              :confirm-label="video.status === 'pending' ? '确认已发布' : '确认恢复'" confirm-color="neutral"
+              :disabled="!!busyVideoKey" :confirm-action="() => toggleVideoStatus(video)">
+              <button
+                class="btn btn-sm"
+                :class="video.status === 'discarded' ? 'btn-soft btn-primary' : 'btn-ghost'"
+                :disabled="!!busyVideoKey"
+                @click="open">
+                <LiveIcon :name="video.status === 'pending' ? 'check' : 'refresh'" />
+                {{ video.status === 'pending' ? '标记已发布' : '恢复待发布' }}
+              </button>
+            </ConfirmPopover>
+            <button
+              v-if="video.status !== 'discarded'"
+              class="btn btn-sm btn-soft btn-primary"
+              :disabled="!nativeSupported || !selectedAccountFor(video) || !!openingAccountId"
               :title="nativeSupported ? '打开所选账号的创作者上传页' : '请在 Windows 桌面端打开发布页'"
               @click="publishVideoWithSelectedAccount(video)">
               <LiveIcon name="external" />打开发布页
@@ -520,6 +571,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <p class="truncate">{{ videoMenu.video.folder_name }} · {{ formatSize(videoMenu.video.size_bytes) }}</p>
             <p>导出于 {{ formatTime(videoMenu.video.modified_at) }}</p>
             <p v-if="videoMenu.video.published_at">发布于 {{ formatTime(videoMenu.video.published_at) }}</p>
+            <p v-if="videoMenu.video.discarded_at">弃用于 {{ formatTime(videoMenu.video.discarded_at) }}</p>
           </div>
           <button v-if="videoMenu.video.product_name" @click="copyText(videoMenu.video.product_name, '商品名称')">
             <LiveIcon name="copy" />复制商品名称
@@ -680,6 +732,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 }
 .video-card { padding: 15px 15px 10px; display: flex; flex-direction: column; }
 .video-card:hover { border-color: color-mix(in srgb, var(--color-primary) 24%, var(--app-border)); }
+.video-card.is-discarded .cover { opacity: 0.72; }
 .summary { display: flex; gap: 15px; flex: 1; }
 .cover {
   width: 111px;
@@ -730,6 +783,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 .meta, .cart { display: flex; gap: 6px; align-items: center; white-space: nowrap; min-width: 0; }
 .meta svg, .cart svg { flex: none; }
 .published { color: var(--accent-ink); font-size: 12px; }
+.discarded { color: var(--text-muted); font-size: 12px; }
 .account-picker { position: relative; --account-color: var(--color-warning); }
 .account-picker i, .account-picker svg {
   position: absolute;
@@ -754,21 +808,38 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 }
 .account-picker select:enabled:hover { border-color: var(--account-color); }
 .actions { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--app-border); margin-top: 13px; padding-top: 9px; }
+.actions-spacer { flex: 1; }
 .actions .btn { font-size: 13px; padding-inline: 9px; height: 32px; }
 .actions .btn-square { width: 32px; padding: 0; }
 .actions .btn-ghost { color: var(--text-muted); }
-.actions .btn-square svg { width: 19px; height: 19px; stroke-width: 3.5px; }
+.actions .more-btn svg { width: 19px; height: 19px; stroke-width: 3.5px; }
+.actions .discard-btn:enabled:hover { color: var(--color-error); }
 .menu-shade { position: fixed; inset: 0; z-index: 45; }
 .file-menu {
   position: fixed;
   width: 260px;
-  max-height: min(290px, 94vh);
+  max-height: min(320px, 94vh);
   overflow: auto;
   padding: 6px;
 }
-.file-menu > div { padding: 6px 10px; border-bottom: 1px solid var(--app-border); }
-.file-menu button { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 7px 10px; border-radius: 7px; width: 100%; }
-.file-menu button:hover { background: var(--surface-soft); color: var(--accent-ink); }
+.file-menu > div { padding: 6px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--app-border); }
+.file-menu button,
+.file-menu a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  width: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+}
+.file-menu button:hover,
+.file-menu a:hover { background: var(--surface-soft); color: var(--accent-ink); }
 @container (max-width: 1080px) {
   .video-grid { gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 302px), 1fr)); }
   .video-card { padding: 12px 12px 9px; }

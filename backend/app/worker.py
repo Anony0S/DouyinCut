@@ -87,7 +87,8 @@ class Worker:
         payload = job["payload"]
         asset_id = result["asset_id"]
         snapshot = payload.get("auto_roughcut_snapshot") if payload.get("auto_roughcut") else None
-        if payload.get("live_product_clip_id") and payload.get("product_name"):
+        finecut_only_import = bool(payload.get("auto_finecut") or payload.get("purpose") == "finecut")
+        if payload.get("live_product_clip_id") and payload.get("product_name") and not finecut_only_import:
             from .ai.roughcut import DEFAULT_INSTRUCTIONS
             from .projects.service import ProjectDraft, new_project_draft, save_draft
             if isinstance(snapshot, dict):
@@ -206,6 +207,8 @@ class Worker:
             asset.source_monitor_id = payload.get("source_monitor_id")
             asset.original_path = payload.get("original_path")
             asset.original_file_id = payload.get("original_file_id")
+            if payload.get("purpose") == "finecut" or payload.get("auto_finecut"):
+                asset.purpose = "finecut"
             if display_name:
                 asset.name = display_name
             objects.append(("asset", asset.model_dump()))

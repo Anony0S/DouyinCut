@@ -954,7 +954,11 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise HTTPException(409, str(exc)) from None
 
     @app.post("/api/v1/assets/upload", status_code=202)
-    async def upload_file(request: Request, filename: str = Query(min_length=1, max_length=255)):
+    async def upload_file(
+        request: Request,
+        filename: str = Query(min_length=1, max_length=255),
+        purpose: Literal["project", "finecut"] = Query(default="project"),
+    ):
         display_name = filename.replace("\\", "/").rsplit("/", 1)[-1]
         suffix = Path(display_name).suffix.lower()
         if suffix not in _VIDEO_EXTENSIONS:
@@ -973,7 +977,10 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             if not size:
                 raise ValueError("所选视频为空文件")
             temporary.rename(final)
-            return store.enqueue("import", {"path": str(final), "display_name": display_name})
+            payload = {"path": str(final), "display_name": display_name}
+            if purpose == "finecut":
+                payload["purpose"] = "finecut"
+            return store.enqueue("import", payload)
         except BaseException as exc:
             for owned in (temporary, final):
                 try:

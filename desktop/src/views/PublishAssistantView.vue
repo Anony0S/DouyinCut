@@ -35,15 +35,16 @@ const coverPreviewOpen = ref(false)
 
 const currentAccount = computed(() => accounts.value.find(item => item.id === props.accountId) ?? null)
 
+const activeVideos = computed(() => videos.value.filter(v => v.status !== 'discarded'))
 const accountPendingVideos = computed(() =>
-  videos.value.filter(v => v.status === 'pending' && v.matched_account_id === props.accountId),
+  activeVideos.value.filter(v => v.status === 'pending' && v.matched_account_id === props.accountId),
 )
 const otherPendingVideos = computed(() =>
-  videos.value.filter(v => v.status === 'pending' && v.matched_account_id !== props.accountId),
+  activeVideos.value.filter(v => v.status === 'pending' && v.matched_account_id !== props.accountId),
 )
-const publishedVideos = computed(() => videos.value.filter(v => v.status === 'published'))
+const publishedVideos = computed(() => activeVideos.value.filter(v => v.status === 'published'))
 
-const currentVideo = computed(() => videos.value.find(v => v.file_key === selectedVideoKey.value) ?? null)
+const currentVideo = computed(() => activeVideos.value.find(v => v.file_key === selectedVideoKey.value) ?? null)
 const currentTitleSuggestions = computed<PublishTitleSuggestion[]>(() => currentVideo.value?.title_suggestions ?? [])
 const generatingCurrentTitles = computed(() =>
   Boolean(currentVideo.value && generatingVideoKey.value === currentVideo.value.file_key),
@@ -125,14 +126,14 @@ function formatSize(bytes: number): string {
 
 function chooseDefaultVideo(preferredKey?: string) {
   const key = (preferredKey ?? selectedVideoKey.value).trim()
-  if (key && videos.value.some(v => v.file_key === key)) {
+  if (key && activeVideos.value.some(v => v.file_key === key)) {
     selectedVideoKey.value = key
     return
   }
   const next =
     accountPendingVideos.value[0]
     || otherPendingVideos.value[0]
-    || videos.value[0]
+    || activeVideos.value[0]
     || null
   selectedVideoKey.value = next?.file_key || ''
 }
@@ -324,10 +325,10 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         <select
           v-model="selectedVideoKey"
           class="select select-sm w-full"
-          :disabled="!videos.length"
+          :disabled="!activeVideos.length"
           :title="currentVideo ? (currentVideo.product_name || currentVideo.filename) : undefined"
           aria-label="切换当前发布视频">
-          <option v-if="!videos.length" value="">暂无已扫描视频</option>
+          <option v-if="!activeVideos.length" value="">暂无可发布视频</option>
           <optgroup v-if="accountPendingVideos.length" label="当前账号 · 待发布">
             <option v-for="video in accountPendingVideos" :key="video.file_key" :value="video.file_key">
               {{ video.product_name || video.filename }}

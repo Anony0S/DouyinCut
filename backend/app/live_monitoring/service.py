@@ -1972,6 +1972,7 @@ class LiveStore:
                     payload["auto_roughcut"] = True
                     payload["auto_roughcut_snapshot"] = snapshot
                 if auto_finecut:
+                    payload["purpose"] = "finecut"
                     payload["auto_finecut"] = True
                     payload["auto_finecut_snapshot"] = fc_snapshot
                 conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",

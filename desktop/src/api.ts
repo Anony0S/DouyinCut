@@ -99,8 +99,10 @@ export async function apiJson<T>(path: string, options: RequestInit): Promise<T>
   return parsed.data as T
 }
 
-export async function uploadVideo(file: File): Promise<Job> {
-  const response = await apiRequest(`/assets/upload?filename=${encodeURIComponent(file.name)}`, {
+export async function uploadVideo(file: File, options?: { purpose?: 'project' | 'finecut' }): Promise<Job> {
+  const query = new URLSearchParams({ filename: file.name })
+  if (options?.purpose === 'finecut') query.set('purpose', 'finecut')
+  const response = await apiRequest(`/assets/upload?${query.toString()}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   })
   const parsed = await readJsonSafely(response)

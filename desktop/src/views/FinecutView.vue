@@ -14,7 +14,6 @@ import JobErrorDetails from '../components/JobErrorDetails.vue'
 import SelectionSlider from '../components/SelectionSlider.vue'
 import WorkspaceSplit from '../components/WorkspaceSplit.vue'
 import FinecutActionModals, { type HandoffSnapshot } from '../components/finecut/FinecutActionModals.vue'
-import FinecutAuxPickerModal from '../components/finecut/FinecutAuxPickerModal.vue'
 import FinecutBriefParams from '../components/finecut/FinecutBriefParams.vue'
 import FinecutProcessMessage from '../components/finecut/FinecutProcessMessage.vue'
 import FinecutTracePanel from '../components/finecut/FinecutTracePanel.vue'
@@ -92,12 +91,8 @@ function displayState(state: string, question?: boolean) {
 }
 
 // Core Data
-const catalog = ref<VideoProject[]>([])
 type SourceProject = Pick<VideoProject, 'id' | 'duration_us' | 'name' | 'product_name'>
 const knownProjects = ref<Record<string, SourceProject>>({})
-const search = ref('')
-const page = ref(1)
-const pages = ref(1)
 const cloud = ref<CloudConfig | null>(null)
 const detail = ref<Detail | null>(null)
 const recentSessions = ref<Session[]>([])
@@ -652,7 +647,6 @@ const pending = ref<Brief | null>(null)
 const submitting = ref(false)
 const trackFile = ref<File | null>(null)
 const licensed = ref(false)
-const auxPickerOpen = ref(false)
 const unlockJob = ref<Run | null>(null)
 
 const handing = ref<HandoffSnapshot | null>(null)
@@ -661,7 +655,6 @@ const handingBusy = ref(false)
 // Polling & Background Job Tracking
 let timer: number | undefined
 let sessionReqId = 0
-let projectReqId = 0
 const following = ref('')
 const knownVersionIds = ref<Set<string>>(new Set())
 
@@ -1004,7 +997,7 @@ function clearComposerState() {
 }
 async function importVideos(files: File[]) {
   dragging.value = false
-  if (!files.length || busy.value || revising.value || pending.value || auxPickerOpen.value) return
+  if (!files.length || busy.value || revising.value || pending.value) return
   importError.value = ''
   if (files.length + brief.value.sources.length > 8) {
     importError.value = '一次最多添加 8 段视频'
@@ -1017,7 +1010,7 @@ async function importVideos(files: File[]) {
         throw new Error('请选择视频文件')
       }
       importing.value = `正在导入 ${i + 1}/${files.length} · ${file.name}`
-      let job = await projectsApi.upload(file)
+      let job = await projectsApi.upload(file, { purpose: 'finecut' })
       while (generation === sessionReqId && ['running', 'queued'].includes(job.state)) {
         await new Promise(resolve => window.setTimeout(resolve, 650))
         if (generation !== sessionReqId) return
@@ -1033,7 +1026,6 @@ async function importVideos(files: File[]) {
       knownProjects.value[item.id] = item
       addAux(item)
     }
-    void loadProjects()
   } catch (cause) {
     if (generation === sessionReqId) importError.value = cause instanceof Error ? cause.message : '导入失败，请重新添加'
   } finally {
@@ -1082,7 +1074,7 @@ function notify(text: string) {
 
 // Asset Helpers
 function projectInfo(id: string) {
-  return knownProjects.value[id] || catalog.value.find((p) => p.id === id)
+  return knownProjects.value[id]
 }
 
 function sourceName(id: string) {
@@ -1112,22 +1104,6 @@ function stateBadgeClass(state: string) {
   if (state === 'failed') return 'badge-error'
   if (state === 'paused' || state === 'cancelled' || state === 'needs_confirmation') return 'badge-warning'
   return 'badge-primary'
-}
-
-// Data Loading
-async function loadProjects() {
-  const reqId = ++projectReqId
-  try {
-    const data = await projectsApi.list({ page: page.value, search: search.value.trim(), status: 'all' })
-    if (reqId !== projectReqId) return
-    catalog.value = data.items
-    const merged = { ...knownProjects.value }
-    for (const item of data.items) merged[item.id] = item
-    knownProjects.value = merged
-    pages.value = Math.max(1, data.pages)
-  } catch (cause) {
-    if (reqId === projectReqId) session.report(cause)
-  }
 }
 
 function openCloudFinecutSettings() {
@@ -1979,10 +1955,6 @@ function onGlobalKeydown(event: KeyboardEvent) {
     unlockJob.value = null
     return
   }
-  if (auxPickerOpen.value) {
-    auxPickerOpen.value = false
-    return
-  }
 }
 
 // Frozen Handoff Snapshot
@@ -2158,7 +2130,6 @@ onMounted(async () => {
     const [cloudRes] = await Promise.all([
       cloudApi.load().catch(() => null),
       loadSettings(),
-      loadProjects(),
       loadRecentSessions(),
     ])
     cloud.value = cloudRes?.config || null
@@ -2188,7 +2159,6 @@ function handleActivate() {
   void Promise.all([
     cloudApi.load().then((res) => { cloud.value = res?.config || null }).catch(() => null),
     loadSettings(),
-    loadProjects(),
     loadRecentSessions(),
   ])
   const qSession = typeof route.query.session === 'string' ? route.query.session : ''
@@ -2440,7 +2410,7 @@ onUnmounted(() => {
           </div>
         </aside>
 
-        <!-- 阶段 1A：空白页单卡双入口（拖入/点击添加 + 从已有项目选择） -->
+        <!-- 阶段 1A：空白页单卡入口（拖入或点击添加本地视频） -->
         <div v-if="stageMode === 'empty'" class="fc-empty-stage">
           <div class="fc-empty-inner">
             <div class="fc-empty-choices">
@@ -2454,16 +2424,6 @@ onUnmounted(() => {
                 <span class="fc-choice-icon is-primary"><LiveIcon name="upload" /></span>
                 <strong>{{ dragging ? '松开即可添加视频' : '拖入视频，或点击添加' }}</strong>
                 <span class="fc-muted">支持 MP4 / MOV / MKV 等格式，可添加多段同款素材</span>
-              </button>
-              <button
-                type="button"
-                class="fc-choice-card"
-                :disabled="busy"
-                @click="auxPickerOpen = true"
-              >
-                <span class="fc-choice-icon"><LiveIcon name="folder" /></span>
-                <strong>从已有视频项目选择</strong>
-                <span class="fc-muted">复用项目库中已导入的商品视频</span>
               </button>
             </div>
             <p v-if="importing" role="status" class="text-xs fc-muted text-center m-0">{{ importing }}</p>
@@ -2596,14 +2556,6 @@ onUnmounted(() => {
                 @click="filePicker?.click()"
               >
                 <LiveIcon name="plus" />本地视频
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs btn-ghost"
-                :disabled="busy || brief.sources.length >= 8"
-                @click="auxPickerOpen = true"
-              >
-                <LiveIcon name="folder" />已有素材
               </button>
             </div>
           </div>
@@ -3524,21 +3476,6 @@ onUnmounted(() => {
       @submit-confirm="() => {}"
       @close-unlock="unlockJob = null"
       @confirm-unlock="confirmUnlock"
-    />
-
-    <FinecutAuxPickerModal
-      :open="auxPickerOpen"
-      :search="search"
-      :catalog="catalog"
-      :selected-ids="brief.sources.map((s) => s.id)"
-      :source-count="brief.sources.length"
-      :page="page"
-      :pages="pages"
-      @close="auxPickerOpen = false"
-      @update:search="search = $event"
-      @search="page = 1; loadProjects()"
-      @add="addAux"
-      @page="page = $event; loadProjects()"
     />
 
     <Transition name="app-popover">

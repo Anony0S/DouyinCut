@@ -520,6 +520,13 @@ async function verifyAssistantSidebar() {
     videoSelect.props['onUpdate:modelValue']('c:\\exports\\plain.mp4')
     await settle()
     assert.equal(all(mounted.root, el => el.props['aria-label'] === '挂车商品信息').length, 0)
+
+    // 8. Discarded videos are excluded from assistant dropdown and auto-selection
+    overview.videos[0].status = 'discarded'
+    overview.videos[0].discarded_at = 1700004000
+    await click(button(mounted.root, '刷新扫描视频'))
+    const optionsText = all(mounted.root, el => el.type === 'option').map(el => text(el)).join(' ')
+    assert.ok(!optionsText.includes('法式显瘦碎花连衣裙'), 'Discarded videos must not appear in assistant queue')
   } finally {
     mounted.app.unmount()
     delete navigator.clipboard
@@ -530,21 +537,33 @@ async function verifyMainPublishList() {
   const data = makeOverview()
   data.accounts.push({ ...data.accounts[0], id: 'second', name: '备用账号', monitor_ids: [], monitor_names: [] })
   data.folders.push({ ...data.folders[0], id: 'missing', name: '离线目录', exists: false })
+  data.videos[0].finecut_session = 'fc_sess_1'
+  data.videos[0].finecut_version = 'fc_ver_1'
   data.videos[3].matched_account_id = null
   const copied = []
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: { writeText: async value => copied.push(value) },
   })
-  respond = url => {
+  respond = (url, options) => {
     if (url.endsWith('/publish/overview')) return data
-    if (url.endsWith('/publish/videos/status')) return {}
+    if (url.endsWith('/publish/videos/status')) {
+      const bodyObj = options?.body ? JSON.parse(options.body) : {}
+      const targetVideo = data.videos.find(v => v.path === bodyObj.path)
+      if (targetVideo && bodyObj.status) {
+        targetVideo.status = bodyObj.status
+        targetVideo.discarded_at = bodyObj.status === 'discarded' ? 1700005000 : null
+        targetVideo.published_at = bodyObj.status === 'published' ? 1700005000 : null
+        targetVideo.published_account_id = bodyObj.status === 'published' ? (bodyObj.account_id || null) : null
+      }
+      return {}
+    }
     throw new Error(`Unexpected request ${url}`)
   }
 
   const mounted = await mount('views/DouyinPublishView.vue')
   try {
-    const cards = () => all(mounted.root, el => el.type === 'li' && el.props.class === 'video-card')
+    const cards = () => all(mounted.root, el => el.type === 'li' && String(el.props.class || '').split(' ').includes('video-card'))
     const rows = cards()
     assert.equal(rows.length, 4)
     assert.ok(text(rows[0]).includes('商品链接：'))
@@ -576,6 +595,7 @@ async function verifyMainPublishList() {
     search.props['onUpdate:modelValue']('')
     await settle()
     await click(button(cards()[0], '更多操作'))
+    assert.ok(all(root, el => el.type === 'a' && text(el).includes('查看精剪版本')).length === 1, 'Finecut link renders inside file menu')
     assert.ok(button(root, '查看项目'))
     await click(button(root, '复制视频路径'))
     assert.equal(copied.at(-1), data.videos[0].path)
@@ -592,6 +612,35 @@ async function verifyMainPublishList() {
     assert.equal(calls.length, before)
     await click(button(body, '确认已发布'))
     assert.deepEqual(calls[before].body, { path: data.videos[0].path, status: 'published', account_id: 'second' })
+
+    // Discard workflow: icon button -> confirm -> excluded from pending/all, visible in 已弃用, restorable to pending
+    await click(tab('全部账号'))
+    await click(tab('待发布'))
+    assert.equal(cards().length, 3)
+    const beforeDiscard = calls.length
+    await click(button(cards()[0], '弃用'))
+    assert.equal(calls.length, beforeDiscard, 'Discard requires confirmation popover')
+    await click(button(body, '确认弃用'))
+    assert.deepEqual(calls[beforeDiscard].body, { path: data.videos[1].path, status: 'discarded', account_id: null })
+    assert.equal(cards().length, 2)
+    await click(tab('全部'))
+    assert.equal(cards().length, 3, '全部 tab excludes discarded videos')
+    await click(tab('已弃用'))
+    assert.equal(cards().length, 1)
+    assert.ok(text(cards()[0]).includes('达多多无链接针织衫'))
+    assert.equal(button(cards()[0], '弃用'), undefined, 'Discarded card hides discard button')
+    assert.equal(button(cards()[0], '打开发布页'), undefined, 'Discarded card hides open publish page button')
+    const beforeRestore = calls.length
+    await click(button(cards()[0], '恢复待发布'))
+    await click(button(body, '确认恢复'))
+    assert.deepEqual(calls[beforeRestore].body, { path: data.videos[1].path, status: 'pending', account_id: null })
+    assert.equal(cards().length, 0)
+    await click(tab('待发布'))
+    assert.equal(cards().length, 3)
+
+    // Verify CSS aligns both button and anchor items inside .file-menu
+    const publishSfc = fs.readFileSync(path.resolve(src, 'views/DouyinPublishView.vue'), 'utf8')
+    assert.ok(publishSfc.includes('.file-menu button,\n.file-menu a') || publishSfc.includes('.file-menu button,\r\n.file-menu a'), 'file-menu styles must apply to both button and anchor items')
     await click(button(root, '发布设置'))
     assert.ok(button(root, '添加账号'))
     await click(tab('导出目录'))

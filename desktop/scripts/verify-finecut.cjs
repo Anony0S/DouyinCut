@@ -369,7 +369,11 @@ async function run() {
       if (req.id === 'p1' && Number(req.end) > 10000) return { boundary: 2500, has_speech: true }
       return { boundary: null, has_speech: true }
     }
-    if (url.includes('/assets/upload?filename=')) return { id: 'import1', state: 'succeeded', result: { asset_id: 'p4' } }
+    if (url.includes('/assets/upload?filename=')) {
+      const assetId = url.includes(encodeURIComponent('07号马甲.mp4')) ? 'p1' : 'p4'
+      return { id: 'import1', state: 'succeeded', result: { asset_id: assetId } }
+    }
+    if (url.endsWith('/projects/p1')) return { asset: { id: 'p1', name: '07号马甲.mp4', duration_us: 12_000_000 }, draft: { product_name: '羽绒马甲' } }
     if (url.endsWith('/projects/p4')) return { asset: { id: 'p4', name: '样片.mp4', duration_us: 7000000 }, draft: { product_name: '测试样片' } }
     if (url.includes('/settings/cloud')) return { config: { planner_model: 'qwen-vl-max', asr_model: 'paraformer-v2', base_url: 'https://example.test' }, secrets: {}, secret_previews: {} }
     if (url.includes('/projects?')) {
@@ -475,7 +479,7 @@ async function run() {
   assert.equal(all(root, e => e.type === 'input' && e.props.id === 'fc-product-name').length, 0, 'Product input must stay hidden until a video is added')
   assert.ok(all(root, e => e.props.role === 'separator' && e.props['aria-orientation'] === 'horizontal').length === 1, 'Finecut composer must render upward resize handle')
   assert.ok(all(root, e => e.type === 'textarea' && e.props['aria-label'] === '剪辑要求').length === 1)
-  assert.ok(text(root).includes('拖入视频') && text(root).includes('从已有视频项目选择'))
+  assert.ok(text(root).includes('拖入视频') && !text(root).includes('从已有视频项目选择'), 'Empty stage shows local upload only and omits project picker')
   assert.ok(buttonsContaining(root, '60s ±15s').length > 0 && buttonsContaining(root, '自动配乐').length > 0, 'Brief parameter chips must stay visible before adding a video')
   assert.ok(buttonsContaining(root, '开始剪辑')[0].props.disabled)
 
@@ -503,7 +507,9 @@ async function run() {
   const dropZone = all(root, e => e.props.onDrop)[0]
   await dropZone.props.onDrop({ preventDefault() {}, dataTransfer: { files: [{name: '样片.mp4', type: 'video/mp4'}] } })
   await settle()
+  assert.ok(calls.some(c => c.url.includes('/assets/upload?') && c.url.includes('purpose=finecut')), 'Finecut local upload must pass purpose=finecut')
   assert.ok(text(root).includes('样片.mp4'))
+  assert.equal(buttonsContaining(root, '已有素材').length, 0, 'Prepare stage must not show 已有素材 picker button')
   // Finecut v2: no mandatory pre-cut checkbox gate; dropping a video enables 开始剪辑 directly.
   assert.equal(all(root, e => e.type === 'input' && e.props.type === 'checkbox').length, 0, 'Must not require manual confirmation checkbox before starting')
   assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Dropping a video with product name enables 开始剪辑 immediately')
@@ -524,20 +530,15 @@ async function run() {
   assert.equal(followup.session, 's_uploaded')
   assert.equal(followup.instructions, '只用同款画面')
   await click(buttonsContaining(root, '新建会话')[0])
-  await click(buttonsContaining(root, '从已有视频项目选择')[0])
-  await click(all(root, e => e.type === 'button' && text(e).trim() === '添加')[0])
+  const freshDropZone = all(root, e => e.props.onDrop)[0]
+  await freshDropZone.props.onDrop({ preventDefault() {}, dataTransfer: { files: [{name: '07号马甲.mp4', type: 'video/mp4'}] } })
+  await settle()
   const productInput = all(root, el => el.type === 'input' && el.props.maxlength === '200')[0]
   assert.ok(productInput, 'Product input must appear after adding a video and enforce maxlength=200')
   assert.ok(text(root).includes('2.500s 附近提及换款词（仅供参考，可直接开剪）'), 'Boundary cue should render as a non-blocking hint')
   assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Boundary regex hint must not disable 开始剪辑')
-  await click(buttonsContaining(root, '下一页')[0])
-  assert.ok(text(root).includes('第 2 / 2 页'), 'Aux picker modal must expose pagination')
-  assert.ok(text(root).includes('07号马甲.mp4'), 'Main video name must persist across project pagination')
-  assert.ok(text(root).includes('原片 12.000s'), 'Main video duration must persist across pagination')
-  assert.ok(!text(root).includes('原文件不可用'), 'Main video must not degrade to unavailable after pagination')
-  dispatchWindowKey('Escape')
-  await settle()
-  assert.ok(!text(root).includes('已有素材（已选'))
+  assert.ok(text(root).includes('07号马甲.mp4'), 'Uploaded video name must render in material list')
+  assert.ok(text(root).includes('原片 12.000s'), 'Uploaded video duration must render in material list')
   // Clicking 预览 / 裁剪 expands right detail card with draggable splitter & range editor; 收起 folds it back
   await click(buttonsContaining(root, '预览 / 裁剪')[0])
   assert.equal(splitHandles().length, 1, 'Expanding source preview must render draggable vertical splitter')
@@ -545,7 +546,7 @@ async function run() {
   const endInput = all(root, el => el.type === 'input' && el.props.type === 'number')[1]
   await endInput.props.onChange({ target: { value: '10' } })
   await settle()
-  assert.equal(all(root, el => el.type === 'input' && el.props.type === 'number')[1].props.value, '10.000', 'Range adjustment must succeed after paginating catalog')
+  assert.equal(all(root, el => el.type === 'input' && el.props.type === 'number')[1].props.value, '10.000', 'Range adjustment must succeed')
   await click(buttonsContaining(root, '收起')[0])
   assert.equal(splitHandles().length, 0, 'Collapsing detail panel must return to single-card mode')
   assert.equal(singleEdges().length, 2, 'Collapsing detail panel restores single-card edges')

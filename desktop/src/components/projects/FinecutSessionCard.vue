@@ -280,7 +280,7 @@ const displayTimeTitle = computed(() => {
         </button>
         <ConfirmPopover
           :title="`删除精剪项目“${item.product || '未命名精剪会话'}”？`"
-          message="将删除该精剪会话记录、精剪成片与封面及发布交接记录；源视频项目、原始视频文件与已导出文件夹会保留。此操作不可撤销。"
+          message="将删除该精剪会话记录、精剪成片与封面及发布交接记录，并清理仅该精剪使用的素材副本；普通粗剪项目、原始视频文件与已导出文件夹会保留。此操作不可撤销。"
           :confirm-action="() => emit('delete', item.id)"
           :disabled="busy || Boolean(loading)"
           v-slot="{ open, expanded, popoverId }"

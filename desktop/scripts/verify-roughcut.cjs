@@ -270,15 +270,14 @@ async function verify() {
     assert.equal(bindings.transcript.value, null)
     assert.ok(bindings.message.value.includes('qwen-audio-3.1-asr-flash'), 'Retry reports the saved speech model actually used')
     bindings.instructions.value='已保存的剪辑要求'
-    bindings.supplement.value='跳过尺码'
     await bindings.saveProjectInfo()
     await bindings.navigate('projects')
     assert.equal(savedDraft.instructions,'已保存的剪辑要求')
-    assert.equal(savedDraft.supplement,'跳过尺码')
+    assert.equal(savedDraft.supplement,'')
     assert.equal(bindings.page.value,'projects')
     await bindings.openProject('video')
     assert.equal(bindings.instructions.value,'已保存的剪辑要求')
-    assert.equal(bindings.supplement.value,'跳过尺码')
+    assert.equal(bindings.supplement.value,'')
     assert.equal(bindings.selectedPlan.value.id,'roughcut')
     bindings.moveClip(1,-1)
     await bindings.openProject('other')
@@ -439,12 +438,24 @@ async function verifyEditingControls() {
     assert.ok(text(root).includes(String(project.targetSeconds+30)+' 秒'))
 
     const button=label=>all(root,el=>el.type==='button'&&text(el).trim()===label)[0]
+    assert.ok(!text(root).includes('本视频补充要求'), 'Supplement input section must be removed')
+    assert.equal(button('切换'), undefined, 'Header switch button must be removed')
+    const promptPopover=all(root,el=>el.props.id==='editing-prompt-popover')[0]
+    assert.ok(promptPopover && String(promptPopover.props.class||'').includes('is-bottom'), 'Prompt picker popover opens below the trigger')
+    assert.equal(all(promptPopover,el=>el.props['aria-label']==='关闭模板列表').length, 0, 'Prompt picker popover must not have a close button')
+    const promptTrigger=all(root,el=>el.type==='button'&&el.props['aria-controls']==='editing-prompt-popover')[0]
+    assert.ok(promptTrigger, 'Clicking the active template chip opens the prompt picker')
+    await promptTrigger.props.onClick()
+    await settle()
+    assert.ok(String(promptPopover.props.class||'').includes('is-open'), 'Prompt picker opens below when clicking template chip')
     const editingEditor=all(root,el=>el.props['aria-labelledby']==='editing-prompt-editor-title')[0]
     const editingField=id=>all(editingEditor,el=>el.props.id===id)[0]
     const editingEditorButton=label=>all(editingEditor,el=>el.type==='button'&&text(el).trim()===label)[0]
     const editingForm=()=>all(editingEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0]
     const submitEditingPrompt=()=>editingForm().props.onSubmit({preventDefault(){}})
-    await button('新增模板').props.onClick()
+    const addTemplateBtn=all(promptPopover,el=>el.type==='button'&&text(el).trim()==='新增模板')[0]
+    assert.ok(addTemplateBtn, '新增模板 button lives in the prompt picker popover header')
+    await addTemplateBtn.props.onClick()
     await settle()
     assert.equal(editingEditor.open,true)
     assert.equal(editingForm().props.autocomplete,'off')

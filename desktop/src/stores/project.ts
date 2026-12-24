@@ -132,7 +132,7 @@ function currentDraft(): ProjectDraft {
     prompt_id: promptId.value,
     prompt_name: promptName.value,
     instructions: instructions.value,
-    supplement: supplement.value,
+    supplement: '',
     target_duration_us: Math.round(targetSeconds.value * 1e6),
     duration_tolerance_us: Math.round(toleranceSeconds.value * 1e6),
   }
@@ -143,7 +143,7 @@ function normalizeDraft(draft: ProjectDraft): ProjectDraft {
     prompt_id: draft.prompt_id ?? null,
     prompt_name: draft.prompt_name ?? '',
     instructions: draft.instructions,
-    supplement: draft.supplement ?? '',
+    supplement: '',
     target_duration_us: draft.target_duration_us,
     duration_tolerance_us: draft.duration_tolerance_us,
   }
@@ -178,7 +178,7 @@ function applyProject(detail: ProjectDetail, opening: boolean) {
     promptId.value=detail.draft.prompt_id ?? null
     promptName.value=detail.draft.prompt_name ?? ''
     instructions.value=detail.draft.instructions
-    supplement.value=detail.draft.supplement ?? ''
+    supplement.value=''
     targetSeconds.value=detail.draft.target_duration_us/1e6
     toleranceSeconds.value=detail.draft.duration_tolerance_us/1e6
     savedDraft.value=JSON.stringify(currentDraft())
@@ -258,7 +258,7 @@ async function analyze(shortFillerFilter: ShortFillerFilter | null) { await sess
     prompt_id:promptId.value,
     prompt_name:promptName.value.trim(),
     instructions:instructions.value.trim()||defaultInstructions,
-    supplement:supplement.value.trim(),
+    supplement:'',
     target_duration_us:Math.round(targetSeconds.value*1e6),
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
   }, { refresh_asr: refreshAsr.value, short_filler_filter: shortFillerFilter })

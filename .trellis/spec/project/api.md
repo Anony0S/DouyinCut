@@ -84,12 +84,13 @@
 | `GET/PUT /settings/jianying-subtitle-style` | 读取和保存剪映草稿字幕样式预设（字号、垂直 Y 偏移、文字色、描边开关/颜色/宽度、背景底色开关/颜色/透明度、单行字数上限），`PUT` 传 `{"reset": true}` 恢复默认样式；随工作目录保存 |
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
 | `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。版本的 `evidence_gap` 给出本机核验阻断原因，非空时禁用仅复审、套用审片意见和交接。`repair_stop_reason=local_evidence` 表示当前版在送审前被拦截或缺少当前核验记录 |
+| `DELETE /finecut/{session}` | 删除指定精剪会话的精剪任务、尝试记录、版本对象、发布交接登记、任务级缓存及工作目录 `<data_dir>/finecut/<job_id>` 下的本地产物，保留源视频项目、已登记原始视频、共享转写缓存及已导出文件夹；存在进行中或已暂停精剪任务时返回 409，会话不存在返回 404 |
 | `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`，以及独立审片历史字段）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
 | `GET /finecut/skills`、`PUT/DELETE /finecut/skills/{skill_id}` | 列出内置与工作目录自定义精剪 Skills（`editing` / `cover` / `copy` 三类及当前默认启用 ID）；新增或覆盖自定义 Skill（Markdown Frontmatter 文件保存于 `<data_dir>/finecut/skills/`）；删除自定义 Skill 或还原内置覆盖项 |
 | `GET /finecut/tools` | 列出已注册的智能精剪 Agent 工具目录（只读取证工具与原子编辑工具的名称、标签、类别与说明） |
 | `POST /finecut/music-library/scan` | 安全扫描本地音乐目录（最大深度 2、跳过符号链接/目录联接、至多 200 首）并返回曲目 ID、时长与采样响度 |
-| `POST /finecut/scope` | 本机检查单个来源 `{id,start,end}`，返回已有本地句级转写标记 `has_speech` 与疑似换款绝对毫秒 `boundary`，未命中为 null。 |
-| `POST /finecut` | 须 `authorized=true` 并提交来源区间 `{id,start,end}`（整数毫秒），移除了开剪前强制勾选门禁，仅在本地转写命中明确换款词句时提示裁剪点并返回 422。另传商品、要求、数量、音乐（含 `library` 本地目录曲目）、独立审片连接参数及可选修改基线（`target=position` 默认锁定锚定 ±1 之外分镜并复用渲染缓存），返回 finecut 任务。指定基线的 `target=review` 仅复审，商品资料改变、基线缺当前核验记录或存在 `evidence_gap` 返回 422，不排队。 |
+| `POST /finecut/scope` | 本机检查单个来源 `{id,start,end}`，返回已有本地句级转写标记 `has_speech` 与换款词参考位置绝对毫秒 `boundary`（未命中为 null；仅供参考，不阻断任务）。 |
+| `POST /finecut` | 须 `authorized=true` 并提交来源区间 `{id,start,end}`（整数毫秒），无开剪前强制勾选门禁，也不因本地转写换款关键词正则拦截。另传商品、要求、数量、音乐（含 `library` 本地目录曲目）、独立审片连接参数及可选修改基线（`target=position` 默认锁定锚定 ±1 之外分镜并复用渲染缓存），返回 finecut 任务。指定基线的 `target=review` 仅复审，商品资料改变、基线缺当前核验记录或存在 `evidence_gap` 返回 422，不排队。 |
 | `POST /finecut/music?licensed=yes` | 导入已获许可的曲目，二进制正文，返回本地 ID |
 | `GET /finecut/{version}/{video或cover}` | 按修订播放、预览或 download=true 下载配套文件 |
 | `POST /finecut/{version}/export` | 在已配置的导出文件夹（或指定 `directory`）下自动新建独立子文件夹（支持自定义 `title` 作为子文件夹与文件名前缀，重名时追加 `_2`、`_3`；未传 `title` 时按商品名、版本号和时间戳命名），复制该版本的 9:16 成片与 3:4 独立封面并在 Windows 打开目标文件夹 |

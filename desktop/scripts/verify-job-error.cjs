@@ -20,6 +20,7 @@ new Function('require', 'module', 'exports', code)(
 )
 const component = componentModule.exports.default
 const node = type => ({ type, props: {}, children: [], parent: null, getBoundingClientRect: () => ({left: 50, top: 80, bottom: 100}) })
+const body = node('body')
 const renderer = vue.createRenderer({
   createElement: node,
   createText: text => ({ ...node('text'), text }),
@@ -40,6 +41,7 @@ const renderer = vue.createRenderer({
   },
   parentNode: element => element.parent,
   nextSibling: element => element.parent?.children[element.parent.children.indexOf(element) + 1] || null,
+  querySelector: () => body,
 })
 
 const find = (element, predicate) => predicate(element) ? element : element.children.map(child => find(child, predicate)).find(Boolean)
@@ -57,12 +59,13 @@ async function verify() {
     const hover = trigger.props.onMouseenter()
     await settle()
     assert.equal(trigger.props['aria-expanded'], true)
-    assert.ok(textOf(root).includes('正在加载'))
-    const body = '<script>alert("unsafe")</script>\n' + '完整正文' .repeat(3000)
-    pending({ error_source: 'http_response', stage: 'json_decode', http_status: 200, request_id: 'test-request', response_body: body })
+    assert.ok(textOf(body).includes('正在加载'), 'Popover teleports to body so transformed ancestors cannot clip it')
+    const bodyText = '<script>alert("unsafe")</script>\n' + '完整正文' .repeat(3000)
+    pending({ error_source: 'http_response', stage: 'json_decode', http_status: 200, request_id: 'test-request', response_body: bodyText })
     await hover; await settle()
-    const panel = find(root, element => element.props.role === 'dialog')
-    const pre = find(panel, element => element.type === 'pre' && element.text === body)
+    const panel = find(body, element => element.props.role === 'dialog')
+    assert.ok(panel, 'Popover dialog is mounted under body')
+    const pre = find(panel, element => element.type === 'pre' && element.text === bodyText)
     assert.ok(pre, 'Entire raw response is rendered as text without truncation')
     assert.equal(pre.props.innerHTML, undefined, 'Cloud HTML must never be executed')
     assert.ok(textOf(panel).includes('test-request'))
@@ -72,7 +75,7 @@ async function verify() {
     trigger.props.onClick(); await settle()
     trigger.props.onMouseleave()
     await new Promise(resolve => setTimeout(resolve, 220)); await settle()
-    assert.ok(find(root, element => element.props.role === 'dialog'), 'Click pins details for selection and scrolling')
+    assert.ok(find(body, element => element.props.role === 'dialog'), 'Click pins details for selection and scrolling')
     find(panel, element => element.props['aria-label'] === '关闭错误详情').props.onClick(); await settle()
     assert.equal(trigger.props['aria-expanded'], false)
     await trigger.props.onFocus(); await settle()
@@ -91,18 +94,18 @@ async function verify() {
     const focus = trigger.props.onFocus()
     rejectPending(new Error('本地会话失效'))
     await focus; await settle()
-    assert.ok(textOf(root2).includes('本地会话失效'))
-    const retry = find(root2, element => element.type === 'button' && textOf(element) === '重试加载')
+    assert.ok(textOf(body).includes('本地会话失效'))
+    const retry = find(body, element => element.type === 'button' && textOf(element) === '重试加载')
     const reload = retry.props.onClick()
     pending({ error_source: 'transport', summary: '云端连接失败', stage: 'connection_error', reason: 'RemoteDisconnected: Remote end closed connection without response', response_body: null })
     await reload; await settle()
-    assert.ok(textOf(root2).includes('HTTP 客户端连接异常'))
-    assert.ok(textOf(root2).includes('没有收到云端错误正文'))
-    assert.ok(textOf(root2).includes('HTTP 客户端原始异常（reason）'))
-    assert.ok(textOf(root2).includes('RemoteDisconnected: Remote end closed connection without response'))
-    assert.ok(textOf(root2).includes('应用说明'))
-    assert.ok(!find(root2, element => element.type === 'h4' && textOf(element).startsWith('云端响应正文')))
-    const panel = find(root2, element => element.props.role === 'dialog')
+    assert.ok(textOf(body).includes('HTTP 客户端连接异常'))
+    assert.ok(textOf(body).includes('没有收到云端错误正文'))
+    assert.ok(textOf(body).includes('HTTP 客户端原始异常（reason）'))
+    assert.ok(textOf(body).includes('RemoteDisconnected: Remote end closed connection without response'))
+    assert.ok(textOf(body).includes('应用说明'))
+    assert.ok(!find(body, element => element.type === 'h4' && textOf(element).startsWith('云端响应正文')))
+    const panel = find(body, element => element.props.role === 'dialog')
     assert.equal(panel.props.style.width, '296px', 'Popover fits narrow windows')
   } finally { app2.unmount(); global.window = originalWindow }
   console.log('Cloud error popover checks passed: hover/focus, full safe text, pin/close, cached loading, failure/retry and no response.')

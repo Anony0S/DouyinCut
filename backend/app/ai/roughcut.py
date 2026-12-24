@@ -167,7 +167,119 @@ class _IndexedSelection(Model):
         return TimeSelection(clips=clips)
 
 
-def _extract_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
+_JSON_KEY_AFTER_COMMA = re.compile(r'"(?:[^"\\\r\n]|\\.)*"\s*:')
+
+
+def _repair_json_string_quotes(content: str) -> str:
+    """Escape unescaped ASCII double quotes and raw control newlines inside JSON string values.
+
+    Used only as a fallback when strict JSON decoding fails (e.g. an LLM quotes Chinese phrases
+    using raw ASCII ``"`` inside an ``evidence`` or ``caption`` string). The repaired output is
+    still decoded by Python's strict ``json.JSONDecoder`` and validated against the Pydantic schema.
+    """
+    n = len(content)
+    out: list[str] = []
+    stack: list[str] = []
+    expect_key: list[bool] = []
+    in_string = False
+    is_key = False
+    i = 0
+    while i < n:
+        ch = content[i]
+        if not in_string:
+            if ch == "{":
+                stack.append("{")
+                expect_key.append(True)
+            elif ch == "}":
+                if stack and stack[-1] == "{":
+                    stack.pop()
+                    expect_key.pop()
+            elif ch == "[":
+                stack.append("[")
+                expect_key.append(False)
+            elif ch == "]":
+                if stack and stack[-1] == "[":
+                    stack.pop()
+                    expect_key.pop()
+            elif ch == ":":
+                if stack and stack[-1] == "{":
+                    expect_key[-1] = False
+            elif ch == ",":
+                if stack and stack[-1] == "{":
+                    expect_key[-1] = True
+            elif ch == '"':
+                in_string = True
+                is_key = bool(stack and stack[-1] == "{" and expect_key[-1])
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "\\":
+            if i + 1 < n:
+                out.append(ch)
+                out.append(content[i + 1])
+                i += 2
+            else:
+                out.append("\\\\")
+                i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            out.append("\\r")
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and content[j] in " \t\r\n":
+                j += 1
+            nxt = content[j] if j < n else ""
+            closing = False
+            if is_key:
+                closing = nxt == ":"
+            else:
+                top = stack[-1] if stack else ""
+                if top == "{":
+                    if nxt == "}":
+                        closing = True
+                    elif nxt == ",":
+                        k = j + 1
+                        while k < n and content[k] in " \t\r\n":
+                            k += 1
+                        if k < n and (content[k] == "}" or _JSON_KEY_AFTER_COMMA.match(content, k)):
+                            closing = True
+                elif top == "[":
+                    if nxt == "]":
+                        closing = True
+                    elif nxt == ",":
+                        k = j + 1
+                        while k < n and content[k] in " \t\r\n":
+                            k += 1
+                        if k < n and (content[k] in ']{["-0123456789tfn'):
+                            closing = True
+                else:
+                    closing = nxt == ""
+            if closing:
+                in_string = False
+                is_key = False
+                out.append('"')
+            else:
+                out.append('\\"')
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _scan_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
     decoder = json.JSONDecoder()
     objects: list[tuple[str, dict]] = []
     index = 0
@@ -189,6 +301,16 @@ def _extract_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
     return objects
 
 
+def _extract_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
+    objects = _scan_top_level_json_objects(content)
+    if objects or "{" not in content:
+        return objects
+    repaired = _repair_json_string_quotes(content)
+    if repaired == content:
+        return []
+    return _scan_top_level_json_objects(repaired)
+
+
 def _parse_planner_selection(content: str) -> _IndexedSelection:
     try:
         return _IndexedSelection.model_validate_json(content)
@@ -204,6 +326,13 @@ def _parse_planner_selection(content: str) -> _IndexedSelection:
         except ValidationError as exc:
             if exc.errors()[0]["type"] != "json_invalid":
                 raise
+            repaired_blocks = _extract_top_level_json_objects(blocks[0])
+            if len(repaired_blocks) == 1:
+                try:
+                    return _IndexedSelection.model_validate_json(repaired_blocks[0][0])
+                except ValidationError as inner_exc:
+                    if inner_exc.errors()[0]["type"] != "json_invalid":
+                        raise
             raise _SelectionFormatError("回复中的选片 JSON 不完整或语法有误。") from None
     objects = _extract_top_level_json_objects(content)
     if len(objects) == 1:

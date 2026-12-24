@@ -23,7 +23,7 @@ from app.finecut.protocol import (
     position_window,
     restrict,
 )
-from app.finecut.scope import require_confirmed
+from app.finecut.scope import inspect_range
 from app.finecut.service import Production, resolve_reviewer_config_and_key
 from app.finecut.vision import (
     render_action_strip,
@@ -66,7 +66,7 @@ def test_claims_allow_normal_sizing_and_block_real_risks():
         assert risky_claim(blocked), f"Expected risky_claim to block: {blocked}"
 
 
-def test_scope_allows_unconfirmed_but_blocks_explicit_switch(tmp_path):
+def test_scope_boundary_hint_is_non_blocking(tmp_path):
     base = _require_ffmpeg()
     settings = Settings(tmp_path, base.ffmpeg, base.ffprobe)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,14 +74,13 @@ def test_scope_allows_unconfirmed_but_blocks_explicit_switch(tmp_path):
 
     worker = seed(settings)
     store = worker.store
-    from app.core.domain import Asset, Transcript
+    from app.core.domain import Asset
 
     assets = {i: Asset.model_validate(a) for i, a in enumerate(store.list("asset"))}
-    srcs = [Source(id=assets[0].id, start=0, end=4000, confirmed=False)]
-    # No mandatory checkbox gate in v2
-    require_confirmed(store, assets, srcs)
+    src = Source(id=assets[0].id, start=0, end=4000, confirmed=False)
+    assert inspect_range(store, assets[0], src) == {"boundary": None, "has_speech": False}
 
-    # Explicit product-switch transcript must still block with trim suggestion
+    # Explicit switch-cue transcript surfaces as an advisory boundary hint without hard-blocking.
     store.put("transcript", {
         "id": "tr_next",
         "segment": {
@@ -92,8 +91,7 @@ def test_scope_allows_unconfirmed_but_blocks_explicit_switch(tmp_path):
             "timing": "sentence",
         },
     })
-    with pytest.raises(ValueError, match="2.6"):
-        require_confirmed(store, assets, srcs)
+    assert inspect_range(store, assets[0], src) == {"boundary": 2600, "has_speech": True}
 
 
 def test_vision_prescreen_contact_sheet_and_action_strip(tmp_path):

@@ -19,14 +19,14 @@ from .agent import (AGENT_ORCHESTRATOR, Agent, COVER_REVISION, COVER_VISION_TOOL
 from .claims import (continuous_promotion, evidence_conflict, inconsistent,
                      price_claim, quantities, risky_claim)
 from .media import Renderer, digest, fingerprint
-from .protocol import (ALLOWED_REVIEW_KEY_SLOTS, AgentRevisionReply, CoverPatch, Cut, Finding, Inspection, PlannedScene, Proposal, Request, Review,
+from .protocol import (ALLOWED_REVIEW_KEY_SLOTS, AgentRevisionReply, CoverPatch, Cut, DurationOverflowError, Finding, Inspection, PlannedScene, Proposal, Request, Review,
                        Scene, Shot, ToolTrace, distinctive, is_bailian_url, length,
                        mapped_position, normalize_caption_positions, normalize_chapter_badges,
                        normalize_motion_rhythm,
                        position_window, resolve_cut, restrict,
                        speech_window, strip_emphasis, to_planned_cut,
                        to_planned_scene, validate)
-from .scope import boundary, inspection_conflict, require_confirmed
+from .scope import inspection_conflict
 
 logger = logging.getLogger(__name__)
 
@@ -212,11 +212,130 @@ def versions(store, session):
         return items
 
 
+def _describe_cut_durations(cut, lines) -> str:
+    """Summarize exact per-scene durations for in-conversation duration correction feedback."""
+    parts: list[str] = []
+    total_ms = 0
+    for idx, scene in enumerate(cut.scenes, 1):
+        voice = getattr(scene, "voice", None)
+        label = "无声"
+        dur_ms = int(getattr(scene, "duration", 0) or 0)
+        if voice is not None and hasattr(voice, "start_index"):
+            src_lines = lines.get(voice.source, [])
+            if src_lines and 0 <= voice.start_index <= voice.end_index < len(src_lines):
+                dur_ms = max(0, src_lines[voice.end_index][1] - src_lines[voice.start_index][0])
+            label = (
+                f"句{voice.start_index}"
+                if voice.start_index == voice.end_index
+                else f"句{voice.start_index}-{voice.end_index}"
+            )
+        elif voice is not None:
+            label = "口播"
+        total_ms += dur_ms
+        parts.append(f"镜{idx}({label}): {dur_ms / 1000:.1f}s")
+    return "；".join(parts) + f"（共 {len(parts)} 镜，合计 {total_ms / 1000:.1f}s）"
+
+
 def verify_pair(version):
     for kind in ("video", "cover"):
         path = Path(version[kind])
         if not path.is_file() or digest(path) != version[kind + "_hash"]:
             raise ValueError("成片或封面缺失、内容不符，请重新制作该版本")
+
+
+_PROTECTED_FINECUT_DIRS = frozenset({"cache", "music", "skills", "_ai_covers"})
+_ACTIVE_FINECUT_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
+
+
+def delete_session(store, session_id: str, data_dir: Path) -> dict:
+    """Delete a finecut session's jobs, versions, handoffs, and per-job artifacts.
+
+    Preserves source video projects, registered original media files, shared ASR/LLM caches,
+    and user-exported folders.
+    """
+    sid = (session_id or "").strip()
+    if not sid:
+        raise KeyError(session_id)
+    root = (Path(data_dir) / "finecut").resolve()
+    paths: list[Path] = []
+    with store.connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        job_rows = conn.execute(
+            "SELECT id, state FROM jobs WHERE kind='finecut' AND json_extract(payload,'$.request.session')=?",
+            (sid,),
+        ).fetchall()
+        ver_rows = conn.execute(
+            "SELECT id, body FROM objects WHERE kind='finecut' AND json_extract(body,'$.session')=?",
+            (sid,),
+        ).fetchall()
+        if not job_rows and not ver_rows:
+            raise KeyError(sid)
+        if any(row["state"] in _ACTIVE_FINECUT_STATES for row in job_rows):
+            raise ValueError("该精剪项目仍有正在处理或已暂停的任务，请完成或取消任务后再删除")
+        job_ids = [row["id"] for row in job_rows]
+        version_ids = [row["id"] for row in ver_rows]
+        for jid in job_ids:
+            paths.append(root / jid)
+        for row in ver_rows:
+            try:
+                body = json.loads(row["body"])
+            except ValueError:
+                continue
+            for field in ("video", "cover"):
+                raw = body.get(field)
+                if isinstance(raw, str) and raw.strip():
+                    paths.append(Path(raw))
+        if version_ids:
+            placeholders = ",".join("?" for _ in version_ids)
+            conn.execute(
+                f"DELETE FROM objects WHERE kind='finecut_handoff' AND id IN ({placeholders})",
+                version_ids,
+            )
+            conn.execute(
+                f"DELETE FROM objects WHERE kind='finecut' AND id IN ({placeholders})",
+                version_ids,
+            )
+        conn.execute(
+            "DELETE FROM objects WHERE kind='finecut' AND json_extract(body,'$.session')=?",
+            (sid,),
+        )
+        if job_ids:
+            placeholders = ",".join("?" for _ in job_ids)
+            conn.execute(f"DELETE FROM attempts WHERE job_id IN ({placeholders})", job_ids)
+            conn.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", job_ids)
+            for jid in job_ids:
+                conn.execute(
+                    "DELETE FROM cache WHERE key IN (?, ?) OR key LIKE ?",
+                    (f"finecut-progress:{jid}", f"job-result:{jid}", f"finecut-work:{jid}:%"),
+                )
+    cleanup_pending: list[str] = []
+    seen: set[Path] = set()
+    for raw_path in paths:
+        try:
+            resolved = raw_path.resolve()
+        except OSError:
+            continue
+        if resolved in seen or resolved == root or root not in resolved.parents:
+            continue
+        top = resolved.relative_to(root).parts[0]
+        if top in _PROTECTED_FINECUT_DIRS:
+            continue
+        seen.add(resolved)
+        if not resolved.exists() and not resolved.is_symlink():
+            continue
+        try:
+            if resolved.is_dir() and not resolved.is_symlink():
+                shutil.rmtree(resolved)
+            else:
+                resolved.unlink(missing_ok=True)
+        except OSError:
+            cleanup_pending.append(str(resolved))
+    return {
+        "deleted_session_id": sid,
+        "deleted_jobs": len(job_ids),
+        "deleted_versions": len(version_ids),
+        "cleanup_pending": cleanup_pending,
+    }
 
 
 def sources(store, req):
@@ -329,7 +448,6 @@ class Production:
 
     def analyze(self):
         assets = sources(self.store, self.req)
-        require_confirmed(self.store, assets, self.req.sources)
         self.agent.scope = self.reviewer.scope = fingerprint([
             (assets[i].sha256, src.start, src.end) for i, src in enumerate(self.req.sources)])
         self.renderer = Renderer(self.settings, assets, self.ctx.checkpoint, self.root / "cache")
@@ -432,10 +550,6 @@ class Production:
             if not is_base_revision:
                 self.stage(f"素材 {i+1} · " + observed.evidence)
             lines = self.speech(i, src, asset, self.allowed[i])
-            if boundary(lines) is not None and not (i == 0 and self.req.skip_product_check):
-                self.state["question"] = f"素材 {i+1} 新转写出现换款提示，请缩小范围并重新确认"
-                self.save()
-                return False
             self.lines[i] = lines
             if not is_base_revision:
                 self.stage(f"初筛素材 {i+1} · 本地扫描无声动作与亮度特征")
@@ -459,7 +573,7 @@ class Production:
                 start=first,
                 end=end,
                 evidence=observed.evidence,
-                speech=[[idx, a, b, text] for idx, (a, b, text) in enumerate(lines)],
+                speech=[[idx, a, b, max(0, b - a), text] for idx, (a, b, text) in enumerate(lines)],
                 silent_actions=features.get("silent_actions", []),
                 visual_peaks=features.get("visual_peaks", []),
                 quality_summary=features.get("quality_summary", {}),
@@ -713,6 +827,53 @@ class Production:
     def _make_tool_handler(self):
         return fc_tools.build_production_registry(self, draft=None).dispatch
 
+    def _overflow_cache_key(self, data: dict) -> str:
+        return "finecut-v2-overflow:" + fingerprint([
+            self.agent.scope,
+            self.cfg.chat_url,
+            self.cfg.planner_model,
+            data["product"],
+            data["facts"],
+            data["instructions"],
+            data["count"],
+            data["target_duration_s"],
+            data["duration_tolerance_s"],
+            data["target"],
+            data["base"],
+        ])
+
+    def _check_only_duration_overflow(self, works, previous) -> tuple[DurationOverflowError | None, float]:
+        """Return (max_overflow_err, max_actual_s) iff every work is valid once overflow is allowed."""
+        if not works or self.req.target != "all" or self.req.allow_duration_overflow:
+            return None, 0.0
+        overflow_err: DurationOverflowError | None = None
+        max_actual_ms = 0
+        seen = list(previous)
+        relaxed_req = self.req.model_copy(update={"allow_duration_overflow": True})
+        for item in works:
+            try:
+                seen.append(self.checked_cut(item.model_copy(deep=True), seen))
+            except DurationOverflowError as exc:
+                if exc.actual_ms > max_actual_ms:
+                    max_actual_ms = exc.actual_ms
+                    overflow_err = exc
+                # Verify there are no other blocking errors besides duration ceiling.
+                try:
+                    relaxed_cut = validate(
+                        restrict(resolve_cut(item.model_copy(deep=True), self.lines), self.original, relaxed_req),
+                        self.allowed,
+                        self.lines,
+                        relaxed_req,
+                    )
+                    if not self.base and not distinctive(relaxed_cut, seen):
+                        return None, 0.0
+                    seen.append(relaxed_cut)
+                except ValueError:
+                    return None, 0.0
+            except ValueError:
+                return None, 0.0
+        return overflow_err, max_actual_ms / 1000.0
+
     def propose(self, previous, repair=None):
         req = self.req
         current_source_ids = [s.id for s in req.sources]
@@ -771,6 +932,49 @@ class Production:
         if len(json.dumps(data, ensure_ascii=False)) > 100000:
             raise ValueError("口播上下文过长，请缩小素材范围")
 
+        self._last_overflow_key = self._overflow_cache_key(data) if repair is None else None
+        if repair is None and req.target == "all" and req.allow_duration_overflow and self._last_overflow_key:
+            saved_overflow = self.store.cached(self._last_overflow_key)
+            if isinstance(saved_overflow, dict) and isinstance(saved_overflow.get("proposal"), dict):
+                try:
+                    cached_plan = Proposal.model_validate(saved_overflow["proposal"])
+                    if cached_plan.works:
+                        if not self.state.get("tool_traces") and isinstance(saved_overflow.get("tool_traces"), list):
+                            self.state["tool_traces"] = list(saved_overflow["tool_traces"])
+                        self.stage("规划作品 · 已按人工确认复用超长方案")
+                        return cached_plan
+                except ValueError:
+                    pass
+
+        def diagnose(reply) -> str | None:
+            if len(reply.works) > data["count"]:
+                return f"返回作品数量（{len(reply.works)}）超出授权数量（{data['count']}），请只保留 {data['count']} 条。"
+            if req.skip_product_check and not reply.works:
+                return "用户已人工确认主视频为同款商品，请直接基于实拍画面与主播原话生成作品，不要返回空作品。"
+            seen = list(previous)
+            problems: list[str] = []
+            for idx, item in enumerate(reply.works, 1):
+                try:
+                    validated = self.checked_cut(item.model_copy(deep=True), seen)
+                except DurationOverflowError as exc:
+                    breakdown = _describe_cut_durations(item, self.lines)
+                    excess_s = max(0.1, (exc.actual_ms - exc.max_ms) / 1000.0)
+                    problems.append(
+                        f"作品 {idx} 总时长 {exc.actual_ms / 1000:.1f} 秒，超出目标 {exc.target_s} 秒允许上限 "
+                        f"{exc.max_ms / 1000:g} 秒（多出 {excess_s:.1f} 秒）。各镜实际时长：{breakdown}。"
+                        f"请删减或合并次要分镜至少 {excess_s:.1f} 秒，使总时长严格 ≤ {exc.max_ms / 1000:g} 秒（尽量贴近 {exc.target_s} 秒）。"
+                    )
+                    continue
+                except ValueError as exc:
+                    problems.append(f"作品 {idx} 未通过校验：{exc}")
+                    continue
+                voice_issue = self.voice_continuity_issue(validated)
+                if voice_issue:
+                    problems.append(f"作品 {idx} 口播不连贯：{voice_issue}")
+                    continue
+                seen.append(validated)
+            return "\n".join(problems) if problems else None
+
         def check(reply):
             if len(reply.works) > data["count"]:
                 raise ValueError("返回作品数量超出授权")
@@ -801,6 +1005,11 @@ class Production:
             })
             self.save()
 
+        def on_correction(attempt: int, total: int, feedback: str):
+            first_line = (feedback.splitlines()[0] if feedback else "").strip()
+            short = first_line[:90] + ("…" if len(first_line) > 90 else "")
+            self.stage(f"规划作品 · 第 {attempt}/{total} 轮校验纠偏：{short}")
+
         create_prompt = CREATE + fc_skills.render_skills_prompt(
             self.active_skills, categories=("editing", "cover", "copy")
         )
@@ -812,6 +1021,9 @@ class Production:
             tools_handler=self._make_tool_handler(),
             max_rounds=6,
             check=check,
+            diagnose=diagnose,
+            max_corrections=2,
+            on_correction=on_correction,
             on_tool_trace=on_tool_trace,
         )
 
@@ -1246,6 +1458,15 @@ class Production:
                 )
                 video, cover = self.renderer.render(cut, track, out, cover_backdrop=backdrop)
             warnings = list(self.base.get("warnings", []) if reuse_base_video else self.renderer.warnings)
+            if req.target == "all" and req.allow_duration_overflow:
+                target_s = max(15, min(150, int(getattr(req, "target_duration", 60) or 60)))
+                tol_raw = getattr(req, "duration_tolerance", 15)
+                tol_s = max(0, min(30, 15 if tol_raw is None else int(tol_raw)))
+                max_ms = min(180000, (target_s + tol_s) * 1000)
+                if length(cut) > max_ms:
+                    warnings.append(
+                        f"已按人工确认保留超长版本（总时长 {length(cut) / 1000:.1f} 秒，超出原设定上限 {max_ms / 1000:g} 秒）"
+                    )
             for warning in warnings:
                 self.stage(f"作品 {idx+1} · {warning}")
             edges = self.voice_edges(cut)
@@ -1344,6 +1565,32 @@ class Production:
             # The validated CREATE response is the checkpoint, scoped to model and input.
             plan = self.propose(previous)
             plan_works, plan_question, plan_details = plan.works, plan.question, self.agent.last_details
+            if req.target == "all" and not req.allow_duration_overflow and plan_works:
+                overflow_err, actual_s = self._check_only_duration_overflow(plan_works, previous)
+                if overflow_err is not None:
+                    max_s = overflow_err.max_ms / 1000.0
+                    if getattr(self, "_last_overflow_key", None):
+                        self.store.cache(
+                            self._last_overflow_key,
+                            {
+                                "proposal": plan.model_dump(),
+                                "tool_traces": list(self.state.get("tool_traces") or []),
+                            },
+                        )
+                    self.state["question"] = (
+                        f"已自动精简 2 轮，当前方案总时长仍为 {actual_s:.1f} 秒"
+                        f"（超出目标 {overflow_err.target_s} 秒允许上限 {max_s:g} 秒，多出 {actual_s - max_s:.1f} 秒）。"
+                        "是否保留该超长版本直接出片，或调整目标时长 / 补充精简要求后重试？"
+                    )
+                    self.state["confirm_action"] = "allow_duration_overflow"
+                    self.state["overflow_duration_s"] = round(actual_s, 1)
+                    self.state["max_duration_s"] = round(max_s, 1)
+                    self.state["issues"] = []
+                    self.save()
+                    return {"question": self.state["question"]}
+        self.state.pop("confirm_action", None)
+        self.state.pop("overflow_duration_s", None)
+        self.state.pop("max_duration_s", None)
         self.state["question"] = plan_question or ("缺少可信的不同角度，请补充素材或减少数量"
                                                    if len(plan_works) < req.count else "")
         self.state["issues"] = []

@@ -127,6 +127,7 @@ class Request(Model):
     position: Millis = 0
     skills: list[Annotated[str, Field(min_length=2, max_length=64)]] = Field(default_factory=list, max_length=12)
     skip_product_check: bool = False
+    allow_duration_overflow: bool = False
     authorized: Literal[True]
 
     @field_validator("review_base_url", mode="before")
@@ -792,6 +793,20 @@ def restrict(cut, base, request):
     return result
 
 
+class DurationOverflowError(ValueError):
+    """Raised when a planned cut exceeds the user's configured target + tolerance duration ceiling."""
+
+    def __init__(self, actual_ms: int, max_ms: int, target_s: int, tol_s: int):
+        self.actual_ms = int(actual_ms)
+        self.max_ms = int(max_ms)
+        self.target_s = int(target_s)
+        self.tol_s = int(tol_s)
+        super().__init__(
+            f"本次作品总时长 {self.actual_ms / 1000:.1f} 秒，超过目标 {self.target_s} 秒允许的 ±{self.tol_s} 秒上限"
+            f"（最长 {self.max_ms / 1000:g} 秒），请精简分镜至区间内"
+        )
+
+
 def validate(cut, allowed, transcripts, request):
     cut = resolve_cut(cut, transcripts)
     total = length(cut)
@@ -802,11 +817,8 @@ def validate(cut, allowed, transcripts, request):
         tol_raw = getattr(request, "duration_tolerance", 15)
         tol_s = max(0, min(30, 15 if tol_raw is None else int(tol_raw)))
         max_ms = min(180000, (target_s + tol_s) * 1000)
-        if total > max_ms:
-            raise ValueError(
-                f"本次作品总时长 {total / 1000:.1f} 秒，超过目标 {target_s} 秒允许的 ±{tol_s} 秒上限"
-                f"（最长 {max_ms / 1000:g} 秒），请精简分镜至区间内"
-            )
+        if total > max_ms and not getattr(request, "allow_duration_overflow", False):
+            raise DurationOverflowError(total, max_ms, target_s, tol_s)
     if request.music not in ("auto", "keep"):
         cut.music = request.music
     if cut.music in ("import", "library") and not request.track:

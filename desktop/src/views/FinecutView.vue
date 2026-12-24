@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../stores/session'
+import { useProjectsStore } from '../stores/projects'
 import { cloudApi } from '../services/cloud'
 import { jobsApi } from '../services/jobs'
 import { getCachedWorkspaceLayout, preloadWorkspaceLayout, workspaceLayoutApi } from '../services/layout'
@@ -48,6 +49,7 @@ import '../styles/finecut.css'
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 
 const session = useSessionStore()
+const projectsStore = useProjectsStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -986,11 +988,7 @@ const canStartCreate = computed(() =>
   Boolean(
     brief.value.product.trim() &&
     brief.value.sources.length &&
-    brief.value.sources.every((src) => {
-      if (!sourceAvailable(src.id)) return false
-      const result = checks.value[scopeKey(src)]
-      return !result || result.boundary === null
-    }),
+    brief.value.sources.every((src) => sourceAvailable(src.id)),
   ),
 )
 const checkErrors = ref<Record<string, boolean>>({})
@@ -1491,10 +1489,6 @@ function buildCreateBrief(): Brief | null {
     session.report('请填写商品名称')
     return null
   }
-  if (brief.value.sources.some((src) => checks.value[scopeKey(src)]?.boundary != null)) {
-    session.report('素材检测到疑似换款边界，请先调整范围或点击「截到此处」')
-    return null
-  }
   const effectiveMusicDir = (brief.value.music_dir || settingsState.value.music_dir || '').trim()
   if (brief.value.music === 'library' && (!effectiveMusicDir || !brief.value.track.trim())) {
     session.report('请先在配乐菜单中选择一首本地音乐目录曲目（目录可在云端设置配置）')
@@ -1650,7 +1644,10 @@ async function confirmAuthorize() {
   await submitAuthorizedRequest(pending.value)
 }
 
-async function continueIgnoringProductCheck() {
+async function continueAfterConfirmation(
+  patch: Partial<Pick<Brief, 'skip_product_check' | 'allow_duration_overflow'>>,
+  toast: string,
+) {
   const job = activeJob.value
   if (!job || busy.value || submitting.value || continuingCheck.value) return
   continuingCheck.value = true
@@ -1658,14 +1655,14 @@ async function continueIgnoringProductCheck() {
     const req: Brief = {
       ...job.request,
       sources: job.request.sources.map((s) => ({ ...s })),
-      skip_product_check: true,
+      ...patch,
     }
     const created = await finecut.start(req)
     const sessionId = created.payload.request.session
     brief.value.session = sessionId
     creating.value = false
     following.value = created.id
-    notify('已确认同款，正在继续智能精剪…')
+    notify(toast)
     const reqId = ++sessionReqId
     const loaded = await finecut.get(sessionId)
     if (reqId !== sessionReqId) return
@@ -1679,6 +1676,14 @@ async function continueIgnoringProductCheck() {
   } finally {
     continuingCheck.value = false
   }
+}
+
+async function continueIgnoringProductCheck() {
+  await continueAfterConfirmation({ skip_product_check: true }, '已确认同款，正在继续智能精剪…')
+}
+
+async function continueAllowingDurationOverflow() {
+  await continueAfterConfirmation({ allow_duration_overflow: true }, '已确认保留超长版本，正在直接出片…')
 }
 
 function focusPromptEditor() {
@@ -2089,6 +2094,17 @@ watch(
 )
 
 watch(
+  () => projectsStore.lastDeletedFinecutSessionId,
+  (deletedId) => {
+    if (!deletedId) return
+    if (activeSessionId.value === deletedId || brief.value.session === deletedId) {
+      startNewSession()
+    }
+    void loadRecentSessions()
+  },
+)
+
+watch(
   () => [route.query.session, route.query.version],
   ([sid, vid]) => {
     if (!props.active) return
@@ -2156,6 +2172,9 @@ onMounted(async () => {
       const saved = readLastSession()
       if (saved?.session) {
         await openSession(saved.session, saved.version || undefined)
+        if (!detail.value?.jobs.length && !detail.value?.versions.length) {
+          startNewSession()
+        }
       }
     }
   } catch (cause) {
@@ -2642,7 +2661,7 @@ onUnmounted(() => {
               </div>
               <template v-else-if="checks[scopeKey(src)]">
                 <div v-if="checks[scopeKey(src)].boundary != null" class="fc-notice is-warning flex items-center justify-between gap-2">
-                  <span>{{ formatSec(checks[scopeKey(src)].boundary!) }}s 附近疑似换款</span>
+                  <span>{{ formatSec(checks[scopeKey(src)].boundary!) }}s 附近提及换款词（仅供参考，可直接开剪）</span>
                   <button
                     v-if="checks[scopeKey(src)].boundary! >= src.start + 300"
                     type="button"
@@ -2653,7 +2672,7 @@ onUnmounted(() => {
                   </button>
                 </div>
                 <div v-else class="fc-file-status">
-                  <LiveIcon name="check" />未检出换款边界
+                  <LiveIcon name="check" />{{ checks[scopeKey(src)].has_speech ? '已有本地转写，可直接开剪' : '可直接开剪' }}
                 </div>
               </template>
               <button v-else-if="checkErrors[scopeKey(src)]" type="button" class="btn btn-xs" @click.stop="checkSource(src)">
@@ -3149,7 +3168,7 @@ onUnmounted(() => {
           >
             <span>
               <LiveIcon name="alert" class="inline mr-1" />
-              {{ formatSec(checks[scopeKey(selectedSource)].boundary!) }} 秒附近检测到疑似换款口播，建议截断结束时间。
+              {{ formatSec(checks[scopeKey(selectedSource)].boundary!) }} 秒附近口播提及换款相关词（仅供参考，不影响开剪；如片尾确为下一款可点右侧截断）。
             </span>
             <button
               v-if="checks[scopeKey(selectedSource)].boundary! >= selectedSource.start + 300"
@@ -3401,6 +3420,17 @@ onUnmounted(() => {
             </div>
             <div class="flex flex-wrap gap-2">
               <button
+                v-if="activeJob.history.confirm_action === 'allow_duration_overflow'"
+                type="button"
+                class="btn btn-xs btn-primary"
+                :disabled="busy || continuingCheck"
+                @click="continueAllowingDurationOverflow"
+              >
+                <span v-if="continuingCheck" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                <LiveIcon v-else name="check" />保留超长版本并出片
+              </button>
+              <button
+                v-else
                 type="button"
                 class="btn btn-xs btn-primary"
                 :disabled="busy || continuingCheck"

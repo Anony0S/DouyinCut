@@ -364,7 +364,11 @@ async function run() {
         ],
       }
     }
-    if (url.endsWith('/finecut/scope')) return { boundary: null, has_speech: true }
+    if (url.endsWith('/finecut/scope')) {
+      const req = JSON.parse(bodyStr || '{}')
+      if (req.id === 'p1' && Number(req.end) > 10000) return { boundary: 2500, has_speech: true }
+      return { boundary: null, has_speech: true }
+    }
     if (url.includes('/assets/upload?filename=')) return { id: 'import1', state: 'succeeded', result: { asset_id: 'p4' } }
     if (url.endsWith('/projects/p4')) return { asset: { id: 'p4', name: '样片.mp4', duration_us: 7000000 }, draft: { product_name: '测试样片' } }
     if (url.includes('/settings/cloud')) return { config: { planner_model: 'qwen-vl-max', asr_model: 'paraformer-v2', base_url: 'https://example.test' }, secrets: {}, secret_previews: {} }
@@ -524,7 +528,8 @@ async function run() {
   await click(all(root, e => e.type === 'button' && text(e).trim() === '添加')[0])
   const productInput = all(root, el => el.type === 'input' && el.props.maxlength === '200')[0]
   assert.ok(productInput, 'Product input must appear after adding a video and enforce maxlength=200')
-  assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Adding valid catalog video enables 开始剪辑 without checkbox gate')
+  assert.ok(text(root).includes('2.500s 附近提及换款词（仅供参考，可直接开剪）'), 'Boundary cue should render as a non-blocking hint')
+  assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled, 'Boundary regex hint must not disable 开始剪辑')
   await click(buttonsContaining(root, '下一页')[0])
   assert.ok(text(root).includes('第 2 / 2 页'), 'Aux picker modal must expose pagination')
   assert.ok(text(root).includes('07号马甲.mp4'), 'Main video name must persist across project pagination')
@@ -761,11 +766,18 @@ async function run() {
     { label: '素材 1 · 可作封面，建议审片时复核', time: 303 },
     { label: '规划作品 · 筛选购买疑问与实拍依据', time: 304 },
   )
+  questionDetail.jobs[0].history.confirm_action = 'allow_duration_overflow'
+  questionDetail.jobs[0].history.question = '已自动精简 2 轮，当前方案总时长仍为 91.3 秒（超出目标 60 秒允许上限 75 秒）。'
   routeState.query = {}
   await settle()
   await openSessionRoute('s_question')
   assert.ok(text(root).includes('编排剪辑待确认'))
   assert.ok(!text(root).includes('合成成片'))
+  const keepOverflowBtn = buttonsContaining(root, '保留超长版本并出片')[0]
+  assert.ok(keepOverflowBtn, 'Overflow confirmation must offer 保留超长版本并出片 button')
+  await click(keepOverflowBtn)
+  const overflowBody = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+  assert.equal(overflowBody.allow_duration_overflow, true)
   assert.equal(vueErrors.length, 0, 'Expected zero Vue runtime errors')
   console.log('verify-finecut.cjs passed (composer, progress, revision, recovery and handoff)!')
 }

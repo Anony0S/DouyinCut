@@ -27,7 +27,7 @@ watch([()=>props.active,()=>route.params.id],([isActive,paramId])=>{
 },{immediate:true})
 const routeProjectId=computed(()=>lastRouteProjectId.value)
 const {busy,connected,pendingImportId}=storeToRefs(session)
-const {assetId,activeAsset,productName,promptId,promptName,instructions,supplement,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
+const {assetId,activeAsset,productName,promptId,promptName,instructions,targetSeconds,toleranceSeconds,refreshAsr,analyzingAsset,
  latestAnalysis,transcript,transcriptVisible,transcriptLoading,assetJobs,selectedPlan,canUndoClips,previewArtifact,assetPlans,planDirty}=storeToRefs(project)
 const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   plan,
@@ -449,7 +449,7 @@ function clearDraftAutoSaveTimer() {
     draftAutoSaveTimer = undefined
   }
 }
-watch([productName, promptId, promptName, instructions, supplement, targetSeconds, toleranceSeconds], () => {
+watch([productName, promptId, promptName, instructions, targetSeconds, toleranceSeconds], () => {
   if (typeof window === 'undefined' || !props.active || !connected.value || !assetId.value || !routeProjectId.value || activeAsset.value?.id !== routeProjectId.value) return
   clearDraftAutoSaveTimer()
   draftAutoSaveTimer = setTimeout(() => {
@@ -1428,7 +1428,6 @@ onUnmounted(()=>{
                   v-model:prompt-id="promptId"
                   v-model:prompt-name="promptName"
                   v-model:instructions="instructions"
-                  v-model:supplement="supplement"
                   :asset-id="assetId"
                   :disabled="busy || analyzingAsset"
                   :connected="connected"

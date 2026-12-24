@@ -220,6 +220,15 @@ async function deleteProject(id: string) {
   })
 }
 
+async function deleteFinecutSession(sessionId: string) {
+  await session.act(async () => {
+    const result = await list.removeFinecutSession(sessionId)
+    session.message = result.cleanup_pending.length
+      ? '精剪项目记录已删除，部分本地文件暂时无法清理；源视频项目与原始文件已保留'
+      : '精剪项目及其本地成片与封面已删除；源视频项目与原始文件已保留'
+  })
+}
+
 async function handleControlJob(job: Pick<Job, 'id' | 'kind'> | ProjectPrimaryJob | PendingImportJob, action: string) {
   await workspace.controlJob(job, action)
 }
@@ -594,7 +603,9 @@ onUnmounted(() => {
                 :item="entry.session"
                 :sort="projectSort"
                 :busy="busy"
+                :loading="projectLoading"
                 @open="openFinecutSession"
+                @delete="deleteFinecutSession"
               />
             </template>
           </div>

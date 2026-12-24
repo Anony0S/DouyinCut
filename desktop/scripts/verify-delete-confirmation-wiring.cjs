@@ -25,6 +25,7 @@ const api = async (url, method) => {
     return { cleanup_pending: [], file_deleted: true, project_file_retained: false }
   }
   if (url.startsWith('/projects?')) return { items: [], total: 0, page: 1, pages: 1, page_size: 24, pending_imports: [], status_counts: { all: 0, processing: 0, attention: 0, pending: 0, completed: 0, cancelled: 0 } }
+  if (url === '/finecut') return []
   if (url === '/auth') return {}
   throw new Error(`Unexpected API: ${url}`)
 }
@@ -96,7 +97,28 @@ async function verify() {
   await click(button(projects.root, '删除')); await click(button(dialog(), '确定删除'))
   const session = load(path.join(src, 'stores/session.ts')).useSessionStore(projects.pinia)
   assert.equal(session.error, '活动任务禁止删除'); assert.equal(list.projectPage.items.length, 1)
-  fail = false; projects.app.unmount()
+  fail = false
+  list.projectPage.items = []
+  list.finecutSessions = [{
+    id: 'fc_sess_1',
+    product: '羽绒服精剪',
+    created: 1735804800,
+    updated: 1735804900,
+    state: 'succeeded',
+    asset_id: 'video',
+    source_name: '原片.mp4',
+    source_count: 1,
+    work_count: 1,
+    version_count: 1,
+    approved_count: 1,
+    duration_ms: 45000,
+    cover_version_id: 'v1',
+    has_question: false,
+  }]
+  await settle()
+  await checkConfirmation(projects.root, '删除', '/finecut/fc_sess_1', '源视频项目、原始视频文件与已导出文件夹会保留')
+  assert.equal(list.finecutSessions.length, 0)
+  projects.app.unmount()
 
   const editor = await mount('views/WorkspaceView.vue')
   const project = load(path.join(src, 'stores/project.ts')).useProjectStore(editor.pinia)

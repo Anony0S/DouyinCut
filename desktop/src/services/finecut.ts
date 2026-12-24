@@ -23,6 +23,7 @@ export type Brief = {
   session: string
   skills?: string[]
   skip_product_check?: boolean
+  allow_duration_overflow?: boolean
 }
 
 export type SkillCategory = 'editing' | 'cover' | 'copy'
@@ -185,6 +186,9 @@ export type Run = Job & {
     events?: { label: string; time: number }[]
     tool_traces?: ToolTrace[]
     question?: string
+    confirm_action?: 'skip_product_check' | 'allow_duration_overflow' | string
+    overflow_duration_s?: number
+    max_duration_s?: number
     issues?: string[]
     usage?: Usage[]
   }
@@ -633,6 +637,13 @@ export function reviewRepairDraft(version: Version | null): { scope: 'cover' | '
   }
 }
 
+export interface DeleteSessionResult {
+  deleted_session_id: string
+  deleted_jobs: number
+  deleted_versions: number
+  cleanup_pending: string[]
+}
+
 export const finecut = {
   getSettings: () => api<FinecutSettings>('/finecut/settings'),
   saveSettings: (payload: FinecutSettingsUpdate) => api<FinecutSettings>('/finecut/settings', 'PUT', payload),
@@ -656,6 +667,7 @@ export const finecut = {
   scope: (source: Source) => api<{ boundary: number | null; has_speech: boolean }>('/finecut/scope', 'POST', source),
   sessions: () => api<Session[]>('/finecut'),
   get: (id: string) => api<Detail>('/finecut/' + id),
+  remove: (id: string) => api<DeleteSessionResult>('/finecut/' + encodeURIComponent(id), 'DELETE'),
   start: (req: Brief) => api<{ id: string; payload: { request: Brief } }>('/finecut', 'POST', { ...req, authorized: true }),
   upload: (file: File) => apiJson<{ id: string }>('/finecut/music?licensed=yes', { method: 'POST', body: file }),
   control: (job: string, action: string) =>

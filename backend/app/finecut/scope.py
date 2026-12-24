@@ -1,4 +1,4 @@
-"""Local-only product boundary hints. Absence of a cue never proves identity."""
+"""Local-only product boundary hints (non-blocking). Absence or presence of a cue never hard-blocks finecut."""
 import json
 import re
 
@@ -49,14 +49,3 @@ def inspect_range(store, asset, source):
         if start < source.end and end > source.start:
             lines.append((start, end, item["text"]))
     return dict(boundary=boundary(lines), has_speech=bool(lines))
-
-
-def require_confirmed(store, assets, sources):
-    # Finecut v2 removes the mandatory pre-cut checkbox gate; only block when
-    # existing transcripts explicitly hit a product-switch cue, with a suggested trim point.
-    for i, source in enumerate(sources):
-        end = inspect_range(store, assets[i], source)["boundary"]
-        if end is not None:
-            raise ValueError(
-                f"素材 {i+1} 在 {end/1000:.3f} 秒附近疑似换款，建议将结束时间裁至 {end/1000:.1f} 秒以内"
-            )

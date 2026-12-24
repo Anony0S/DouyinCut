@@ -13,7 +13,6 @@ const props = defineProps<{
 const promptId = defineModel<string | null>('promptId', { required: true })
 const promptName = defineModel<string>('promptName', { required: true })
 const instructions = defineModel<string>('instructions', { required: true })
-const supplement = defineModel<string>('supplement', { required: true })
 
 const session = useSessionStore()
 const prompts = ref<EditingPrompt[]>([])
@@ -26,12 +25,10 @@ const viewingSnapshot = ref(false)
 const busy = ref(false)
 const defaultBusyId = ref('')
 const actionError = ref('')
-const supplementOpen = ref(Boolean(supplement.value.trim()))
 
 const pickerOpen = ref(false)
-const anchorRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLElement | null>(null)
 const popoverRef = ref<HTMLElement | null>(null)
-const popoverPlacement = ref<'right' | 'bottom'>('right')
 const popoverStyle = ref<Record<string, string>>({})
 
 const matchedPrompt = computed(() =>
@@ -82,36 +79,21 @@ async function load() {
 }
 
 function updatePopoverPosition() {
-  if (!pickerOpen.value || !anchorRef.value) return
-  if (typeof window === 'undefined' || typeof anchorRef.value.getBoundingClientRect !== 'function') return
-  const rect = anchorRef.value.getBoundingClientRect()
+  if (!pickerOpen.value || !triggerRef.value) return
+  if (typeof window === 'undefined' || typeof triggerRef.value.getBoundingClientRect !== 'function') return
+  const rect = triggerRef.value.getBoundingClientRect()
   const viewportWidth = window.innerWidth || 1280
   const viewportHeight = window.innerHeight || 800
   const margin = 12
-  const desiredWidth = Math.min(340, Math.max(260, viewportWidth - margin * 2))
-  const estimatedHeight = Math.min(360, viewportHeight - margin * 2)
-
-  if (rect.right + 10 + desiredWidth <= viewportWidth - margin) {
-    popoverPlacement.value = 'right'
-    const top = Math.max(margin, Math.min(rect.top, viewportHeight - estimatedHeight - margin))
-    popoverStyle.value = {
-      top: `${Math.round(top)}px`,
-      left: `${Math.round(rect.right + 10)}px`,
-      width: `${Math.round(desiredWidth)}px`,
-      maxHeight: `${Math.round(viewportHeight - top - margin)}px`,
-    }
-    return
-  }
-
-  popoverPlacement.value = 'bottom'
-  const width = Math.min(Math.max(rect.width, 280), viewportWidth - margin * 2)
+  const width = Math.min(Math.max(rect.width, 320), viewportWidth - margin * 2)
   const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin))
+  const estimatedHeight = Math.min(360, viewportHeight - margin * 2)
   const spaceBelow = viewportHeight - rect.bottom - margin - 8
   const top = spaceBelow >= 180
     ? rect.bottom + 8
     : Math.max(margin, rect.top - Math.min(estimatedHeight, rect.top - margin) - 8)
   const maxHeight = spaceBelow >= 180
-    ? spaceBelow
+    ? Math.min(360, spaceBelow)
     : Math.max(160, rect.top - margin - 8)
   popoverStyle.value = {
     top: `${Math.round(top)}px`,
@@ -137,7 +119,7 @@ function closePicker() {
 function onGlobalPointerDown(event: PointerEvent) {
   if (!pickerOpen.value) return
   const target = event.target as Node | null
-  if (target && (anchorRef.value?.contains(target) || popoverRef.value?.contains(target))) return
+  if (target && (triggerRef.value?.contains(target) || popoverRef.value?.contains(target))) return
   closePicker()
 }
 
@@ -173,12 +155,7 @@ onUnmounted(() => {
 
 watch(() => props.assetId, () => {
   closePicker()
-  supplementOpen.value = Boolean(supplement.value.trim())
   if (!loading.value && !loadError.value) syncWithProject()
-})
-
-watch(supplement, value => {
-  if (value.trim()) supplementOpen.value = true
 })
 
 function selectItem(item: EditingPrompt) {
@@ -296,110 +273,86 @@ async function remove() {
 </script>
 
 <template>
-  <section ref="anchorRef" class="my-2.5 flex flex-col gap-2" aria-labelledby="editing-prompt-heading">
+  <section class="my-2.5 flex flex-col gap-2" aria-labelledby="editing-prompt-heading">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-1.5 min-w-0">
         <h4 id="editing-prompt-heading" class="field-section-title m-0">剪辑要求</h4>
         <span v-if="prompts.length > 1" class="text-[11px] text-base-content/50">共 {{ prompts.length }} 套</span>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          class="btn btn-soft btn-primary btn-xs h-6 min-h-0 px-2 text-xs! font-medium!"
-          :aria-expanded="pickerOpen"
-          aria-controls="editing-prompt-popover"
-          :disabled="loading || Boolean(loadError)"
-          @click="togglePicker"
-        >
-          <span>切换</span>
-          <span class="inline-block text-[10px] transition-transform duration-200" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn-outline btn-primary btn-xs h-6 min-h-0 px-2 text-xs! font-medium!"
-          :disabled="disabled || !connected || loading || Boolean(loadError)"
-          @click="open('new')"
-        >
-          新增模板
-        </button>
-      </div>
     </div>
 
     <div class="editing-prompt-toolbar-wrap">
       <div class="editing-prompt-toolbar">
-        <div class="editing-prompt-main">
-        <p v-if="loading" class="m-0 flex w-full items-center text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
-        <div v-else-if="loadError" class="flex w-full flex-wrap items-center gap-2 text-xs text-error" role="alert">
-          <span>{{ loadError }}</span>
-          <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
-        </div>
-        <div v-else-if="hasDetachedSnapshot"
-          class="flex w-full items-center rounded-box border border-warning/40 bg-warning/8 px-2.5 py-2 text-xs">
-          <div class="flex w-full flex-wrap items-center justify-between gap-1.5">
-            <span class="font-medium text-base-content">
-              当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}
-            </span>
-            <div class="flex flex-wrap gap-1">
-              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" @click="openSnapshotView">查看</button>
-              <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" :disabled="disabled || !connected"
-                @click="openSaveSnapshotAsTemplate">另存为模板</button>
+        <div ref="triggerRef" class="editing-prompt-main">
+          <p v-if="loading" class="m-0 flex w-full items-center text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
+          <div v-else-if="loadError" class="flex w-full flex-wrap items-center gap-2 text-xs text-error" role="alert">
+            <span>{{ loadError }}</span>
+            <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
+          </div>
+          <div v-else-if="hasDetachedSnapshot"
+            class="flex w-full items-center rounded-box border border-warning/40 bg-warning/8 px-2.5 py-1.5 text-xs">
+            <div class="flex w-full flex-wrap items-center justify-between gap-1.5">
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-xs! font-medium! shadow-none!"
+                :aria-expanded="pickerOpen"
+                aria-controls="editing-prompt-popover"
+                title="点击切换其他剪辑要求模板"
+                @click="togglePicker"
+              >
+                <span class="truncate">当前使用独立快照{{ promptName.trim() ? `（原模板：${promptName.trim()}）` : '' }}</span>
+                <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
+              </button>
+              <div class="flex flex-wrap gap-1">
+                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" @click.stop="openSnapshotView">查看</button>
+                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" :disabled="disabled || !connected"
+                  @click.stop="openSaveSnapshotAsTemplate">另存为模板</button>
+              </div>
+            </div>
+          </div>
+          <button
+            v-else-if="!prompts.length"
+            type="button"
+            class="flex w-full items-center justify-between gap-2 rounded-box border border-dashed border-base-300 bg-base-100/70 px-2.5 py-2 text-left text-xs text-base-content/65 transition-colors hover:border-primary/50 hover:text-base-content"
+            :aria-expanded="pickerOpen"
+            aria-controls="editing-prompt-popover"
+            :disabled="disabled"
+            @click="togglePicker"
+          >
+            <span>暂无剪辑要求模板，点击新增或选择模板</span>
+            <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
+          </button>
+          <div v-else
+            class="flex w-full items-center gap-1.5 rounded-box border bg-base-100 px-2 py-1.5 shadow-xs shadow-base-content/5 transition-colors hover:border-primary/60"
+            :class="pickerOpen ? 'border-primary' : 'border-primary/35'">
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-sm! font-semibold! shadow-none!"
+              :aria-expanded="pickerOpen"
+              aria-controls="editing-prompt-popover"
+              title="点击切换剪辑要求模板"
+              @click="togglePicker"
+            >
+              <span class="truncate">{{ activeDisplayName }}</span>
+              <span v-if="matchedPrompt?.is_default" class="badge badge-soft badge-primary badge-xs shrink-0 font-normal">默认</span>
+              <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
+            </button>
+            <div v-if="matchedPrompt" class="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                @click.stop="open('view', matchedPrompt)"
+              >查看</button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                :disabled="disabled || !connected"
+                @click.stop="open('edit', matchedPrompt)"
+              >编辑</button>
             </div>
           </div>
         </div>
-        <div v-else-if="!prompts.length"
-          class="flex w-full items-center rounded-box border border-dashed border-base-300 bg-base-100/70 px-2.5 py-2 text-xs text-base-content/60">
-          暂无剪辑要求模板。点击右上角“新增模板”后即可使用。
-        </div>
-        <div v-else
-          class="flex w-full items-center gap-1.5 rounded-box border border-primary/35 bg-base-100 px-2 py-1.5 shadow-xs shadow-base-content/5 transition-colors hover:border-primary/60">
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-sm! font-semibold! shadow-none!"
-            :aria-expanded="pickerOpen"
-            aria-controls="editing-prompt-popover"
-            title="点击切换其他剪辑要求模板"
-            @click="togglePicker"
-          >
-            <span class="truncate">{{ activeDisplayName }}</span>
-            <span v-if="matchedPrompt?.is_default" class="badge badge-soft badge-primary badge-xs shrink-0 font-normal">默认</span>
-          </button>
-          <div v-if="matchedPrompt" class="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
-              @click="open('view', matchedPrompt)"
-            >查看</button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
-              :disabled="disabled || !connected"
-              @click="open('edit', matchedPrompt)"
-            >编辑</button>
-          </div>
-        </div>
-      </div>
-      <slot name="params" />
-      </div>
-    </div>
-
-    <div class="rounded-box border border-base-300/80 bg-base-100/80 px-2.5 py-1.5">
-      <button type="button"
-        class="flex w-full items-center justify-between gap-2 text-left text-xs! font-medium! text-base-content/80"
-        :aria-expanded="supplementOpen" aria-controls="roughcut-supplement-panel"
-        @click="supplementOpen = !supplementOpen">
-        <span>{{ supplementOpen ? '▾' : '▸' }} 本视频补充要求（可选）</span>
-        <span v-if="supplement.trim()" class="badge badge-soft badge-primary badge-xs">已填写</span>
-      </button>
-      <div class="workspace-collapse" :class="{ 'is-open': supplementOpen }">
-        <div id="roughcut-supplement-panel" class="workspace-collapse-inner">
-          <div class="pt-2">
-            <textarea id="roughcut-supplement" v-model="supplement" autocomplete="off"
-              class="textarea textarea-sm w-full text-xs! leading-relaxed"
-              maxlength="1000" rows="3" :disabled="disabled"
-              placeholder="仅对本条视频生效，例如：跳过主播说错尺码的部分，重点保留显瘦对比"></textarea>
-            <p class="mt-1 mb-0 text-[11px] text-base-content/60">分析时自动追加在所选模板之后，不修改公共模板。</p>
-          </div>
-        </div>
+        <slot name="params" />
       </div>
     </div>
 
@@ -408,14 +361,21 @@ async function remove() {
       ref="popoverRef"
       role="dialog"
       aria-label="选择剪辑要求模板"
-      class="workspace-popover editing-prompt-popover"
-      :class="[`is-${popoverPlacement}`, { 'is-open': pickerOpen }]"
+      class="workspace-popover editing-prompt-popover is-bottom"
+      :class="{ 'is-open': pickerOpen }"
       :style="popoverStyle"
       :aria-hidden="!pickerOpen"
     >
       <div class="flex items-center justify-between gap-2 border-b border-base-300 px-3 py-2">
         <span class="text-xs font-semibold text-base-content">选择剪辑要求模板</span>
-        <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" aria-label="关闭模板列表" @click="closePicker">✕</button>
+        <button
+          type="button"
+          class="btn btn-outline btn-primary btn-xs h-6 min-h-0 px-2 text-xs! font-medium!"
+          :disabled="disabled || !connected || loading || Boolean(loadError)"
+          @click="open('new')"
+        >
+          新增模板
+        </button>
       </div>
       <div class="overflow-y-auto p-2.5">
         <p v-if="!prompts.length" class="m-0 py-3 text-center text-xs text-base-content/60">暂无可选模板</p>

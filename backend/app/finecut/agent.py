@@ -42,7 +42,7 @@ CREATE = """你是带货短片剪辑师。面向消费者，明确适合谁、�
 【时长与结构硬约束（极其重要）】
 输入会给出 target_duration_s（用户目标时长，默认 60 秒）、duration_tolerance_s（允许上下偏差秒数，默认 15 秒）、target_duration_range_s（目标允许区间，即 [下限, 上限]，最长不超过 max_duration_s = target_duration_s + duration_tolerance_s）与 available_speech_s（可用口播总秒数）。
 - 优先贴近 target_duration_s，不要把上限 max_duration_s 当成目标，也严禁超过 max_duration_s（成片所有分镜时长之和必须 ≤ max_duration_s）。
-- 当 available_speech_s 充足（≥ target_duration_s）时，成片总时长应落在 target_duration_range_s 内并尽量接近 target_duration_s（例如目标 60 秒、允许偏差 ±15 秒时优先控制在 45–75 秒、通常编排 10–18 个分镜，不要只选 4–6 个镜头就草草 20 多秒收尾！）。若目标时长较短（如 30–45 秒）或允许偏差较小（如 ±5 秒 / ±0 秒），请按比例收紧各段时长、精选最核心卖点，严格守住上下限。
+- 当 available_speech_s 充足（≥ target_duration_s）时，成片总时长应落在 target_duration_range_s 内并尽量接近 target_duration_s：每个有声分镜的实际时长等于该镜最后一句 end_ms 减去第一句 start_ms（含句间停顿，不要靠猜测镜数凑时长！如果单镜平均 5–6 秒，60 秒成片只需约 10–12 镜，不要强凑 15–18 镜导致超限；输出前请按各镜真实秒数逐一累加，确保总时长严格 ≤ max_duration_s）。若目标时长较短（如 30–45 秒）或允许偏差较小（如 ±5 秒 / ±0 秒），请按比例收紧各段时长、精选最核心卖点，严格守住上下限。
 - 请按完整带货节奏充分展开不同维度的真实卖点（按 target_duration_s 等比分配篇幅，不要为了精简而过早删掉实用信息）：
   1) 开场钩子（约占 10%–15%）：直击身材痛点或惊艳上身/戴帽/走秀第一眼；
   2) 版型与显瘦实拍（约占 20%–28%）：正面、侧面、背面遮胯/腰线/衣长实拍对照（善用 split_2 / editorial_card）；
@@ -59,9 +59,10 @@ CREATE = """你是带货短片剪辑师。面向消费者，明确适合谁、�
 无可靠口播或明确要求无口播时可用实拍配事实字幕。
 按要求创作至多 count 条。另做时避开已有切入、开头和镜头顺序，不能只换标题或音乐。
 电商直播链接常见一链多款/双货号（如标题同时含连帽与立领、两个款号）：只要画面与口播清晰展示当前实拍款，请直接按实拍画面和主播原话成片（字幕和文案只写实拍与原话明确提到的结构，不硬写未拍到的细节），不要因双货号或标题局部差异而拒剪返回空作品。
+若素材首尾或中途混入过款寒暄、回弹幕找其他款或切换至下一款商品的片段，请结合目标商品标题、实拍画面与口播上下文自行识别并只选用属于当前目标商品的口播与画面，跳过无关款片段。
 若输入中 user_confirmed_same_product=true，表示用户已人工确认主视频即为目标商品，严禁再就“是否同款/货号对应”提问或返回空作品，必须直接基于实拍画面与主播原话输出成片方案。
 材料确实严重不足时才少做并在 question 说明；能略去的疑点略去。
-输入 sources[i].speech 每项为 [句号index, 句首毫秒, 句尾毫秒, 口播文本]（已按可核实句界切分）；
+输入 sources[i].speech 每项为 [句号index, 句首毫秒, 句尾毫秒, 单句时长毫秒, 口播文本]（已按可核实句界切分，可直接参考第 4 项单句时长毫秒控制总时长）；
 sources[i].silent_actions 与 visual_peaks 列出本机初筛的无声高动作区间与动作峰值，避免漏掉无声转身、走秀或特写。
 你可按需主动调用 4 个看片工具（受控轮次，先看再剪）：
 1. search_speech：按卖点或限定词检索原话及前后文条件；
@@ -272,7 +273,7 @@ def attachment(path):
 
 
 def messages(role, schema, context, files):
-    system = role + FACTS + "只输出符合下列 JSON Schema 的 JSON 对象，无代码围栏。\n" + json.dumps(
+    system = role + FACTS + "只输出符合下列 JSON Schema 的 JSON 对象，无代码围栏；字符串值内如需引号请使用中文引号或转义 \\\"。\n" + json.dumps(
         schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
     content = [{"type": "text", "text": json.dumps(context, ensure_ascii=False, separators=(",", ":"))}]
     for label, path in files:
@@ -519,9 +520,12 @@ class Agent:
         max_rounds: int = 6,
         max_tokens: int = 16000,
         check=None,
+        diagnose=None,
+        max_corrections: int = 0,
+        on_correction=None,
         on_tool_trace=None,
     ):
-        """Controlled OpenAI function-calling loop with request-level tool cache and trace emission."""
+        """Controlled OpenAI function-calling loop with request-level tool cache and optional in-conversation correction."""
         cfg, ctx = self.config, self.ctx
         active_tools = VISION_TOOLS if tools is None else list(tools)
         allowed_tool_names = frozenset(
@@ -552,6 +556,7 @@ class Agent:
                 )
 
         max_rounds = max(0, int(max_rounds))
+        max_corrections = max(0, int(max_corrections))
         tool_cache: dict[str, dict] = {}
         traces: list[dict] = []
         round_images = sum(Path(p).suffix.lower() == ".jpg" for _, p in files)
@@ -592,13 +597,68 @@ class Agent:
                             tool_calls = raw_calls
 
             if not tool_calls or not allow_tools:
+                corr_used = 0
+                for corr_idx in range(max_corrections):
+                    raw_text = ""
+                    finish_reason = None
+                    feedback = None
+                    try:
+                        choice = response["choices"][0]
+                        finish_reason = choice.get("finish_reason")
+                        raw_text = _content_text(choice["message"].get("content"))
+                        if finish_reason == "length":
+                            feedback = "上次输出达到 Token 上限被截断，请精简分镜和文案后重新输出完整 JSON。"
+                        elif finish_reason not in (None, "stop"):
+                            feedback = "上次输出非正常结束，请重新输出完整合法的 JSON 对象。"
+                        else:
+                            candidate = _extract_schema_json(raw_text, schema)
+                            if diagnose is not None:
+                                feedback = diagnose(candidate)
+                    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
+                        feedback = (
+                            f"上次输出未能解析为合法的 {schema.__name__} JSON（{_validation_reason(exc)}），"
+                            "请只输出符合 Schema 的完整 JSON 对象，字符串内如需引号请使用中文引号或转义 \\\"。"
+                        )
+                    if not feedback:
+                        break
+                    ctx.store.cache(round_key, {"status": "invalid_response", "job": ctx.job["id"]})
+                    corr_used = corr_idx + 1
+                    if on_correction:
+                        on_correction(corr_used, max_corrections, feedback)
+                    conversation.append({
+                        "role": "assistant",
+                        "content": raw_text or "",
+                    })
+                    conversation.append({
+                        "role": "user",
+                        "content": (
+                            f"你刚才输出的方案未通过后端规则校验（第 {corr_used}/{max_corrections} 轮自动纠偏）：\n"
+                            f"{feedback}\n"
+                            "请直接基于已有看片结论修正方案并重新输出完整 JSON（只输出单个 JSON 对象，不要解释或代码围栏）。"
+                        ),
+                    })
+                    corr_payload = {
+                        "model": cfg.planner_model,
+                        "messages": conversation,
+                        "max_tokens": int(max_tokens),
+                        "stream": False,
+                    }
+                    round_key = "finecut-v2:" + fingerprint([self.scope, cfg.chat_url, corr_payload])
+                    response, saved = self._call_cloud(
+                        role,
+                        f"{schema.__name__}纠偏{corr_used}",
+                        corr_payload,
+                        round_key,
+                        images_count=0,
+                        videos_count=0,
+                    )
                 return self._finalize_response(
                     response,
                     saved,
                     round_key,
                     schema,
                     check=check,
-                    session_key=(session_key if (allow_session_cache and round_idx > 0) else None),
+                    session_key=(session_key if (allow_session_cache and (round_idx > 0 or corr_used > 0)) else None),
                     traces=traces,
                 )
 

@@ -121,6 +121,8 @@ def test_schema_and_business_failure_can_retry(env, monkeypatch):
     valid["cover"]["title"] = "实拍：“收腰”"
     calls = replies(monkeypatch, [
         '{"works":42}',
+        '{"works":42}',
+        '{"works":42}',
         json.dumps(dict(works=[planned_example(5100, 0)], question="")),
         '分析 {"note":"草稿"} 结果：\n```json\n' + json.dumps(dict(works=[valid], question="")) + "\n```",
     ])
@@ -128,13 +130,15 @@ def test_schema_and_business_failure_can_retry(env, monkeypatch):
         production.propose([])
     assert exc_info.value.details and exc_info.value.details["error_source"] == "response_validation"
     assert "works" in exc_info.value.details["reason"]
-    assert worker.store.cached(calls[0][0])["status"] == "invalid_response"
-    production.propose([])
-    assert worker.store.cached(calls[1][0])["status"] == "invalid_response"
+    assert len(calls) == 3
+    for cache_key, _ in calls:
+        assert worker.store.cached(cache_key)["status"] == "invalid_response"
     assert not worker.store.cached("finecut-plan:"+ctx.job["id"])
+    # Next retry auto-corrects business failure (5100ms out of bounds) -> valid cut in one propose() call and caches it.
     for _ in range(2):
         assert production.propose([]).works[0].cover.title == "实拍：“收腰”"
-    assert len(calls) == 3 and worker.store.cached(calls[-1][0])["status"] == "succeeded"
+    assert len(calls) == 5 and worker.store.cached(calls[3][0])["status"] == "invalid_response"
+    assert worker.store.cached(calls[-1][0])["status"] == "succeeded"
 
 
 def test_review_proxy_cache_and_evidence(env, tmp_path, monkeypatch):
@@ -259,7 +263,7 @@ def test_stream_offset_aligns_speech_and_reuses_full_asr_cache(tmp_path, monkeyp
     assert production.renderer.assets[0].audio_start_us == 200_000
     assert production.renderer.assets[0].video_start_us == 1_400_000
     assert production.allowed[0].start == 1200 and production.allowed[0].end == 7000
-    assert production.index[0]["speech"] == [[0, 1200, 2500, "有效原话"]]
+    assert production.index[0]["speech"] == [[0, 1200, 2500, 1300, "有效原话"]]
     assert production.lines[0] == [[1200, 2500, "有效原话"]]
 
 
@@ -427,7 +431,7 @@ def test_sentence_index_voice_mapping_and_prompt_consistency():
         resolve_cut(silent_bad, {0: lines})
 
     # CREATE prompt must document sentence-index format without conflicting breath-offset advice.
-    assert "[句号index, 句首毫秒, 句尾毫秒, 口播文本]" in CREATE
+    assert "[句号index, 句首毫秒, 句尾毫秒, 单句时长毫秒, 口播文本]" in CREATE
     assert "start_index" in CREATE and "end_index" in CREATE
     assert "保留气口" not in CREATE
 

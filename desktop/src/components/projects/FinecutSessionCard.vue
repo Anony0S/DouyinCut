@@ -3,16 +3,19 @@ import { computed, ref, watch } from 'vue'
 import { updatedTime } from '../../presentation'
 import type { ProjectSort } from '../../services/projects'
 import { finecut, formatMillis, type Session } from '../../services/finecut'
+import ConfirmPopover from '../ConfirmPopover.vue'
 import LiveIcon from '../live/LiveIcon.vue'
 
 const props = defineProps<{
   item: Session
   sort?: ProjectSort
   busy: boolean
+  loading?: boolean
 }>()
 
 const emit = defineEmits<{
   open: [sessionId: string]
+  delete: [sessionId: string]
 }>()
 
 const coverFailed = ref(false)
@@ -275,6 +278,25 @@ const displayTimeTitle = computed(() => {
         >
           进入精剪
         </button>
+        <ConfirmPopover
+          :title="`删除精剪项目“${item.product || '未命名精剪会话'}”？`"
+          message="将删除该精剪会话记录、精剪成片与封面及发布交接记录；源视频项目、原始视频文件与已导出文件夹会保留。此操作不可撤销。"
+          :confirm-action="() => emit('delete', item.id)"
+          :disabled="busy || Boolean(loading)"
+          v-slot="{ open, expanded, popoverId }"
+        >
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs project-delete-btn"
+            :disabled="busy || Boolean(loading)"
+            :aria-expanded="expanded"
+            :aria-controls="popoverId"
+            aria-haspopup="dialog"
+            @click="open"
+          >
+            删除
+          </button>
+        </ConfirmPopover>
       </div>
     </div>
   </article>

@@ -27,8 +27,8 @@ from .protocol import (
     _normalize_review_base_url,
     is_bailian_url as _is_bailian_url,
 )
-from .scope import inspect_range, require_confirmed
-from .service import _read_secret, can_handoff, confirm_version, current_evidence, sources, verify_pair, versions
+from .scope import inspect_range
+from .service import _read_secret, can_handoff, confirm_version, current_evidence, delete_session, sources, verify_pair, versions
 
 _ORIG_ROUTE_READ_SECRET = read_secret
 
@@ -678,7 +678,6 @@ def register(app, settings, store, cloud_config):
         if not req.product:
             raise ValueError("请填写商品名称")
         assets = sources(store, req)
-        require_confirmed(store, assets, req.sources)
         if req.session:
             with store.connection() as conn:
                 row = conn.execute("SELECT payload FROM jobs WHERE kind='finecut' AND "
@@ -872,6 +871,13 @@ def register(app, settings, store, cloud_config):
         items = versions(store, session)
         handed_off = [v["id"] for v in items if v["id"] in handoff_ids and can_handoff(v)]
         return dict(jobs=jobs, versions=items, source_info=info, handed_off=handed_off)
+
+    @app.delete("/api/v1/finecut/{session}")
+    def remove_session(session: str):
+        try:
+            return delete_session(store, session, settings.data_dir)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.get("/api/v1/finecut/{version}/{kind}")
     def media(version: str, kind: Literal["video", "cover"], download: bool = False):

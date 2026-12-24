@@ -55,12 +55,40 @@ def test_local_scope_moves_with_transcript():
         assert boundary([(offset+6000, offset+7000, "下一款开始")]) == offset+6000
 
 
-def test_unchecked_auxiliary_blocks_whole_job(tmp_path, monkeypatch):
-    # Finecut v2 removes the mandatory pre-cut checkbox gate: sources can start directly,
-    # while explicit product-switch transcripts ("下一款") still block with a suggested trim point.
+def test_extract_schema_json_repairs_unescaped_inner_quotes():
+    from app.finecut.agent import _extract_schema_json
+    from app.finecut.protocol import Inspection
+
+    raw = (
+        '{"same_product":true,"evidence":"直播间主播实穿两色羽绒服，与商品名"轻羽小蛮腰修身显瘦羽绒服"品类一致。'
+        '右侧固定贴片含"紫紫163/130斤B1/Z码"模特信息；右上角"点我抢券"促销贴片全程固定。",'
+        '"moments":[12498,362469,462461,612448,762436,1162403]}'
+    )
+    parsed = _extract_schema_json(raw, Inspection)
+    assert parsed.same_product is True
+    assert '"轻羽小蛮腰修身显瘦羽绒服"' in parsed.evidence
+    assert '"点我抢券"' in parsed.evidence
+    assert parsed.moments == [12498, 362469, 462461, 612448, 762436, 1162403]
+
+    # Quote immediately before closing quote/comma/brace and raw newline inside string
+    edge = '{"same_product":true,"evidence":"主打"显瘦"\n无遮挡"","moments":[1000]}'
+    parsed_edge = _extract_schema_json(edge, Inspection)
+    assert parsed_edge.same_product is True
+    assert '"显瘦"' in parsed_edge.evidence and parsed_edge.moments == [1000]
+
+    # Truly invalid non-JSON text is still rejected
+    with pytest.raises(ValueError, match="未找到唯一 JSON 对象"):
+        _extract_schema_json("我无法查看图片，请重试。", Inspection)
+
+
+def test_transcript_switch_cue_is_non_blocking(tmp_path, monkeypatch):
+    # Finecut v2 removes both the pre-cut checkbox gate and text-regex hard blocking:
+    # /finecut/scope still returns an advisory boundary hint, while POST /finecut and worker
+    # execution proceed directly without blocking on transcript keywords.
     isolate(monkeypatch)
     worker = seed(Settings(tmp_path))
     assets = worker.store.list("asset")
+    monkeypatch.setattr(providers, "interruptible_network_call", fake_network)
     with TestClient(create_app(worker.settings, token="local"), headers={"X-Session-Token": "local"}) as client:
         sources = [dict(id=a["id"], end=4000, confirmed=False) for a in assets]
         posted = client.post("/api/v1/finecut", json=dict(product="外套", authorized=True, sources=sources))
@@ -68,11 +96,22 @@ def test_unchecked_auxiliary_blocks_whole_job(tmp_path, monkeypatch):
 
         worker.store.put("transcript", dict(
             id="tr_switch",
-            segment=dict(source_asset_id=assets[1]["id"], start_us=2500_000, end_us=3200_000,
+            segment=dict(source_asset_id=assets[0]["id"], start_us=2500_000, end_us=3200_000,
                          text="接下来看下一款外套", timing="sentence"),
         ))
-        blocked = client.post("/api/v1/finecut", json=dict(product="外套", authorized=True, sources=sources))
-        assert blocked.status_code == 422 and "换款" in blocked.text and "2.5" in blocked.text
+        scoped = client.post("/api/v1/finecut/scope", json=dict(id=assets[0]["id"], start=0, end=4000))
+        assert scoped.status_code == 200
+        assert scoped.json() == {"boundary": 2500, "has_speech": True}
+
+        allowed = client.post("/api/v1/finecut", json=dict(product="外套", authorized=True, sources=[sources[0]]))
+        assert allowed.status_code == 202, allowed.text
+        # Run worker through queued jobs; the job with switch-keyword transcript must succeed without regex pause/error.
+        while worker.run_once():
+            pass
+        job = worker.store.job(allowed.json()["id"])
+        assert job["state"] == "succeeded", job.get("error")
+        history = worker.store.cached("finecut-progress:" + job["id"]) or {}
+        assert not history.get("question")
 
 
 def test_review_error_and_explicit_recheck(tmp_path, monkeypatch):
@@ -231,7 +270,7 @@ def test_real_local_boundary(number, folder, start, end, forbidden, tmp_path, mo
                               observation="手持比裙", remedy="改为换装")])
             else:
                 speech = ctx["sources"]["0"]["speech"]
-                assert len(speech) > 100 and all(start <= l < r <= end for _,l,r,t in speech)
+                assert len(speech) > 100 and all(start <= row[1] < row[2] <= end and row[3] == row[2] - row[1] for row in speech)
                 result = dict(works=[planned_example(speech[0][1])], question="")
             reply = dict(choices=[dict(message=dict(content=json.dumps(result)))])
         assert store.complete_cloud_operation(operation_id, cache_key, dict(status="response_received", response=reply))
@@ -239,7 +278,6 @@ def test_real_local_boundary(number, folder, start, end, forbidden, tmp_path, mo
 
     monkeypatch.setattr(providers, "interruptible_network_call", intercept)
     assert client.post(path+"/scope", json=src).json()["boundary"] == end
-    assert client.post(path, json=req).status_code == 422 and not calls
     src["end"] = end
     for _ in range(2):
         posted = client.post(path, json=req)

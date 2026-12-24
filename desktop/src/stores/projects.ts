@@ -31,6 +31,7 @@ export const useProjectsStore = defineStore('projects', () => {
     status_counts: emptyCounts(), pending_imports: [],
   })
   const finecutSessions = ref<FinecutSession[]>([])
+  const lastDeletedFinecutSessionId = ref('')
   const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all', sort: 'created' }), loading = ref(false), error = ref('')
   let request = 0
   async function load(next: ProjectFilter) {
@@ -58,5 +59,32 @@ export const useProjectsStore = defineStore('projects', () => {
     await load({ ...filter.value })
     return result
   }
-  return { projectPage, finecutSessions, filter, loading, error, load, remove }
+  async function removeFinecutSession(sessionId: string) {
+    const result = await finecut.remove(sessionId)
+    lastDeletedFinecutSessionId.value = sessionId
+    finecutSessions.value = finecutSessions.value.filter(s => s.id !== sessionId)
+    if (typeof sessionStorage !== 'undefined') {
+      try {
+        const raw = sessionStorage.getItem('finecut:last-session')
+        if (raw && JSON.parse(raw)?.session === sessionId) {
+          sessionStorage.removeItem('finecut:last-session')
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    await load({ ...filter.value })
+    return result
+  }
+  return {
+    projectPage,
+    finecutSessions,
+    lastDeletedFinecutSessionId,
+    filter,
+    loading,
+    error,
+    load,
+    remove,
+    removeFinecutSession,
+  }
 })

@@ -32,17 +32,18 @@
 }
 
 .fc-shell > .workspace-pane-right {
-  will-change: transform, opacity;
   transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .fc-shell.is-entering > .workspace-pane-right {
+  will-change: transform, opacity;
   opacity: 0;
   transform: translateX(24px) scale(0.99);
   pointer-events: none;
 }
 
 .fc-shell.is-leaving > .workspace-pane-right {
+  will-change: transform, opacity;
   position: absolute;
   top: 0;
   right: 0;

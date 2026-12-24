@@ -1,4 +1,4 @@
-"""Tests for in-conversation Proposal auto-correction (max 2 rounds) and human overflow confirmation."""
+"""Tests for advisory suggested duration (no hard target+tolerance overflow blocking) and 180s safety cap."""
 import json
 import shutil
 
@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.ai import providers
 from app.api import create_app
 from app.core.config import Settings
+from app.finecut.protocol import Cover, Cut, Request, Scene, Shot, Source, validate
 from app.media.processing import import_asset, run_process
 from app.worker import Worker
 from test_finecut import isolate
@@ -71,10 +72,9 @@ def _fake_asr_sentences():
     ]
 
 
-def test_proposal_auto_corrects_duration_overflow_within_two_rounds(tmp_path, monkeypatch):
+def test_suggested_duration_renders_directly_without_overflow_correction_or_confirmation(tmp_path, monkeypatch):
     isolate(monkeypatch)
     worker, asset = _seed_22s(tmp_path)
-    planner_payloads: list[dict] = []
     create_calls = 0
 
     def intercept(kind, args, *, store, operation_id, cache_key, **kwargs):
@@ -91,24 +91,13 @@ def test_proposal_auto_corrects_duration_overflow_within_two_rounds(tmp_path, mo
         if "选材" in sys_text[:12]:
             result = {"same_product": True, "evidence": "全程实拍羽绒服，未见换款", "moments": [1000, 6000]}
         else:
-            planner_payloads.append(payload)
             create_calls += 1
-            if create_calls == 1:
-                # Verify 5-element speech tuples include per-sentence duration_ms
-                user_ctx = json.loads(payload["messages"][1]["content"][0]["text"])
-                speech = user_ctx["sources"]["0"]["speech"]
-                assert len(speech) == 4
-                assert speech[0][3] == 4800
-                # 4 scenes * 4.8s = 19.2s > 15s (target=15, tol=0)
-                result = {"works": [_make_work(4)], "question": ""}
-            else:
-                # Correction round must disable tools and include per-scene breakdown
-                assert "tools" not in payload
-                corr_msg = payload["messages"][-1]["content"]
-                assert "第 1/2 轮自动纠偏" in corr_msg
-                assert "19.2 秒" in corr_msg and "镜1(句0): 4.8s" in corr_msg
-                # Trimmed to 3 scenes * 4.8s = 14.4s <= 15s
-                result = {"works": [_make_work(3)], "question": ""}
+            user_ctx = json.loads(payload["messages"][1]["content"][0]["text"])
+            assert user_ctx["suggested_duration_s"] == 15
+            assert user_ctx["max_duration_s"] == 180
+            assert "duration_tolerance_s" not in user_ctx
+            # 4 scenes * 4.8s = 19.2s > suggested 15s, <= 180s safety cap -> accepted in 1 round!
+            result = {"works": [_make_work(4)], "question": ""}
         reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result, ensure_ascii=False)}}]}
         store.complete_cloud_operation(operation_id, cache_key, {"status": "response_received", "response": reply})
         return reply
@@ -127,75 +116,52 @@ def test_proposal_auto_corrects_duration_overflow_within_two_rounds(tmp_path, mo
         assert worker.run_once()
         detail = client.get(f"/api/v1/finecut/{sid}").json()
         assert detail["jobs"][0]["state"] == "succeeded", detail["jobs"][0]["error"]
-        assert create_calls == 2
+        assert create_calls == 1, "Suggested duration must not trigger overflow correction rounds"
         assert len(detail["versions"]) == 1
-        assert detail["versions"][0]["duration"] == 14400
-        assert any("第 1/2 轮校验纠偏" in e["label"] for e in detail["jobs"][0]["history"]["events"])
+        assert detail["versions"][0]["duration"] == 19200
+        assert not detail["jobs"][0]["history"].get("confirm_action")
 
 
-def test_persistent_overflow_after_two_corrections_hands_to_human_and_reuses_cache(tmp_path, monkeypatch):
-    isolate(monkeypatch)
-    worker, asset = _seed_22s(tmp_path)
-    create_calls = 0
+def test_validate_allows_exceeding_suggested_duration_but_enforces_180s_safety_cap():
+    src = Source(id="a1", start=0, end=240000, confirmed=True)
+    req = Request(
+        product="修身羽绒服",
+        sources=[src],
+        target_duration=30,
+        duration_tolerance=0,
+        authorized=True,
+    )
 
-    def intercept(kind, args, *, store, operation_id, cache_key, **kwargs):
-        nonlocal create_calls
-        if kind == "upload":
-            store.complete_cloud_operation(operation_id)
-            return "https://test.invalid/audio"
-        if kind == "asr":
-            reply = {"sentences": _fake_asr_sentences()}
-            store.complete_cloud_operation(operation_id, cache_key, {"status": "response_received", "response": reply})
-            return reply
-        payload = args[2]
-        sys_text = payload["messages"][0]["content"]
-        if "选材" in sys_text[:12]:
-            result = {"same_product": True, "evidence": "全程实拍羽绒服，未见换款", "moments": [1000, 6000]}
-        else:
-            create_calls += 1
-            # Model persistently returns 19.2s (> 15s cap) across initial + 2 correction rounds
-            result = {"works": [_make_work(4)], "question": ""}
-        reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result, ensure_ascii=False)}}]}
-        store.complete_cloud_operation(operation_id, cache_key, {"status": "response_received", "response": reply})
-        return reply
+    def build_cut(scene_count: int, scene_dur_ms: int) -> Cut:
+        scenes = [
+            Scene(
+                voice=Shot(source=0, start=i * scene_dur_ms),
+                duration=scene_dur_ms,
+                panels=[Shot(source=0, start=i * scene_dur_ms)],
+                caption=f"第{i + 1}段实拍",
+                line="lower",
+                evidence="实拍",
+            )
+            for i in range(scene_count)
+        ]
+        return Cut(
+            angle="版型实拍",
+            title="羽绒服实拍",
+            music="pulse",
+            scenes=scenes,
+            cover=Cover(shot=Shot(source=0, start=1000), title="羽绒服实拍", line="lower"),
+            changes="首版",
+            alternatives=[],
+        )
 
-    monkeypatch.setattr(providers, "interruptible_network_call", intercept)
-    with TestClient(create_app(worker.settings, token="local"), headers={"X-Session-Token": "local"}) as client:
-        base_req = {
-            "product": "修身羽绒服",
-            "sources": [{"id": asset.id, "start": 0, "end": 22000, "confirmed": True}],
-            "target_duration": 15,
-            "duration_tolerance": 0,
-            "authorized": True,
-        }
-        first = client.post("/api/v1/finecut", json=base_req)
-        assert first.status_code == 202, first.text
-        sid = first.json()["payload"]["request"]["session"]
-        assert worker.run_once()
+    # 95s > suggested 30s, <= 180s -> passes cleanly
+    cut_95s = build_cut(5, 19000)
+    transcripts_95 = {0: [(i * 19000, (i + 1) * 19000, f"句{i}") for i in range(5)]}
+    validated = validate(cut_95s, {0: src}, transcripts_95, req)
+    assert sum(s.duration for s in validated.scenes) == 95000
 
-        # 1 initial + 2 correction rounds = 3 CREATE calls; stops cleanly awaiting human decision
-        assert create_calls == 3
-        detail = client.get(f"/api/v1/finecut/{sid}").json()
-        job1 = detail["jobs"][0]
-        assert job1["state"] == "succeeded"
-        assert detail["versions"] == []
-        assert job1["history"]["confirm_action"] == "allow_duration_overflow"
-        assert job1["history"]["overflow_duration_s"] == 19.2
-        assert job1["history"]["max_duration_s"] == 15.0
-        assert "19.2 秒" in job1["history"]["question"]
-
-        # Human approves keeping the over-limit cut -> 0 extra CREATE LLM calls, renders directly
-        second = client.post("/api/v1/finecut", json={
-            **base_req,
-            "session": sid,
-            "allow_duration_overflow": True,
-        })
-        assert second.status_code == 202, second.text
-        assert worker.run_once()
-        assert create_calls == 3, "Human-approved overflow must reuse cached proposal with 0 extra LLM calls"
-
-        detail2 = client.get(f"/api/v1/finecut/{sid}").json()
-        assert detail2["jobs"][0]["state"] == "succeeded", detail2["jobs"][0]["error"]
-        assert len(detail2["versions"]) == 1
-        assert detail2["versions"][0]["duration"] == 19200
-        assert any("人工确认保留超长版本" in w for w in detail2["versions"][0]["warnings"])
+    # 190s > 180s absolute safety cap -> rejected cleanly
+    cut_190s = build_cut(10, 19000)
+    transcripts_190 = {0: [(i * 19000, (i + 1) * 19000, f"句{i}") for i in range(10)]}
+    with pytest.raises(ValueError, match="180 秒安全上限"):
+        validate(cut_190s, {0: src}, transcripts_190, req)

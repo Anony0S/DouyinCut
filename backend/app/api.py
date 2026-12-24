@@ -30,7 +30,28 @@ from .core.domain import Asset, Candidate, Model, Plan, Product, Transcript
 from .media.editing import make_batches, remap_subtitles, validate_plan
 from .media.processing import diagnostics, probe_stream_timing
 from .media.thumbnails import PreviewBusy, ThumbnailCache
-from .ai.providers import CloudConfig, ProviderError, asr_api_key, model_api_key
+from .ai.model_hub import (
+    AssignmentsUpdateRequest,
+    FetchProviderModelsRequest,
+    ModelBinding,
+    ModelHubTestRequest,
+    ProviderUpsertRequest,
+    delete_provider,
+    fetch_provider_models,
+    resolve_cloud_config,
+    serialize_model_hub,
+    test_hub_model_connection,
+    update_assignments,
+    upsert_provider,
+)
+from .ai.providers import (
+    CloudConfig,
+    ProviderError,
+    asr_api_key,
+    image_api_key,
+    model_api_key,
+    valid_model_secret_slot,
+)
 from .ai.connection import (ModelConnectionTestRequest, check_model_connection, OssConnectionTestRequest,
                             check_oss_connection)
 from .ai.roughcut import DEFAULT_INSTRUCTIONS, RoughcutRequest
@@ -99,6 +120,11 @@ class LogLocation(Model):
 class SecretRequest(Model):
     name: Literal["llm_api_key", "image_generation_api_key", "asr_api_key", "oss_access_key_id", "oss_access_key_secret", "douyin_cookie"]
     value: str = Field(max_length=20000)
+
+
+class OssConfigUpdate(Model):
+    oss_endpoint: str = Field(default="", max_length=300)
+    oss_bucket: str = Field(default="", max_length=100)
 
 
 MAX_RETENTION_DAYS = 2**53 - 1
@@ -1093,7 +1119,14 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise ValueError("请先填写商品名称")
         if not asset.has_audio:
             raise ValueError("素材没有音轨，无法进行 ASR 粗剪")
-        config = cloud_config()
+        override = None
+        pid = (body.model_provider_id or "").strip()
+        mid = (body.model_id or "").strip()
+        if pid and mid:
+            override = ModelBinding(provider_id=pid, model_id=mid)
+        elif pid or mid:
+            raise ValueError("临时切换粗剪模型时需同时指定服务商与模型 ID")
+        config = resolve_cloud_config(store, text_role="roughcut", text_override=override)
         model_api_key(config)
         asr_api_key(config)
         if not config.oss_bucket or not config.oss_endpoint:
@@ -1156,7 +1189,21 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
 
     @app.post("/api/v1/jobs/{job_id}/{action}")
     def control(job_id: str, action: Literal["pause", "resume", "cancel", "retry", "acknowledge_asr_uncertain"]):
-        config = cloud_config().model_dump() if action in {"retry", "acknowledge_asr_uncertain"} and store.job(job_id)["kind"] in ("analyze", "finecut") else None
+        config = None
+        if action in {"retry", "acknowledge_asr_uncertain"}:
+            existing_job = store.job(job_id)
+            if existing_job["kind"] == "analyze":
+                config = resolve_cloud_config(store, text_role="roughcut").model_dump()
+            elif existing_job["kind"] == "finecut":
+                req_data = existing_job.get("payload", {}).get("request") or {}
+                pid = str(req_data.get("provider_id") or "").strip()
+                mid = str(req_data.get("model_id") or "").strip()
+                override = ModelBinding(provider_id=pid, model_id=mid) if (pid and mid) else None
+                try:
+                    resolved = resolve_cloud_config(store, text_role="finecut", text_override=override)
+                except ProviderError:
+                    resolved = resolve_cloud_config(store, text_role="finecut")
+                config = resolved.model_dump()
         updated = store.control(job_id, action, retry_config=config)
         if updated["kind"] == "live_product_clips" and updated["payload"].get("cross_merge_clip_id"):
             clip_id = updated["payload"]["cross_merge_clip_id"]
@@ -1286,8 +1333,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             raise HTTPException(422, "方案不属于当前视频项目")
         config = cloud_config()
         config.require_image_connection()
-        if not read_secret("image_generation_api_key"):
-            raise ProviderError("请在云端设置的封面生图卡片配置 API Key")
+        image_api_key(config)
         reference_path = resolve_cover_reference(local_cover_reference_root(asset_id), body.reference_id)
         try:
             return store.enqueue("cover", {
@@ -1340,10 +1386,7 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         )
 
     def cloud_config():
-        try:
-            return CloudConfig.model_validate(store.get("config", "cloud")["config"])
-        except KeyError:
-            return CloudConfig()
+        return resolve_cloud_config(store, text_role="roughcut")
 
     @app.get("/api/v1/settings/cover-prompts")
     def get_cover_prompts():
@@ -1409,6 +1452,48 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
     def test_cloud_oss(body: OssConnectionTestRequest):
         return check_oss_connection(body)
 
+    @app.get("/api/v1/settings/models")
+    def get_model_hub():
+        return serialize_model_hub(store)
+
+    @app.post("/api/v1/settings/models/providers", status_code=201)
+    def create_model_provider(body: ProviderUpsertRequest):
+        return upsert_provider(store, body)
+
+    @app.patch("/api/v1/settings/models/providers/{provider_id}")
+    def update_model_provider(provider_id: str, body: ProviderUpsertRequest):
+        return upsert_provider(store, body, provider_id=provider_id)
+
+    @app.delete("/api/v1/settings/models/providers/{provider_id}")
+    def remove_model_provider(provider_id: str):
+        return delete_provider(store, provider_id)
+
+    @app.post("/api/v1/settings/models/fetch-models")
+    def fetch_models_from_provider(body: FetchProviderModelsRequest):
+        return fetch_provider_models(store, body)
+
+    @app.post("/api/v1/settings/models/test")
+    def test_hub_model(body: ModelHubTestRequest):
+        return test_hub_model_connection(store, body)
+
+    @app.put("/api/v1/settings/models/assignments")
+    def save_model_assignments(body: AssignmentsUpdateRequest):
+        return update_assignments(store, body)
+
+    @app.patch("/api/v1/settings/cloud/oss")
+    def set_cloud_oss_config(body: OssConfigUpdate):
+        current = cloud_config()
+        updated = current.model_copy(update={
+            "oss_endpoint": body.oss_endpoint.strip(),
+            "oss_bucket": body.oss_bucket.strip(),
+        })
+        data = {"id": "cloud", "config": updated.model_dump()}
+        try:
+            store.next_revision("config", "cloud", data)
+        except KeyError:
+            store.put("config", data)
+        return updated
+
     @app.patch("/api/v1/settings/cloud")
     def set_cloud_config(body: CloudConfig):
         data = {"id": "cloud", "config": body.model_dump()}
@@ -1436,7 +1521,17 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
         return {"saved": True, "preview": secret_preview(body.value)}
 
     @app.post("/api/v1/settings/secrets/{name}/reveal")
-    def reveal_secret(name: Literal["llm_api_key", "image_generation_api_key", "asr_api_key", "oss_access_key_id", "oss_access_key_secret", "douyin_cookie", "finecut_review_api_key"]):
+    def reveal_secret(name: str):
+        allowed_fixed = {
+            "llm_api_key",
+            "image_generation_api_key",
+            "asr_api_key",
+            "oss_access_key_id",
+            "oss_access_key_secret",
+            "douyin_cookie",
+        }
+        if name not in allowed_fixed and not valid_model_secret_slot(name):
+            raise HTTPException(422, "不支持的密钥名称")
         if name == "douyin_cookie":
             try:
                 value = store.get("config", "douyin_cookie")["value"]

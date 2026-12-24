@@ -6,6 +6,8 @@ export type OssConnectionTestResult = { ok: boolean; elapsed_ms: number; message
 export const cloudApi = {
   load: () => api<{config:CloudConfig;secrets:Record<string,boolean>;secret_previews:Record<string,string>}>('/settings/cloud'),
   save: (config: CloudConfig) => api<CloudConfig>('/settings/cloud', 'PATCH', config),
+  saveOss: (config: Pick<CloudConfig, 'oss_endpoint' | 'oss_bucket'>) =>
+    api<CloudConfig>('/settings/cloud/oss', 'PATCH', config),
   testModel: (config: Pick<CloudConfig, 'base_url' | 'planner_model' | 'chat_timeout_seconds'>, apiKey: string) =>
     api<ModelConnectionTestResult>('/settings/cloud/test-model', 'POST', {config, api_key:apiKey}),
   testOss: (config: Pick<CloudConfig, 'oss_endpoint' | 'oss_bucket'>, accessKeyId: string, accessKeySecret: string) =>

@@ -19,7 +19,7 @@ from .agent import (AGENT_ORCHESTRATOR, Agent, COVER_REVISION, COVER_VISION_TOOL
 from .claims import (continuous_promotion, evidence_conflict, inconsistent,
                      price_claim, quantities, risky_claim)
 from .media import Renderer, digest, fingerprint
-from .protocol import (ALLOWED_REVIEW_KEY_SLOTS, AgentRevisionReply, CoverPatch, Cut, DurationOverflowError, Finding, Inspection, PlannedScene, Proposal, Request, Review,
+from .protocol import (ALLOWED_REVIEW_KEY_SLOTS, AgentRevisionReply, CoverPatch, Cut, Finding, Inspection, PlannedScene, Proposal, Request, Review,
                        Scene, Shot, ToolTrace, distinctive, is_bailian_url, length,
                        mapped_position, normalize_caption_positions, normalize_chapter_badges,
                        normalize_motion_rhythm,
@@ -689,16 +689,44 @@ class Production:
         scenes_summary = []
         cursor = 0
         for idx, sc in enumerate(self.original.scenes, 1):
-            scenes_summary.append({
+            panels_info = []
+            for p_idx, shot in enumerate(sc.panels):
+                p_item = {
+                    "panel_index": p_idx,
+                    "source": shot.source,
+                    "start": shot.start,
+                    "focus_x": shot.focus_x,
+                    "focus_y": shot.focus_y,
+                    "zoom": shot.zoom,
+                    "push_in": shot.push_in,
+                }
+                if shot.tag:
+                    p_item["tag"] = shot.tag
+                panels_info.append(p_item)
+            sc_summary = {
                 "scene_index": idx,
                 "start_ms": cursor,
                 "duration_ms": sc.duration,
                 "layout": sc.layout,
                 "has_voice": sc.voice is not None,
+                "panels": panels_info,
                 "caption": sc.all_caption_text(),
                 "badge": sc.badge,
                 "line": sc.line,
-            })
+            }
+            if sc.sub_shots:
+                sc_summary["sub_shots"] = [
+                    {
+                        "offset_ms": sub.offset_ms,
+                        "source": sub.shot.source,
+                        "start": sub.shot.start,
+                        "focus_x": sub.shot.focus_x,
+                        "focus_y": sub.shot.focus_y,
+                        "zoom": sub.shot.zoom,
+                    }
+                    for sub in sc.sub_shots
+                ]
+            scenes_summary.append(sc_summary)
             cursor += sc.duration
         return {
             "angle": self.original.angle,
@@ -827,78 +855,22 @@ class Production:
     def _make_tool_handler(self):
         return fc_tools.build_production_registry(self, draft=None).dispatch
 
-    def _overflow_cache_key(self, data: dict) -> str:
-        return "finecut-v2-overflow:" + fingerprint([
-            self.agent.scope,
-            self.cfg.chat_url,
-            self.cfg.planner_model,
-            data["product"],
-            data["facts"],
-            data["instructions"],
-            data["count"],
-            data["target_duration_s"],
-            data["duration_tolerance_s"],
-            data["target"],
-            data["base"],
-        ])
-
-    def _check_only_duration_overflow(self, works, previous) -> tuple[DurationOverflowError | None, float]:
-        """Return (max_overflow_err, max_actual_s) iff every work is valid once overflow is allowed."""
-        if not works or self.req.target != "all" or self.req.allow_duration_overflow:
-            return None, 0.0
-        overflow_err: DurationOverflowError | None = None
-        max_actual_ms = 0
-        seen = list(previous)
-        relaxed_req = self.req.model_copy(update={"allow_duration_overflow": True})
-        for item in works:
-            try:
-                seen.append(self.checked_cut(item.model_copy(deep=True), seen))
-            except DurationOverflowError as exc:
-                if exc.actual_ms > max_actual_ms:
-                    max_actual_ms = exc.actual_ms
-                    overflow_err = exc
-                # Verify there are no other blocking errors besides duration ceiling.
-                try:
-                    relaxed_cut = validate(
-                        restrict(resolve_cut(item.model_copy(deep=True), self.lines), self.original, relaxed_req),
-                        self.allowed,
-                        self.lines,
-                        relaxed_req,
-                    )
-                    if not self.base and not distinctive(relaxed_cut, seen):
-                        return None, 0.0
-                    seen.append(relaxed_cut)
-                except ValueError:
-                    return None, 0.0
-            except ValueError:
-                return None, 0.0
-        return overflow_err, max_actual_ms / 1000.0
-
     def propose(self, previous, repair=None):
         req = self.req
         current_source_ids = [s.id for s in req.sources]
-        target_sec = max(15, min(150, int(getattr(req, "target_duration", 60) or 60)))
-        tol_raw = getattr(req, "duration_tolerance", 15)
-        tolerance_sec = max(0, min(30, 15 if tol_raw is None else int(tol_raw)))
+        suggested_sec = max(15, min(150, int(getattr(req, "target_duration", 60) or 60)))
         avail_speech_s = round(
             sum(max(0, b - a) for lines in self.lines.values() for a, b, _ in lines) / 1000.0, 1
         )
-        max_sec = min(180, target_sec + tolerance_sec)
-        if avail_speech_s > 0 and avail_speech_s < target_sec:
-            eff_target = max(12, round(avail_speech_s))
-            min_sec = max(10, eff_target - tolerance_sec)
-        else:
-            min_sec = max(10, target_sec - tolerance_sec)
         data = dict(
             product=req.product,
             facts=req.facts,
             instructions=self.requirements,
             position=req.position,
             target=req.target,
-            target_duration_s=target_sec,
-            duration_tolerance_s=tolerance_sec,
-            max_duration_s=max_sec,
-            target_duration_range_s=[min_sec, max_sec],
+            suggested_duration_s=suggested_sec,
+            target_duration_s=suggested_sec,
+            max_duration_s=180,
             available_speech_s=avail_speech_s,
             user_confirmed_same_product=bool(req.skip_product_check),
             music=req.music,
@@ -932,20 +904,6 @@ class Production:
         if len(json.dumps(data, ensure_ascii=False)) > 100000:
             raise ValueError("口播上下文过长，请缩小素材范围")
 
-        self._last_overflow_key = self._overflow_cache_key(data) if repair is None else None
-        if repair is None and req.target == "all" and req.allow_duration_overflow and self._last_overflow_key:
-            saved_overflow = self.store.cached(self._last_overflow_key)
-            if isinstance(saved_overflow, dict) and isinstance(saved_overflow.get("proposal"), dict):
-                try:
-                    cached_plan = Proposal.model_validate(saved_overflow["proposal"])
-                    if cached_plan.works:
-                        if not self.state.get("tool_traces") and isinstance(saved_overflow.get("tool_traces"), list):
-                            self.state["tool_traces"] = list(saved_overflow["tool_traces"])
-                        self.stage("规划作品 · 已按人工确认复用超长方案")
-                        return cached_plan
-                except ValueError:
-                    pass
-
         def diagnose(reply) -> str | None:
             if len(reply.works) > data["count"]:
                 return f"返回作品数量（{len(reply.works)}）超出授权数量（{data['count']}），请只保留 {data['count']} 条。"
@@ -956,15 +914,6 @@ class Production:
             for idx, item in enumerate(reply.works, 1):
                 try:
                     validated = self.checked_cut(item.model_copy(deep=True), seen)
-                except DurationOverflowError as exc:
-                    breakdown = _describe_cut_durations(item, self.lines)
-                    excess_s = max(0.1, (exc.actual_ms - exc.max_ms) / 1000.0)
-                    problems.append(
-                        f"作品 {idx} 总时长 {exc.actual_ms / 1000:.1f} 秒，超出目标 {exc.target_s} 秒允许上限 "
-                        f"{exc.max_ms / 1000:g} 秒（多出 {excess_s:.1f} 秒）。各镜实际时长：{breakdown}。"
-                        f"请删减或合并次要分镜至少 {excess_s:.1f} 秒，使总时长严格 ≤ {exc.max_ms / 1000:g} 秒（尽量贴近 {exc.target_s} 秒）。"
-                    )
-                    continue
                 except ValueError as exc:
                     problems.append(f"作品 {idx} 未通过校验：{exc}")
                     continue
@@ -1055,13 +1004,13 @@ class Production:
 
     def review(self, cut, video, cover):
         req = self.req
-        tol_raw = getattr(req, "duration_tolerance", 15)
+        suggested_s = int(getattr(req, "target_duration", 60) or 60)
         context = dict(
             product=req.product,
             facts=req.facts,
             requirements=[req.instructions],
-            target_duration_s=int(getattr(req, "target_duration", 60) or 60),
-            duration_tolerance_s=max(0, min(30, 15 if tol_raw is None else int(tol_raw))),
+            suggested_duration_s=suggested_s,
+            target_duration_s=suggested_s,
         )
         with self.renderer.review_media(video, length(cut)) as media:
             files = [("本版混音成片", media), ("独立封面", cover)]
@@ -1290,8 +1239,9 @@ class Production:
             return None
         if not (self.cfg.image_base_url and self.cfg.image_model):
             return None
-        api_key = _read_secret("image_generation_api_key")
-        if not api_key:
+        image_slot = getattr(self.cfg, "image_api_key_slot", "image_generation_api_key") or "image_generation_api_key"
+        api_key = _read_secret(image_slot) or ""
+        if not api_key and not providers._is_loopback_base_url(self.cfg.image_base_url):
             return None
 
         from ..ai.image_generation import MAX_IMAGE_BYTES, image_extension
@@ -1458,15 +1408,6 @@ class Production:
                 )
                 video, cover = self.renderer.render(cut, track, out, cover_backdrop=backdrop)
             warnings = list(self.base.get("warnings", []) if reuse_base_video else self.renderer.warnings)
-            if req.target == "all" and req.allow_duration_overflow:
-                target_s = max(15, min(150, int(getattr(req, "target_duration", 60) or 60)))
-                tol_raw = getattr(req, "duration_tolerance", 15)
-                tol_s = max(0, min(30, 15 if tol_raw is None else int(tol_raw)))
-                max_ms = min(180000, (target_s + tol_s) * 1000)
-                if length(cut) > max_ms:
-                    warnings.append(
-                        f"已按人工确认保留超长版本（总时长 {length(cut) / 1000:.1f} 秒，超出原设定上限 {max_ms / 1000:g} 秒）"
-                    )
             for warning in warnings:
                 self.stage(f"作品 {idx+1} · {warning}")
             edges = self.voice_edges(cut)
@@ -1548,9 +1489,21 @@ class Production:
             self.stage("Agent 决策 · 按需调用工具修改作品")
             draft, agent_question, plan_details = self.propose_agent()
             self._active_draft = draft
+            if not draft.any_mutation() and draft.failed_actions:
+                err_msg = (draft.cut.changes or "").strip() or f"修改工具执行失败：{draft.failed_actions[-1]}"
+                self.state.pop("question", None)
+                self.state.pop("reply_summary", None)
+                self.save()
+                raise ProtocolDiagnosticError(err_msg, draft.last_error_details or plan_details)
             if not draft.any_mutation() and agent_question:
+                summary_text = (draft.cut.changes or "").strip()
+                if summary_text and summary_text != agent_question.strip():
+                    self.state["reply_summary"] = summary_text
+                else:
+                    self.state.pop("reply_summary", None)
                 plan_works, plan_question = [], agent_question
             else:
+                self.state.pop("reply_summary", None)
                 plan_works, plan_question = [draft.cut], agent_question
         elif self.cover_only():
             self.stage("规划封面 · 挑选封面画面与四层文案")
@@ -1565,29 +1518,6 @@ class Production:
             # The validated CREATE response is the checkpoint, scoped to model and input.
             plan = self.propose(previous)
             plan_works, plan_question, plan_details = plan.works, plan.question, self.agent.last_details
-            if req.target == "all" and not req.allow_duration_overflow and plan_works:
-                overflow_err, actual_s = self._check_only_duration_overflow(plan_works, previous)
-                if overflow_err is not None:
-                    max_s = overflow_err.max_ms / 1000.0
-                    if getattr(self, "_last_overflow_key", None):
-                        self.store.cache(
-                            self._last_overflow_key,
-                            {
-                                "proposal": plan.model_dump(),
-                                "tool_traces": list(self.state.get("tool_traces") or []),
-                            },
-                        )
-                    self.state["question"] = (
-                        f"已自动精简 2 轮，当前方案总时长仍为 {actual_s:.1f} 秒"
-                        f"（超出目标 {overflow_err.target_s} 秒允许上限 {max_s:g} 秒，多出 {actual_s - max_s:.1f} 秒）。"
-                        "是否保留该超长版本直接出片，或调整目标时长 / 补充精简要求后重试？"
-                    )
-                    self.state["confirm_action"] = "allow_duration_overflow"
-                    self.state["overflow_duration_s"] = round(actual_s, 1)
-                    self.state["max_duration_s"] = round(max_s, 1)
-                    self.state["issues"] = []
-                    self.save()
-                    return {"question": self.state["question"]}
         self.state.pop("confirm_action", None)
         self.state.pop("overflow_duration_s", None)
         self.state.pop("max_duration_s", None)

@@ -1,5 +1,6 @@
 import hashlib
 import http.client
+import ipaddress
 import json
 import logging
 import multiprocessing
@@ -27,18 +28,75 @@ ASR_CHUNK_CONCURRENCY = 2
 ASR_CHUNK_MAX_CONCURRENCY = 16
 ASR_EXTRACT_MAX_CONCURRENCY = 4
 
+_PROVIDER_SECRET_RE = re.compile(r"^provider_api_key:[a-z0-9][a-z0-9_-]{1,47}$")
+_LEGACY_MODEL_SECRET_SLOTS = frozenset({"llm_api_key", "image_generation_api_key", "asr_api_key"})
+
+
+def is_loopback_hostname(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    lowered = hostname.lower()
+    if lowered == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(lowered).is_loopback
+    except ValueError:
+        return False
+
+
+def normalize_model_base_url(value: str, *, allow_empty: bool = True) -> str:
+    value = value.strip()
+    if not value:
+        if allow_empty:
+            return ""
+        raise ValueError("请填写有效的模型 Base URL")
+    value = value.rstrip("/")
+    parsed = urlparse(value)
+    is_https = parsed.scheme == "https"
+    is_local_http = parsed.scheme == "http" and is_loopback_hostname(parsed.hostname)
+    if (
+        not (is_https or is_local_http)
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or any(c.isspace() for c in value)
+    ):
+        raise ValueError("模型 Base URL 必须是无用户名、密码或查询参数的 HTTPS 地址（本机反代允许 http://127.0.0.1 或 http://localhost）")
+    if parsed.path.endswith(("/chat/completions", "/images/edits", "/images/generations", "/models")):
+        raise ValueError("Base URL 不要包含具体模型接口路径")
+    if parsed.path.endswith("/api/v1/services/aigc/multimodal-generation/generation"):
+        raise ValueError("Base URL 不要包含语音识别接口路径")
+    return value
+
+
+def provider_secret_name(provider_id: str) -> str:
+    cleaned = (provider_id or "").strip()
+    slot = f"provider_api_key:{cleaned}"
+    if not _PROVIDER_SECRET_RE.fullmatch(slot):
+        raise ValueError(f"无效的模型服务商 ID：{provider_id}")
+    return slot
+
+
+def valid_model_secret_slot(slot: str) -> bool:
+    return slot in _LEGACY_MODEL_SECRET_SLOTS or bool(_PROVIDER_SECRET_RE.fullmatch(slot))
+
 
 class CloudConfig(Model):
     region: Literal["cn"] = "cn"
     # Empty fields mean unconfigured; saving one card must not require the others.
     base_url: str = Field(default="", max_length=500)
-    planner_model: str = Field(default="", max_length=100)
+    planner_model: str = Field(default="", max_length=120)
+    llm_api_key_slot: str = Field(default="llm_api_key", max_length=80)
     image_base_url: str = Field(default="", max_length=500)
-    image_model: str = Field(default="", max_length=100)
+    image_model: str = Field(default="", max_length=120)
+    image_api_key_slot: str = Field(default="image_generation_api_key", max_length=80)
     image_timeout_seconds: int = Field(default=240, ge=30, le=900)
     asr_base_url: str = Field(default="", max_length=500)
     asr_model: str = Field(default="", max_length=100,
                            pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*)?$")
+    asr_api_key_slot: str = Field(default="asr_api_key", max_length=80)
     oss_endpoint: str = Field(default="", max_length=300)
     oss_bucket: str = Field(default="", max_length=100)
     chat_timeout_seconds: int = Field(default=300, ge=30, le=900)
@@ -53,34 +111,39 @@ class CloudConfig(Model):
         value = value.strip()
         return value
 
+    @field_validator("llm_api_key_slot", "image_api_key_slot", "asr_api_key_slot", mode="before")
+    @classmethod
+    def normalize_secret_slot(cls, value, info):
+        defaults = {
+            "llm_api_key_slot": "llm_api_key",
+            "image_api_key_slot": "image_generation_api_key",
+            "asr_api_key_slot": "asr_api_key",
+        }
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return defaults[info.field_name]
+        if not isinstance(value, str):
+            raise ValueError("无效的密钥槽位")
+        cleaned = value.strip()
+        if not valid_model_secret_slot(cleaned):
+            raise ValueError(f"不支持的模型密钥槽位：{cleaned}")
+        return cleaned
+
     @field_validator("base_url", "image_base_url", "asr_base_url")
     @classmethod
     def valid_base_url(cls, value):
-        value = value.strip()
-        if not value:
-            return value
-        value = value.rstrip("/")
-        parsed = urlparse(value)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                or parsed.query or parsed.fragment or any(c.isspace() for c in value)):
-            raise ValueError("模型 Base URL 必须是无用户名、密码或查询参数的 HTTPS 地址")
-        if parsed.path.endswith(("/chat/completions", "/images/edits", "/images/generations")):
-            raise ValueError("Base URL 不要包含具体模型接口路径")
-        if parsed.path.endswith("/api/v1/services/aigc/multimodal-generation/generation"):
-            raise ValueError("Base URL 不要包含语音识别接口路径")
-        return value
+        return normalize_model_base_url(value)
 
     def require_text_connection(self):
         if not self.base_url or not self.planner_model:
-            raise ProviderError("请在文本剪辑模型卡片填写 Base URL 和模型 ID")
+            raise ProviderError("请先在「云端设置 → 默认模型」中配置对话模型的 Base URL 和模型 ID")
 
     def require_asr_connection(self):
         if not self.asr_base_url or not self.asr_model:
-            raise ProviderError("请在语音识别模型卡片填写 Base URL 和模型 ID")
+            raise ProviderError("请先在「云端设置 → 默认模型」中配置语音识别模型的 Base URL 和模型 ID")
 
     def require_image_connection(self):
         if not self.image_base_url or not self.image_model:
-            raise ProviderError("请在封面生图设置填写 Base URL 和模型 ID")
+            raise ProviderError("请先在「云端设置 → 默认模型」中配置封面生图模型的 Base URL 和模型 ID")
 
     @property
     def asr_url(self):
@@ -95,20 +158,46 @@ class CloudConfig(Model):
         return f"{self.image_base_url}/images/edits"
 
 
+def _is_loopback_base_url(url: str) -> bool:
+    if not url:
+        return False
+    return is_loopback_hostname(urlparse(url).hostname)
+
+
 def model_api_key(config):
-    key = read_secret("llm_api_key")
+    slot = getattr(config, "llm_api_key_slot", "llm_api_key") or "llm_api_key"
+    key = read_secret(slot)
     if key:
         config.require_text_connection()
         return key
-    raise ProviderError("请在文本剪辑模型卡片配置 API Key")
+    if _is_loopback_base_url(getattr(config, "base_url", "")):
+        config.require_text_connection()
+        return ""
+    raise ProviderError("请先为当前对话模型服务商配置 API Key")
 
 
 def asr_api_key(config):
-    key = read_secret("asr_api_key")
+    slot = getattr(config, "asr_api_key_slot", "asr_api_key") or "asr_api_key"
+    key = read_secret(slot)
     if key:
         config.require_asr_connection()
         return key
-    raise ProviderError("请在语音识别模型卡片配置 API Key")
+    if _is_loopback_base_url(getattr(config, "asr_base_url", "")):
+        config.require_asr_connection()
+        return ""
+    raise ProviderError("请先为当前语音识别模型服务商配置 API Key")
+
+
+def image_api_key(config):
+    slot = getattr(config, "image_api_key_slot", "image_generation_api_key") or "image_generation_api_key"
+    key = read_secret(slot)
+    if key:
+        config.require_image_connection()
+        return key
+    if _is_loopback_base_url(getattr(config, "image_base_url", "")):
+        config.require_image_connection()
+        return ""
+    raise ProviderError("请先为当前封面生图模型服务商配置 API Key")
 
 
 class ProviderError(RuntimeError):

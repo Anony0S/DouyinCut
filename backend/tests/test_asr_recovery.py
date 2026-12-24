@@ -252,7 +252,7 @@ class QwenAudioTests(unittest.TestCase):
     def test_missing_speech_key_never_falls_back_to_text_key(self):
         with patch("app.ai.providers.read_secret", side_effect=lambda name:
                    {"llm_api_key": "text-only-key"}.get(name)) as secret:
-            with self.assertRaisesRegex(ProviderError, "语音识别模型卡片"):
+            with self.assertRaisesRegex(ProviderError, "语音识别模型"):
                 self.transcribe()
         secret.assert_called_once_with("asr_api_key")
         self.upload.assert_not_called()

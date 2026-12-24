@@ -476,18 +476,23 @@ async function run() {
   assert.ok(all(root, e => e.props.role === 'separator' && e.props['aria-orientation'] === 'horizontal').length === 1, 'Finecut composer must render upward resize handle')
   assert.ok(all(root, e => e.type === 'textarea' && e.props['aria-label'] === '剪辑要求').length === 1)
   assert.ok(text(root).includes('拖入视频') && text(root).includes('从已有视频项目选择'))
-  assert.ok(buttonsContaining(root, '60s ±15s').length > 0 && buttonsContaining(root, '自动配乐').length > 0, 'Brief parameter chips must stay visible before adding a video')
+  assert.ok(buttonsContaining(root, '约 60s').length > 0 && buttonsContaining(root, '自动配乐').length > 0, 'Brief parameter chips must stay visible before adding a video')
   assert.ok(buttonsContaining(root, '开始剪辑')[0].props.disabled)
 
-  // Composer settings chip replaces "更多" & header "设置"/"历史"; left floating recent button starts collapsed and morph-expands on hover/click (visible in both single & split modes)
+  // Composer settings chip replaces "更多" & header "设置"/"历史"; left floating recent button starts collapsed and toggles on click (visible in both single & split modes)
   assert.equal(buttonsContaining(root, '历史').length, 0, 'Header must no longer show 历史 button')
   const recentCard = all(root, e => e.type === 'aside' && String(e.props.class || '').includes('fc-float-recent-morph'))[0]
   assert.ok(recentCard, 'Floating recent morph card must render')
   assert.ok(!String(recentCard.props.class || '').includes('is-open'), 'Recent card must start collapsed by default')
-  await recentCard.props.onMouseenter?.()
-  await new Promise(r => setTimeout(r, 60))
-  await settle()
-  assert.ok(String(recentCard.props.class || '').includes('is-open'), 'Hovering recent button must expand morph card')
+  assert.equal(recentCard.props.onMouseenter, undefined, 'Hovering recent card must not auto-open it')
+  const recentToggleBtn = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-recent-title-btn'))[0]
+  assert.ok(recentToggleBtn, 'Recent toggle button must render')
+  await click(recentToggleBtn)
+  assert.ok(String(recentCard.props.class || '').includes('is-open'), 'Clicking recent button must expand morph card')
+  await click(recentToggleBtn)
+  assert.ok(!String(recentCard.props.class || '').includes('is-open'), 'Clicking recent button again must collapse morph card')
+  await click(recentToggleBtn)
+  assert.ok(String(recentCard.props.class || '').includes('is-open'), 'Clicking recent button must reopen morph card')
   assert.ok(text(root).includes('最近精剪') && text(root).includes('羽绒马甲') && !text(root).includes('更早第六条商品'), 'Left floating recent card must display at most 5 newest finecut items')
   const recentItems = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-recent-item'))
   assert.equal(recentItems.length, 5, 'Left floating recent card must show 5 recent finecut sessions')
@@ -551,12 +556,11 @@ async function run() {
   assert.equal(singleEdges().length, 2, 'Collapsing detail panel restores single-card edges')
   assert.ok(!buttonsContaining(root, '开始剪辑')[0].props.disabled)
 
-  // Finecut v2: Roughcut-style compact toolbar chips & upward popovers (60s ±15s / 1条 / 自动配乐 / 设置)
-  await click(all(root, e => e.type === 'button' && e.props.title === '目标时长与允许偏差')[0])
-  assert.ok(text(root).includes('目标时长') && text(root).includes('允许偏差'))
+  // Finecut v2: Roughcut-style compact toolbar chips & upward popovers (约 60s / 1条 / 自动配乐 / 设置)
+  await click(all(root, e => e.type === 'button' && e.props.title === '建议时长')[0])
+  assert.ok(text(root).includes('建议时长') && text(root).includes('180 秒') && !text(root).includes('允许偏差'))
   await click(buttonsContaining(root, '90s')[0])
-  await click(buttonsContaining(root, '±10s')[0])
-  assert.ok(text(root).includes('约 90 秒') && text(root).includes('± 10 秒') && text(root).includes('80～100 秒'))
+  assert.ok(text(root).includes('约 90 秒') && text(root).includes('180 秒'))
   await click(all(root, e => e.type === 'button' && e.props.title === '生成数量')[0])
   await click(all(root, e => e.type === 'button' && text(e).trim() === '2 条')[0])
   await click(all(root, e => e.type === 'button' && e.props.title === '成片配乐')[0])
@@ -636,7 +640,7 @@ async function run() {
   assert.equal(all(root, e => e.props.role === 'tab' && text(e).includes('过程')).length, 0, 'Right-side process tab must stay removed')
   const procToggle = all(root, e => e.type === 'button' && String(e.props.class || '').includes('fc-chat-proc-toggle'))[0]
   assert.ok(procToggle, 'Left chat column must render collapsible conversation process toggle')
-  assert.ok(text(procToggle).includes('3 次看片'), 'Collapsed chat process toggle must summarize tool traces')
+  assert.ok(text(procToggle).includes('3 次工具'), 'Collapsed chat process toggle must summarize tool traces')
   assert.ok(!text(root).includes('检索「收腰」命中 2 句原话'), 'Completed version process must start collapsed')
   await click(procToggle)
   assert.ok(text(root).includes('检索「收腰」命中 2 句原话') && text(root).includes('构图自检'), 'Expanding chat process toggle must reveal timeline and tool traces')
@@ -721,40 +725,40 @@ async function run() {
   assert.ok(calls.some(c => c.method === 'POST' && c.url.endsWith('/finecut/v3/handoff')))
   await click(buttonsContaining(root, '关闭')[0])
 
-  // Running session: starts in single-card mode with floating mini progress card + next-version idea staging; 展开详情 -> dual-card split; 收起 -> back to float
+  // Running session: stays in single-column left conversation with inline progress steps, controls & next-version idea staging (no progress-only right panel)
   await openSessionRoute('s_running')
-  assert.equal(splitHandles().length, 0, 'Running session starts in single-card mode with floating progress card')
+  assert.equal(splitHandles().length, 0, 'Running session without results must stay single-column on the left')
   assert.equal(singleEdges().length, 2, 'Running single-card session retains symmetric content width resize edges')
-  assert.ok(text(root).includes('第 2 / 3 步'), 'Floating progress card must show 3-step ratio')
-  assert.ok(buttonsContaining(root, '展开详情').length > 0, 'Floating progress card must offer 展开详情')
+  assert.ok(text(root).includes('第 2 / 3 步'), 'Inline left progress card must show 3-step ratio')
+  assert.equal(buttonsContaining(root, '展开详情').length, 0, 'Progress-only state must not offer redundant right-panel expand button')
+  assert.ok(buttonsContaining(root, '暂停').length > 0 && buttonsContaining(root, '取消').length > 0, 'Left conversation progress card must provide inline pause/cancel controls')
   const stageTextarea = all(root, el => el.type === 'textarea' && el.props['aria-label'] === '暂存下一版想法')[0]
   assert.ok(stageTextarea && !stageTextarea.props.disabled, 'Running session must allow staging next-version ideas')
   stageTextarea.props['onUpdate:modelValue']('下一版开头换成拉链特写')
   await settle()
   await click(buttonsContaining(root, '暂存想法')[0])
-  await click(buttonsContaining(root, '展开详情')[0])
-  assert.equal(splitHandles().length, 1, 'Clicking 展开详情 must expand dual-card split')
-  assert.equal(singleEdges().length, 2, 'Dual-card split keeps left content & composer resize edges')
-  await click(buttonsContaining(root, '收起')[0])
-  assert.equal(splitHandles().length, 0, 'Clicking 收起 must collapse back to single card with float summary')
 
-  // 【高 6】Cancelled job has NO Retry button; Failed uncertain job matches real backend events + error stage + unlock button
+  // 【高 6】Cancelled/Failed/Question sessions all stay single-column on the left with inline Codex-style feedback cards
   await openSessionRoute('s_cancel')
+  assert.equal(splitHandles().length, 0, 'Cancelled session without results must stay single-column')
   assert.equal(buttonsContaining(root, '重试').length, 0, 'Cancelled job must not show invalid Retry button')
   assert.ok(buttonsContaining(root, '重新创作').length > 0, 'Cancelled job offers 重新创作 instead')
 
   await openSessionRoute('s_fail')
+  assert.equal(splitHandles().length, 0, 'Failed session without results must stay single-column')
   assert.ok(buttonsContaining(root, '重试').length > 0, 'Failed job shows Retry')
   assert.ok(buttonsContaining(root, '核查云端请求').length > 0, 'Uncertain failed job shows unlock button')
   assert.ok(text(root).includes('合成成片'))
   await openSessionRoute('s_plan_fail')
+  assert.equal(splitHandles().length, 0, 'Plan-failed session without results must stay single-column')
   assert.ok(text(root).includes('编排剪辑'))
   assert.ok(!text(root).includes('合成成片'))
   await openSessionRoute('s_question')
+  assert.equal(splitHandles().length, 0, 'Confirmation session without results must stay single-column with inline ask card')
   assert.ok(text(root).includes('核对素材待确认'))
   assert.ok(!text(root).includes('成片预览'))
   const skipBtn = buttonsContaining(root, '确认是同款，继续剪辑')[0]
-  assert.ok(skipBtn, 'Question banner without output must show direct confirm-and-continue button')
+  assert.ok(skipBtn, 'Question card without output must show direct confirm-and-continue button on the left')
   await click(skipBtn)
   const skippedBody = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
   assert.equal(skippedBody.skip_product_check, true)
@@ -771,6 +775,7 @@ async function run() {
   routeState.query = {}
   await settle()
   await openSessionRoute('s_question')
+  assert.equal(splitHandles().length, 0, 'Overflow confirmation must render inline on the left without opening right panel')
   assert.ok(text(root).includes('编排剪辑待确认'))
   assert.ok(!text(root).includes('合成成片'))
   const keepOverflowBtn = buttonsContaining(root, '保留超长版本并出片')[0]
@@ -778,6 +783,51 @@ async function run() {
   await click(keepOverflowBtn)
   const overflowBody = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
   assert.equal(overflowBody.allow_duration_overflow, true)
+
+  // Historical failed-tool question must render as inline error card ("本次剪辑未生效") rather than misleading "需要你的确认" / "确认是同款"
+  questionDetail.jobs[0].history.confirm_action = undefined
+  questionDetail.jobs[0].history.question = '请稍后重试，我会继续按原要求仅修复分镜5。'
+  questionDetail.jobs[0].history.tool_traces = [
+    { tool: 'recompose_full_cut', summary: 'recompose_full_cut 执行失败：云端连接失败', ms: 1200, ok: false },
+  ]
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s_question')
+  assert.equal(splitHandles().length, 0, 'Failed-tool question must stay on the left')
+  assert.ok(text(root).includes('本次剪辑未生效'), 'Failed tool trace + question must render as 本次剪辑未生效')
+  assert.ok(text(root).includes('recompose_full_cut 执行失败'), 'Failed tool trace summary must be shown')
+  assert.equal(buttonsContaining(root, '确认是同款，继续剪辑').length, 0, 'Must not show irrelevant product confirm button on tool failure')
+  assert.ok(all(root, el => String(el.props.class || '').includes('fc-ask-card') && String(el.props.class || '').includes('is-error')).length > 0, 'Tool failure card must use fc-ask-card is-error style')
+
+  // Right result panel must remain pure (no error/question/progress cards) even when latest revision job failed
+  baseDetail.jobs.unshift({
+    id: 'j_rev_fail',
+    state: 'failed',
+    error: '云端连接失败，请稍后重试',
+    has_error_detail: true,
+    request: {
+      ...baseDetail.jobs[0].request,
+      base: 'v3',
+      target: 'agent',
+      instructions: '把分镜5的画中画换一下',
+    },
+    history: {
+      events: [{ label: 'Agent 决策 · 按需调用工具修改作品', time: 500 }],
+      tool_traces: [{ tool: 'edit_scene_visuals', summary: '替换分镜画面失败', ms: 200, ok: false }],
+    },
+  })
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s1')
+  assert.equal(splitHandles().length, 1, 'Completed work with failed follow-up revision keeps right result panel open')
+  const rightResultPanel = all(root, el => el.type === 'section' && el.props['aria-label'] === '剪辑结果')[0]
+  assert.ok(rightResultPanel, 'Right result panel must render')
+  assert.ok(!text(rightResultPanel).includes('云端连接失败'), 'Right result panel must never show revision error messages')
+  assert.ok(!text(rightResultPanel).includes('本次修改未生效'), 'Right result panel must never show revision failure cards')
+  assert.ok(!text(rightResultPanel).includes('待确认'), 'Right result panel must never show confirmation notices')
+  const leftAssistantPanel = all(root, el => el.type === 'section' && el.props['aria-label'] === '精剪助手')[0]
+  assert.ok(text(leftAssistantPanel).includes('本次修改未生效') && text(leftAssistantPanel).includes('云端连接失败'), 'Failed follow-up revision card must render inside left conversation stream')
+
   assert.equal(vueErrors.length, 0, 'Expected zero Vue runtime errors')
   console.log('verify-finecut.cjs passed (composer, progress, revision, recovery and handoff)!')
 }

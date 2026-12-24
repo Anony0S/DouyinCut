@@ -230,13 +230,10 @@ class Worker:
             result = produce(ctx, settings)
         elif job["kind"] == "cover":
             from .ai.image_generation import MAX_IMAGE_BYTES
-            from .ai.providers import CloudConfig, ProviderError, interruptible_network_call
-            from .core.credentials import read_secret
+            from .ai.providers import CloudConfig, ProviderError, image_api_key, interruptible_network_call
             config = CloudConfig.model_validate(payload["config"])
             config.require_image_connection()
-            api_key = read_secret("image_generation_api_key")
-            if not api_key:
-                raise ProviderError("请在云端设置的封面生图卡片配置 API Key")
+            api_key = image_api_key(config)
             plan = Plan.model_validate(store.get("plan", payload["plan_id"], payload["revision"]))
             if payload["asset_id"] != plan.clips[0].source_asset_id:
                 raise ValueError("封面任务的视频项目与方案不匹配")

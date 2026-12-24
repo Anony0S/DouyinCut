@@ -1075,17 +1075,18 @@ class PublishStore:
         return combined
 
     def _load_text_model_config(self) -> tuple[CloudConfig, str]:
+        from ..ai.model_hub import resolve_cloud_config
+
         try:
-            stored = self.store.get("config", "cloud")
-            config = CloudConfig.model_validate(stored.get("config") or {})
-        except (KeyError, ValueError):
+            config = resolve_cloud_config(self.store, text_role="publish_copy")
+        except ValueError:
             config = CloudConfig()
         if not config.base_url or not config.planner_model:
-            raise ValueError("尚未配置文本模型，请先前往「云端设置」配置文本模型的 Base URL 和模型 ID")
+            raise ValueError("尚未配置文本模型，请先前往「云端设置 → 默认模型」配置发布标题或粗剪模型")
         try:
             api_key = model_api_key(config)
         except ProviderError:
-            raise ValueError("尚未配置文本模型 API Key，请先前往「云端设置」配置文本模型") from None
+            raise ValueError("尚未配置文本模型 API Key，请先前往「云端设置 → 模型服务商」配置服务商密钥") from None
         return config, api_key
 
     def generate_title_suggestions(self, path: str, *, refresh: bool = False) -> dict[str, Any]:

@@ -8,11 +8,13 @@ const props = withDefaults(defineProps<{
   running?: boolean
   defaultOpen?: boolean
   statusLabel?: string
+  hideLeadSpinner?: boolean
 }>(), {
   job: null,
   running: false,
   defaultOpen: false,
   statusLabel: '',
+  hideLeadSpinner: false,
 })
 
 const open = ref(props.defaultOpen)
@@ -30,12 +32,20 @@ function toggle() {
   open.value = !open.value
 }
 
-const events = computed(() => props.job?.history.events || [])
+const rawEvents = computed(() => props.job?.history.events || [])
 const traces = computed(() => props.job?.history.tool_traces || [])
 const usage = computed(() => props.job?.history.usage || [])
 
+// When structured tool_traces are displayed below, drop mirrored "看片工具 · ..." / "精剪工具 · ..." lines
+// from the phase timeline so each tool invocation is only rendered once.
+const TOOL_EVENT_PREFIX = /^(?:看片工具|精剪工具)\s*·/
+const events = computed(() => {
+  if (!traces.value.length) return rawEvents.value
+  return rawEvents.value.filter((ev) => !TOOL_EVENT_PREFIX.test(ev.label))
+})
+
 const hasProcess = computed(
-  () => events.value.length > 0 || traces.value.length > 0 || usage.value.length > 0 || props.running,
+  () => rawEvents.value.length > 0 || traces.value.length > 0 || usage.value.length > 0 || props.running,
 )
 
 const totalMs = computed(() => usage.value.reduce((acc, u) => acc + (u.ms || 0), 0))
@@ -58,29 +68,40 @@ function formatClock(epoch: number): string {
   return new Date(epoch * 1000).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+const hasFailedTrace = computed(() => traces.value.some((t) => t.ok === false))
+
 const tone = computed<'running' | 'ok' | 'warn' | 'err'>(() => {
   if (props.running) return 'running'
   const st = props.job?.state || ''
   if (st === 'failed') return 'err'
+  if (props.job?.history.question && hasFailedTrace.value) return 'err'
   if (st === 'paused' || st === 'cancelled' || props.job?.history.question) return 'warn'
   return 'ok'
 })
 
 const summaryHeadline = computed(() => {
+  const metaParts: string[] = []
+  if (events.value.length) metaParts.push(`${events.value.length} 步`)
+  if (traces.value.length) metaParts.push(`${traces.value.length} 次工具`)
+  const dur = formatDuration(totalMs.value)
+  if (dur) metaParts.push(dur)
+
   if (props.running) {
-    const last = events.value[events.value.length - 1]?.label
+    // When expanded, avoid echoing the latest timeline row right above itself.
+    if (open.value) {
+      return metaParts.length ? `执行过程 · ${metaParts.join(' · ')}` : '执行过程'
+    }
+    const last = rawEvents.value[rawEvents.value.length - 1]?.label
     return last || props.statusLabel || '正在分析素材并编排剪辑…'
   }
   const parts: string[] = []
-  if (props.statusLabel) parts.push(props.statusLabel)
+  if (props.statusLabel && !open.value) parts.push(props.statusLabel)
+  else if (open.value) parts.push('执行过程')
   else if (tone.value === 'err') parts.push('执行失败')
   else if (tone.value === 'warn') parts.push(props.job?.history.question ? '待确认' : '已停止')
   else parts.push('已完成过程')
 
-  if (events.value.length) parts.push(`${events.value.length} 步`)
-  if (traces.value.length) parts.push(`${traces.value.length} 次看片`)
-  const dur = formatDuration(totalMs.value)
-  if (dur) parts.push(dur)
+  parts.push(...metaParts)
   return parts.join(' · ')
 })
 </script>
@@ -93,7 +114,7 @@ const summaryHeadline = computed(() => {
       :aria-expanded="open"
       @click="toggle"
     >
-      <span class="fc-chat-proc-lead" aria-hidden="true">
+      <span v-if="!(tone === 'running' && hideLeadSpinner)" class="fc-chat-proc-lead" aria-hidden="true">
         <span v-if="tone === 'running'" class="loading loading-spinner loading-xs text-primary"></span>
         <LiveIcon v-else-if="tone === 'ok'" name="check" />
         <LiveIcon v-else name="alert" />
@@ -116,7 +137,7 @@ const summaryHeadline = computed(() => {
       </ol>
 
       <div v-if="traces.length" class="fc-chat-traces">
-        <div class="fc-chat-subhead">看片与自检</div>
+        <div class="fc-chat-subhead">工具调用</div>
         <ul class="fc-chat-trace-list">
           <li v-for="(trace, tIdx) in traces" :key="tIdx" class="fc-chat-trace-row">
             <span

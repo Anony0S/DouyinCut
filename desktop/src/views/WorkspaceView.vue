@@ -16,7 +16,15 @@ import JobErrorDetails from '../components/JobErrorDetails.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import CoverPromptPicker from '../components/CoverPromptPicker.vue'
 import EditingPromptPicker from '../components/EditingPromptPicker.vue'
+import ModelSelectMenu from '../components/models/ModelSelectMenu.vue'
 import { projectsApi, type CoverReference } from '../services/projects'
+import {
+  effectiveRoleBinding,
+  modelsApi,
+  resolveBindingDisplay,
+  type ModelBinding,
+  type ModelHubState,
+} from '../services/models'
 import { productPlatformApi, isProductPlatformAuthError, isXingdongliAuthError } from '../services/productPlatform'
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const project=useProjectStore(),session=useSessionStore(),workspace=useWorkspace(),route=useRoute(),router=useRouter()
@@ -37,15 +45,44 @@ const {analyze,ensureTranscriptLoaded,loadTranscript,insertTranscriptSentence,re
 const filterShortFillers = ref(false)
 const fillerMaxChars = ref<number | ''>(5)
 const fillerMaxSeconds = ref<number | ''>(1)
+const modelHub = ref<ModelHubState | null>(null)
+const selectedRoughcutModel = ref<ModelBinding | null>(null)
+const defaultRoughcutDisplay = computed(() =>
+  resolveBindingDisplay(modelHub.value, effectiveRoleBinding(modelHub.value, 'roughcut')),
+)
+const defaultRoughcutChipLabel = computed(() => defaultRoughcutDisplay.value?.modelLabel || '默认模型')
+const defaultRoughcutSubLabel = computed(() =>
+  defaultRoughcutDisplay.value
+    ? `默认：${defaultRoughcutDisplay.value.providerName} · ${defaultRoughcutDisplay.value.modelLabel}`
+    : '使用「默认模型」设置中的粗剪模型',
+)
+async function refreshModelHub() {
+  if (!connected.value) return
+  try {
+    modelHub.value = await modelsApi.load()
+  } catch {
+    // Keep existing snapshot on transient error.
+  }
+}
+watch(connected, (ok) => {
+  if (ok) void refreshModelHub()
+}, { immediate: true })
+watch(() => session.settingsModalOpen, (open, wasOpen) => {
+  if (wasOpen && !open) void refreshModelHub()
+})
 watch(assetId, () => {
   filterShortFillers.value = false
   fillerMaxChars.value = 5
   fillerMaxSeconds.value = 1
+  selectedRoughcutModel.value = null
 })
 function submitAnalysis() {
-  if (!filterShortFillers.value) return analyze(null)
+  if (!filterShortFillers.value) return analyze(null, selectedRoughcutModel.value)
   if (fillerMaxChars.value === '' || fillerMaxSeconds.value === '') return
-  return analyze({ max_chars: fillerMaxChars.value, max_duration_ms: Math.round(fillerMaxSeconds.value * 1000) })
+  return analyze(
+    { max_chars: fillerMaxChars.value, max_duration_ms: Math.round(fillerMaxSeconds.value * 1000) },
+    selectedRoughcutModel.value,
+  )
 }
 const {chooseNewVideo}=useVideoImport()
 const controlJob=workspace.controlJob
@@ -1491,6 +1528,18 @@ onUnmounted(()=>{
                         <span class="param-chip-label">重识 ASR</span>
                         <strong>{{ refreshAsr ? '开' : '关' }}</strong>
                       </button>
+                      <ModelSelectMenu
+                        v-model="selectedRoughcutModel"
+                        :hub="modelHub"
+                        capability="text"
+                        variant="chip"
+                        chip-label="模型"
+                        allow-null
+                        :null-label="defaultRoughcutChipLabel"
+                        :null-sub-label="defaultRoughcutSubLabel"
+                        :disabled="busy || analyzingAsset"
+                        @manage-providers="session.openSettings('model-providers')"
+                      />
                     </div>
                   </template>
                 </EditingPromptPicker>

@@ -1523,6 +1523,390 @@ def test_agent_orchestrator_tools_and_skills_architecture_unit(tmp_path, monkeyp
     assert del_resp.status_code == 200 and del_resp.json()["deleted"] is True
 
 
+def test_messages_and_tool_loop_enforce_json_contract_and_log_raw_preview(tmp_path, monkeypatch, caplog):
+    import copy
+    import logging
+    from pydantic import BaseModel
+    from app.core.storage import Store
+    from app.finecut.agent import _extract_schema_json, messages
+
+    class _MiniPlan(BaseModel):
+        ok: bool
+        note: str
+
+    # 1. System prompt separates output contract cleanly and preserves role prefix
+    built = messages(CREATE, _MiniPlan, {"hello": "world"}, [])
+    sys_prompt = built[0]["content"]
+    assert sys_prompt.startswith(CREATE)
+    assert "\n\n【输出协议硬约束】\n" in sys_prompt
+    assert "tool_calls" in sys_prompt
+    assert "必须以 { 开头、以 } 结尾" in sys_prompt
+    assert "尾逗号" in sys_prompt
+
+    # 2. Direct schema extraction tolerates trailing commas and unescaped quotes inside strings
+    parsed_escaped = _extract_schema_json(r'{"ok": true, "note": "保留\"原话\", } 和 , ]",}', _MiniPlan)
+    assert parsed_escaped == _MiniPlan(ok=True, note='保留"原话", } 和 , ]')
+    parsed_unescaped = _extract_schema_json('{"ok": true, "note": "保留"原话"字样，含, } 和 , ]",}', _MiniPlan)
+    assert parsed_unescaped == _MiniPlan(ok=True, note='保留"原话"字样，含, } 和 , ]')
+
+    # 3. Tool loop: post-tool-image prompt suppresses prose, and invalid raw response logs preview
+    store = Store(tmp_path / "test.sqlite3")
+    cfg = providers.CloudConfig(
+        base_url="https://creator.example.com/v1",
+        planner_model="gpt-5.6-sol",
+        asr_base_url="https://dashscope.aliyuncs.com",
+        asr_model="qwen-audio",
+        oss_endpoint="https://oss-cn-hangzhou.aliyuncs.com",
+        oss_bucket="bucket",
+    )
+    monkeypatch.setattr(providers, "read_secret", lambda name: "sk-test")
+    job = store.enqueue("finecut", {"asset_id": "a1", "product_name": "外套", "config": cfg.model_dump(), "request": {}})
+    job = store.claim("w1")
+    assert job is not None
+    ctx = type("Ctx", (), {
+        "job": job,
+        "store": store,
+        "owner": "w1",
+        "lost": False,
+        "checkpoint": lambda self: None,
+        "hash_checkpoint": lambda self, force=False: None,
+    })()
+
+    tiny_jpg = tmp_path / "frame.jpg"
+    tiny_jpg.write_bytes(b"\xff\xd8\xff\xd9")
+
+    seen_payloads: list[dict] = []
+    scripted = [
+        # Round 1: invoke visual tool returning an image
+        {
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "tc_1",
+                        "type": "function",
+                        "function": {
+                            "name": "browse_contact_sheet",
+                            "arguments": json.dumps({"source": 0, "start_ms": 0, "end_ms": 2000}),
+                        },
+                    }],
+                },
+            }],
+        },
+        # Round 2: model mistakenly outputs prose without JSON -> triggers correction 1/2 + warning log
+        {
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": "我看到了第 1 镜和第 2 镜的画面，接下来准备开始整理方案。"},
+            }],
+        },
+        # Correction 1/2: model outputs JSON with trailing comma -> succeeds on 1st correction
+        {
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": '{"ok": true, "note": "已按协议输出, }",}'},
+            }],
+        },
+    ]
+
+    def fake_net(kind, args, *, store, operation_id, cache_key, **kwargs):
+        seen_payloads.append(copy.deepcopy(args[2]))
+        resp = scripted.pop(0)
+        store.complete_cloud_operation(operation_id, cache_key, {"status": "response_received", "response": resp})
+        return resp
+
+    monkeypatch.setattr(providers, "interruptible_network_call", fake_net)
+
+    corrections: list[tuple[int, int, str]] = []
+    agent = Agent(ctx, cfg, lambda event: None)
+    with caplog.at_level(logging.WARNING, logger="app.finecut.agent"):
+        result = agent.ask_with_tools(
+            CREATE,
+            _MiniPlan,
+            {"k": "v"},
+            [],
+            tools_handler=lambda name, args: {
+                "ok": True,
+                "summary": "生成网格",
+                "result": {"grid": "4x4"},
+                "images": [("网格", tiny_jpg)],
+            },
+            max_rounds=3,
+            max_corrections=2,
+            on_correction=lambda used, total, fb: corrections.append((used, total, fb)),
+        )
+
+    assert result == _MiniPlan(ok=True, note="已按协议输出, }")
+    assert len(seen_payloads) == 3
+    assert len(corrections) == 1 and corrections[0][0] == 1
+
+    # Verify post-tool-image user prompt in round 2 explicitly directs tool_calls OR raw JSON
+    round2_user_msg = seen_payloads[1]["messages"][-1]
+    assert round2_user_msg["role"] == "user"
+    img_prompt_text = round2_user_msg["content"][0]["text"]
+    assert "继续分析" not in img_prompt_text
+    assert "tool_calls" in img_prompt_text
+    assert "直接以 { 开头输出符合 Schema 的最终裸 JSON 对象" in img_prompt_text
+
+    # Verify warning log includes raw_preview of the prose response
+    warn_msgs = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert any("raw_preview='我看到了第 1 镜和第 2 镜的画面" in msg and "finish_reason=stop" in msg for msg in warn_msgs)
+
+
+def test_edit_scene_visuals_tool_and_recompose_retry_guard(tmp_path):
+    from app.finecut import tools as fc_tools
+    from app.finecut.agent import AGENT_ORCHESTRATOR, ProtocolDiagnosticError
+    from app.finecut.protocol import SubShot
+
+    # 1. Catalog and orchestrator prompt expose edit_scene_visuals
+    catalog = {t["name"]: t for t in fc_tools.list_tool_catalog()}
+    assert "edit_scene_visuals" in catalog
+    assert catalog["edit_scene_visuals"]["kind"] == "action"
+    assert catalog["edit_scene_visuals"]["label"] == "替换分镜画面"
+    assert "edit_scene_visuals" in AGENT_ORCHESTRATOR
+
+    # 2. Build a 2-scene cut (scene 1: pip, scene 2: single) with a lightweight Production stub
+    cut = Cut(
+        angle="显瘦卫衣",
+        title="收腰卫衣实拍",
+        music="pulse",
+        scenes=[
+            Scene(
+                voice=Shot(source=0, start=10000),
+                duration=4000,
+                layout="pip",
+                panels=[
+                    Shot(source=0, start=10000, focus_x=50, focus_y=50, zoom=1.05),
+                    Shot(source=0, start=50000, focus_x=55, focus_y=45, zoom=1.25),
+                ],
+                caption="双向拉链可调节",
+                badge="版型实拍",
+                line="lower",
+                evidence="句0实拍",
+            ),
+            Scene(
+                voice=Shot(source=0, start=15000),
+                duration=5000,
+                layout="single",
+                panels=[Shot(source=0, start=15000, focus_x=50, focus_y=50, zoom=1.05)],
+                caption="衣长遮肚子和胯",
+                line="lower",
+                evidence="句1实拍",
+            ),
+        ],
+        cover=Cover(shot=Shot(source=0, start=10000), title="收腰卫衣", line="lower"),
+        changes="首版",
+        alternatives=[],
+    )
+
+    recompose_calls = 0
+
+    class _StubProd:
+        def __init__(self):
+            self.root = tmp_path
+            self.settings = type("S", (), {"data_dir": tmp_path})()
+            self.allowed = {0: Source(id="a1", start=0, end=200000, confirmed=True)}
+            self.active_skills = []
+            self.lines = {}
+
+        def _require_allowed_range(self, source: int, start_ms: int, end_ms: int):
+            scope = self.allowed.get(source)
+            if not scope or not (scope.start <= start_ms < end_ms <= scope.end):
+                raise ValueError(f"越界 {start_ms}..{end_ms}")
+            return scope
+
+        def recompose_cut_on_demand(self, instruction: str):
+            nonlocal recompose_calls
+            recompose_calls += 1
+            raise ProtocolDiagnosticError("Proposal JSON 0 candidates", {"summary": "protocol error"})
+
+    prod = _StubProd()
+    draft = fc_tools.DraftSession(cut=cut.model_copy(deep=True))
+    registry = fc_tools.build_production_registry(prod, draft)
+
+    # 3. Surgical PiP panel_updates: replace ONLY panel_index=1 start & zoom; panel 0, voice, caption, scene 2 stay intact
+    res = registry.dispatch("edit_scene_visuals", {
+        "edits": [{
+            "scene_index": 1,
+            "panel_updates": [{"panel_index": 1, "start": 120000, "zoom": 1.35}],
+        }],
+    })
+    assert res["ok"] is True
+    assert res["result"]["edited_scenes"] == [1]
+    assert draft.scenes_changed is True
+    assert draft.cover_changed is False and draft.music_changed is False and draft.copy_changed is False
+    assert draft.cut.scenes[0].panels[0].start == 10000
+    assert draft.cut.scenes[0].panels[1].start == 120000
+    assert draft.cut.scenes[0].panels[1].zoom == 1.35
+    assert draft.cut.scenes[0].panels[1].focus_x == 55.0
+    assert draft.cut.scenes[0].caption == "双向拉链可调节"
+    assert draft.cut.scenes[1].panels[0].start == 15000
+
+    # 4. Out-of-bounds start + duration rejected cleanly and recorded in failed_actions
+    with pytest.raises(ValueError, match="越界或剩余时长不足"):
+        registry.dispatch("edit_scene_visuals", {
+            "edits": [{
+                "scene_index": 1,
+                "panel_updates": [{"panel_index": 1, "start": 198000}],
+            }],
+        })
+    assert any("edit_scene_visuals" in msg for msg in draft.failed_actions)
+    # Scene 1 panel 1 remains unchanged at 120000 after failed edit
+    assert draft.cut.scenes[0].panels[1].start == 120000
+
+    # 5. Sub-shot update on single scene 2 succeeds; invalid offset rejected
+    res2 = registry.dispatch("edit_scene_visuals", {
+        "edits": [{
+            "scene_index": 2,
+            "sub_shots": [{"offset_ms": 2000, "shot": {"source": 0, "start": 80000, "zoom": 1.3}}],
+        }],
+    })
+    assert res2["ok"] is True
+    assert len(draft.cut.scenes[1].sub_shots) == 1
+    assert isinstance(draft.cut.scenes[1].sub_shots[0], SubShot)
+    with pytest.raises(ValueError, match="超出分镜时长"):
+        registry.dispatch("edit_scene_visuals", {
+            "edits": [{
+                "scene_index": 2,
+                "sub_shots": [{"offset_ms": 6000, "shot": {"source": 0, "start": 80000}}],
+            }],
+        })
+
+    # 6. recompose_full_cut retry guard stops after 1 failed attempt and captures error details
+    draft2 = fc_tools.DraftSession(cut=cut.model_copy(deep=True))
+    reg2 = fc_tools.build_production_registry(prod, draft2)
+    with pytest.raises(ProtocolDiagnosticError):
+        reg2.dispatch("recompose_full_cut", {"instruction": "整片重剪"})
+    assert recompose_calls == 1
+    assert draft2.last_error_details == {"summary": "protocol error"}
+    with pytest.raises(ValueError, match="已停止重复重试"):
+        reg2.dispatch("recompose_full_cut", {"instruction": "再次整片重剪"})
+    assert recompose_calls == 1
+
+
+def test_agent_version_summary_includes_panels_and_failed_action_fails_job(tmp_path, monkeypatch):
+    from app.core.storage import Store
+    from app.finecut import tools as fc_tools
+    from app.finecut.agent import ProtocolDiagnosticError
+    from app.finecut.protocol import SubShot
+
+    store = Store(tmp_path / "test.sqlite3")
+    cfg = providers.CloudConfig(
+        base_url="https://creator.example.com/v1",
+        planner_model="gpt-5.6-sol",
+        asr_base_url="https://dashscope.aliyuncs.com",
+        asr_model="qwen-audio",
+        oss_endpoint="https://oss-cn-hangzhou.aliyuncs.com",
+        oss_bucket="bucket",
+    )
+    cut = Cut(
+        angle="显瘦卫衣",
+        title="收腰卫衣",
+        music="pulse",
+        scenes=[
+            Scene(
+                voice=Shot(source=0, start=10000),
+                duration=4000,
+                layout="pip",
+                panels=[
+                    Shot(source=0, start=10000, focus_x=50, focus_y=50, zoom=1.05),
+                    Shot(source=0, start=50000, focus_x=60, focus_y=40, zoom=1.2, tag="细节"),
+                ],
+                caption="双向拉链",
+                line="lower",
+                evidence="实拍",
+            ),
+            Scene(
+                voice=Shot(source=0, start=15000),
+                duration=4000,
+                layout="single",
+                panels=[Shot(source=0, start=15000)],
+                sub_shots=[SubShot(offset_ms=1500, shot=Shot(source=0, start=70000, zoom=1.3))],
+                caption="遮胯版型",
+                line="lower",
+                evidence="实拍",
+            ),
+        ],
+        cover=Cover(shot=Shot(source=0, start=10000), title="收腰卫衣", line="lower"),
+        changes="首版",
+        alternatives=[],
+    )
+    prev_req = Request(
+        product="收腰卫衣",
+        sources=[Source(id="a1", start=0, end=120000, confirmed=True)],
+        authorized=True,
+    )
+    prev_job = store.enqueue("finecut", {"request": prev_req.model_dump(), "config": cfg.model_dump()})
+    prev_claimed = store.claim("w1")
+    store.finish(prev_claimed["id"], "w1", "succeeded", result={"versions": ["v_base"]})
+    store.put("finecut", {"id": "v_base", "work": "w1", "session": "s1", "base": "", "job": prev_job["id"], "cut": cut.model_dump()})
+    req = Request(
+        product="收腰卫衣",
+        sources=[Source(id="a1", start=0, end=120000, confirmed=True)],
+        target="agent",
+        base="v_base",
+        instructions="把分镜1的画中画换一下",
+        authorized=True,
+    )
+    job = store.enqueue("finecut", {"request": req.model_dump(), "config": cfg.model_dump()})
+    job = store.claim("w1")
+    ctx = type("Ctx", (), {
+        "job": job,
+        "store": store,
+        "owner": "w1",
+        "lost": False,
+        "checkpoint": lambda self: None,
+        "hash_checkpoint": lambda self, force=False: None,
+    })()
+    settings = Settings(tmp_path, "ffmpeg", "ffprobe")
+    prod = Production(ctx, settings)
+    prod.original = cut
+    prod.base = {"id": "v_base", "work": "w1", "cut": cut.model_dump()}
+    prod.allowed = {0: req.sources[0]}
+
+    # 1. Version summary exposes panels + sub_shots for surgical scene editing
+    summary = prod._build_agent_version_summary()
+    assert len(summary["scenes"][0]["panels"]) == 2
+    assert summary["scenes"][0]["panels"][1] == {
+        "panel_index": 1,
+        "source": 0,
+        "start": 50000,
+        "focus_x": 60.0,
+        "focus_y": 40.0,
+        "zoom": 1.2,
+        "push_in": 0.0,
+        "tag": "细节",
+    }
+    assert summary["scenes"][1]["sub_shots"] == [{
+        "offset_ms": 1500,
+        "source": 0,
+        "start": 70000,
+        "focus_x": 50.0,
+        "focus_y": 50.0,
+        "zoom": 1.3,
+    }]
+
+    # 2. When agent makes no mutations because an action tool failed, Production.run() raises ProtocolDiagnosticError
+    # instead of returning succeeded with a misleading "question"
+    failed_draft = fc_tools.DraftSession(
+        cut=cut.model_copy(deep=True),
+        failed_actions=["recompose_full_cut: 云端连接失败"],
+        last_error_details={"summary": "云端连接失败"},
+    )
+    failed_draft.cut.changes = "未完成修改：重剪服务返回云端连接失败，当前版本未改动。"
+    monkeypatch.setattr(prod, "analyze", lambda: True)
+    monkeypatch.setattr(prod, "propose_agent", lambda: (failed_draft, "请稍后重试", None))
+    with pytest.raises(ProtocolDiagnosticError) as exc_info:
+        prod.run()
+    assert "未完成修改" in str(exc_info.value)
+    assert exc_info.value.details == {"summary": "云端连接失败"}
+    assert "question" not in prod.state or not prod.state["question"]
+
+
+
+
 
 
 

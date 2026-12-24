@@ -27,11 +27,6 @@ const { busy, connected } = storeToRefs(session)
 const saved = ref<FinecutSettings>({
   music_dir: '',
   export_dir: '',
-  review_base_url: '',
-  review_model_id: '',
-  review_api_key_slot: '',
-  has_review_api_key: false,
-  review_api_key_preview: '',
   default_target_duration: 60,
   default_duration_tolerance: 15,
   default_count: 1,
@@ -45,9 +40,6 @@ const saved = ref<FinecutSettings>({
 })
 const form = ref<{
   music_dir: string
-  review_base_url: string
-  review_model_id: string
-  review_api_key_slot: string
   default_target_duration: number
   default_duration_tolerance: number
   default_count: number
@@ -56,9 +48,6 @@ const form = ref<{
   default_skills: string[]
 }>({
   music_dir: '',
-  review_base_url: '',
-  review_model_id: '',
-  review_api_key_slot: '',
   default_target_duration: 60,
   default_duration_tolerance: 15,
   default_count: 1,
@@ -87,7 +76,6 @@ const skillDraft = ref<{
   ai_cover_prompt: '',
 })
 const DURATION_PRESETS = [30, 45, 60, 90] as const
-const TOLERANCE_PRESETS = [5, 10, 15, 20] as const
 const saving = ref(false)
 const scanning = ref(false)
 const scanError = ref('')
@@ -170,9 +158,6 @@ function applyLoaded(data: FinecutSettings) {
   }
   form.value = {
     music_dir: data.music_dir || '',
-    review_base_url: data.review_base_url || '',
-    review_model_id: data.review_model_id || '',
-    review_api_key_slot: data.review_api_key_slot || '',
     default_target_duration: data.default_target_duration ?? 60,
     default_duration_tolerance: data.default_duration_tolerance ?? 15,
     default_count: data.default_count ?? 1,
@@ -299,9 +284,6 @@ async function saveFinecutSettings() {
   try {
     const updated = await finecut.saveSettings({
       music_dir: form.value.music_dir.trim(),
-      review_base_url: saved.value.review_base_url || '',
-      review_model_id: saved.value.review_model_id || '',
-      review_api_key_slot: saved.value.review_api_key_slot || '',
       default_target_duration: Math.max(15, Math.min(150, Math.round(Number(form.value.default_target_duration) || 60))),
       default_duration_tolerance: Math.max(0, Math.min(30, Math.round(Number(form.value.default_duration_tolerance ?? 15)))),
       default_count: Math.max(1, Math.min(6, Math.round(Number(form.value.default_count) || 1))),
@@ -398,7 +380,7 @@ onUnmounted(() => {
           </label>
           <div class="finecut-defaults-grid">
             <div class="finecut-default-item">
-              <span class="finecut-default-label">目标时长（秒）</span>
+              <span class="finecut-default-label">建议时长（秒）</span>
               <div class="flex items-center gap-1.5">
                 <div class="join">
                   <button
@@ -416,31 +398,7 @@ onUnmounted(() => {
                   min="15"
                   max="150"
                   step="5"
-                  aria-label="默认目标时长（秒）"
-                  class="input input-xs w-16 tabular-nums"
-                />
-              </div>
-            </div>
-            <div class="finecut-default-item">
-              <span class="finecut-default-label">允许偏差（秒）</span>
-              <div class="flex items-center gap-1.5">
-                <div class="join">
-                  <button
-                    v-for="sec in TOLERANCE_PRESETS"
-                    :key="sec"
-                    type="button"
-                    class="btn btn-xs join-item"
-                    :class="Number(form.default_duration_tolerance) === sec ? 'btn-primary' : 'btn-ghost'"
-                    @click="form.default_duration_tolerance = sec"
-                  >±{{ sec }}s</button>
-                </div>
-                <input
-                  v-model.number="form.default_duration_tolerance"
-                  type="number"
-                  min="0"
-                  max="30"
-                  step="1"
-                  aria-label="默认允许偏差（秒）"
+                  aria-label="默认建议时长（秒）"
                   class="input input-xs w-16 tabular-nums"
                 />
               </div>

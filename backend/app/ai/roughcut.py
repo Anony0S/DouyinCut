@@ -114,6 +114,8 @@ class RoughcutRequest(Model):
     duration_tolerance_us: int = Field(default=15_000_000, ge=0, le=30_000_000)
     refresh_asr: bool = False
     short_filler_filter: ShortFillerFilter | None = None
+    model_provider_id: str | None = Field(default=None, max_length=48)
+    model_id: str | None = Field(default=None, max_length=120)
 
 
 class TimeClip(Model):
@@ -279,6 +281,45 @@ def _repair_json_string_quotes(content: str) -> str:
     return "".join(out)
 
 
+def _strip_json_trailing_commas(content: str) -> str:
+    """Remove trailing commas before ``}`` or ``]`` outside JSON string literals."""
+    n = len(content)
+    out: list[str] = []
+    in_string = False
+    i = 0
+    while i < n:
+        ch = content[i]
+        if in_string:
+            if ch == "\\":
+                out.append(ch)
+                if i + 1 < n:
+                    out.append(content[i + 1])
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if ch == '"':
+                in_string = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and content[j] in " \t\r\n":
+                j += 1
+            if j < n and content[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _scan_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
     decoder = json.JSONDecoder()
     objects: list[tuple[str, dict]] = []
@@ -305,8 +346,13 @@ def _extract_top_level_json_objects(content: str) -> list[tuple[str, dict]]:
     objects = _scan_top_level_json_objects(content)
     if objects or "{" not in content:
         return objects
-    repaired = _repair_json_string_quotes(content)
-    if repaired == content:
+    without_trailing = _strip_json_trailing_commas(content)
+    if without_trailing != content:
+        objects = _scan_top_level_json_objects(without_trailing)
+        if objects:
+            return objects
+    repaired = _strip_json_trailing_commas(_repair_json_string_quotes(content))
+    if repaired == content or repaired == without_trailing:
         return []
     return _scan_top_level_json_objects(repaired)
 

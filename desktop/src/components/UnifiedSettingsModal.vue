@@ -10,7 +10,7 @@ declare const __APP_VERSION__: string
 const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
 
 type LocalSectionId = 'appearance' | 'window' | 'jianying' | 'storage' | 'update'
-type CloudSectionId = 'text' | 'cover' | 'asr' | 'finecut' | 'oss' | 'douyin' | 'product-platform'
+type CloudSectionId = 'model-providers' | 'model-assignments' | 'finecut' | 'oss' | 'douyin' | 'product-platform'
 
 type SettingsNavItem = {
   id: SettingsSectionId
@@ -55,36 +55,28 @@ const NAV_ITEMS: readonly SettingsNavItem[] = [
     keywords: '存储 目录 工作目录 空间 清理 缓存 视频 原片 过期 数据',
   },
   {
-    id: 'text',
-    label: '文本剪辑模型',
-    subtitle: '用于根据口播转写筛选高光片段、编排精剪脚本与叙事结构。',
+    id: 'model-providers',
+    label: '模型服务商',
+    subtitle: '管理官方 API、第三方聚合与本机反代，一键拉取并启用可用模型。',
+    icon: 'server',
+    group: 'cloud',
+    keywords: '模型 服务商 provider openai dashscope 百炼 deepseek openrouter base url api key 密钥 反代 拉取',
+  },
+  {
+    id: 'model-assignments',
+    label: '默认模型',
+    subtitle: '为粗剪决策、智能精剪、语音识别、封面生图与发布标题分配默认模型及超时并发。',
     icon: 'sparkles',
     group: 'cloud',
-    keywords: '文本 剪辑 模型 llm openai base url api key 密钥 超时 大模型 规划',
-  },
-  {
-    id: 'cover',
-    label: '封面生图',
-    subtitle: '配置用于生成独立封面的图像模型连接与超时设置。',
-    icon: 'image',
-    group: 'cloud',
-    keywords: '封面 生图 图片 绘图 视觉 image model api key',
-  },
-  {
-    id: 'asr',
-    label: '语音识别模型',
-    subtitle: '用于视频口播转写与时间轴字幕提取，支持并发与超时配置。',
-    icon: 'mic',
-    group: 'cloud',
-    keywords: '语音 识别 asr 转写 字幕 并发 qwen audio api key',
+    keywords: '默认 模型 分配 粗剪 精剪 语音 识别 asr 封面 生图 标题 超时 并发 切换',
   },
   {
     id: 'finecut',
     label: '智能精剪',
-    subtitle: '配置本地背景音乐目录与独立音视频审片模型，供精剪复审与配乐使用。',
+    subtitle: '配置后台直剪默认参数、AI 封面重绘开关、Skills 与本地背景音乐目录。',
     icon: 'video',
     group: 'cloud',
-    keywords: '智能精剪 精剪 agent 审片 复审 音视频 音乐 曲库 目录 bgm 配乐 omni',
+    keywords: '智能精剪 精剪 agent skills 音乐 曲库 目录 bgm 配乐 封面',
   },
   {
     id: 'oss',
@@ -129,7 +121,7 @@ const NAV_ITEMS: readonly SettingsNavItem[] = [
 ] as const
 
 const LOCAL_SET = new Set<string>(['appearance', 'window', 'jianying', 'storage', 'update'])
-const CLOUD_SET = new Set<string>(['text', 'cover', 'asr', 'finecut', 'oss', 'douyin', 'product-platform'])
+const CLOUD_SET = new Set<string>(['model-providers', 'model-assignments', 'finecut', 'oss', 'douyin', 'product-platform'])
 
 const GROUP_LABELS: { id: 'local' | 'cloud' | 'account'; title: string }[] = [
   { id: 'local', title: '通用与本地' },
@@ -161,7 +153,7 @@ const activeLocalSection = computed<LocalSectionId>(() =>
   isLocalSection.value ? (settingsSection.value as LocalSectionId) : 'appearance',
 )
 const activeCloudSection = computed<CloudSectionId>(() =>
-  isCloudSection.value ? (settingsSection.value as CloudSectionId) : 'text',
+  isCloudSection.value ? (settingsSection.value as CloudSectionId) : 'model-providers',
 )
 
 const currentItem = computed(() =>
@@ -476,6 +468,7 @@ defineExpose({ requestClose })
               :section="activeCloudSection"
               :platform="session.settingsPlatform"
               @meta-change="cloudMeta = $event"
+              @navigate-section="selectSection($event)"
             />
 
             <section v-if="settingsSection === 'about'" class="usm-about-stack">

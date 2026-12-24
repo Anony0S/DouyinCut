@@ -3,9 +3,7 @@ import { api, apiJson, type Job } from '../api'
 export type Source = { confirmed?: boolean; id: string; start: number; end: number }
 
 export type Brief = {
-  review_base_url: string
-  review_model_id: string
-  review_api_key_slot: string
+  provider_id?: string
   model_id: string
   product: string
   facts: string
@@ -70,11 +68,6 @@ export type DefaultFinecutMusic = 'auto' | 'pulse' | 'breeze' | 'none'
 export type FinecutSettings = {
   music_dir: string
   export_dir?: string
-  review_base_url: string
-  review_model_id: string
-  review_api_key_slot: string
-  has_review_api_key: boolean
-  review_api_key_preview: string
   default_target_duration?: number
   default_duration_tolerance?: number
   default_count?: number
@@ -90,11 +83,6 @@ export type FinecutSettings = {
 export type FinecutSettingsUpdate = {
   music_dir: string
   export_dir?: string
-  review_base_url: string
-  review_model_id: string
-  review_api_key_slot: string
-  review_api_key?: string
-  clear_review_api_key?: boolean
   default_target_duration?: number
   default_duration_tolerance?: number
   default_count?: number
@@ -111,15 +99,6 @@ export type ExportVersionResult = {
   video: string
   cover: string
   opened: boolean
-}
-
-export type ReviewConnectionTestResult = {
-  ok: boolean
-  endpoint: string
-  model: string
-  key_source: string
-  elapsed_ms: number
-  reply_preview?: string
 }
 
 export type LibraryTrack = {
@@ -186,6 +165,7 @@ export type Run = Job & {
     events?: { label: string; time: number }[]
     tool_traces?: ToolTrace[]
     question?: string
+    reply_summary?: string
     confirm_action?: 'skip_product_check' | 'allow_duration_overflow' | string
     overflow_duration_s?: number
     max_duration_s?: number
@@ -336,6 +316,7 @@ const TOOL_LABELS: Record<string, string> = {
   redraw_cover_backdrop: '重绘底图',
   update_publish_copy: '修改发布文案',
   edit_scene_subtitles: '修改分镜字幕',
+  edit_scene_visuals: '替换分镜画面',
   change_music: '切换配乐',
   recompose_full_cut: '重剪整片',
 }
@@ -453,9 +434,7 @@ export function revisionBrief(
     music_dir: parent.music_dir || '',
     target_duration: parent.target_duration || 60,
     duration_tolerance: parent.duration_tolerance ?? 15,
-    review_base_url: parent.review_base_url || '',
-    review_model_id: parent.review_model_id || '',
-    review_api_key_slot: parent.review_api_key_slot || '',
+    provider_id: parent.provider_id || '',
     count: 1,
     base: version,
     position,
@@ -468,9 +447,7 @@ export function revisionBrief(
 
 export function blank(): Brief {
   return {
-    review_base_url: '',
-    review_model_id: '',
-    review_api_key_slot: '',
+    provider_id: '',
     model_id: '',
     product: '',
     facts: '',
@@ -656,12 +633,6 @@ export const finecut = {
       'DELETE',
     ),
   listTools: () => api<{ tools: FinecutToolInfo[] }>('/finecut/tools'),
-  testReviewConnection: (payload: {
-    review_base_url: string
-    review_model_id: string
-    review_api_key_slot: string
-    review_api_key?: string
-  }) => api<ReviewConnectionTestResult>('/finecut/settings/test-review', 'POST', payload),
   scanMusicLibrary: (directory: string) =>
     api<MusicLibraryScanResult>('/finecut/music-library/scan', 'POST', { directory }),
   scope: (source: Source) => api<{ boundary: number | null; has_speech: boolean }>('/finecut/scope', 'POST', source),

@@ -556,8 +556,9 @@ class Store:
                 if retry_config is not None:
                     payload = json.loads(row["payload"])
                     config = dict(retry_config)
-                    override = payload["request"].get("model_id", "").strip()
-                    if override:
+                    req_pid = str(payload["request"].get("provider_id") or "").strip()
+                    override = str(payload["request"].get("model_id") or "").strip()
+                    if override and not req_pid:
                         config["planner_model"] = override
                     payload["config"] = config
                     conn.execute("UPDATE jobs SET payload=? WHERE id=?",

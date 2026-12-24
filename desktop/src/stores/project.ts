@@ -249,7 +249,10 @@ function trackRetry(updated: Job) {
     transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   }
 }
-async function analyze(shortFillerFilter: ShortFillerFilter | null) { await session.act(async()=>{
+async function analyze(
+  shortFillerFilter: ShortFillerFilter | null,
+  modelOverride?: { provider_id: string; model_id: string } | null,
+) { await session.act(async()=>{
   if(!activeAsset.value) throw new Error('请先选择视频')
   if(!productName.value.trim()) throw new Error('请先填写商品名称')
   await persistDraft()
@@ -261,7 +264,11 @@ async function analyze(shortFillerFilter: ShortFillerFilter | null) { await sess
     supplement:'',
     target_duration_us:Math.round(targetSeconds.value*1e6),
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
-  }, { refresh_asr: refreshAsr.value, short_filler_filter: shortFillerFilter })
+  }, {
+    refresh_asr: refreshAsr.value,
+    short_filler_filter: shortFillerFilter,
+    ...(modelOverride ? { model_provider_id: modelOverride.provider_id, model_id: modelOverride.model_id } : {}),
+  })
   refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false
   transcriptJobId='';transcriptLoading.value=false;transcriptRequest=null
   pendingAnalyzeId.value=job.id;session.message='已排队：完成全量转写 → 决策模型选择时间区间 → 裁剪拼接预览';await refresh()

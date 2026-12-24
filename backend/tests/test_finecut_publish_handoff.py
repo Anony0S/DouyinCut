@@ -37,19 +37,15 @@ def test_finecut_settings_secrets_music_library_and_publish_copy_handoff(tmp_pat
         "asr_api_key": "sk-asr-bailian-654321",
     }
     monkeypatch.setattr("app.finecut.routes.read_secret", lambda name: keyring_mem.get(name))
-    monkeypatch.setattr(
-        "app.finecut.routes.write_secret",
-        lambda name, value: keyring_mem.pop(name, None) if not value else keyring_mem.__setitem__(name, value),
-    )
     monkeypatch.setattr("app.finecut.service._read_secret", lambda name: keyring_mem.get(name))
 
     app = create_app(settings, token="local")
     client = TestClient(app, headers={"X-Session-Token": "local"})
 
-    # 1. Settings GET/PUT stores raw review API key strictly in keyring, NEVER in SQLite cache
+    # 1. Settings GET/PUT persists music directory without legacy reviewer secrets
     r0 = client.get("/api/v1/finecut/settings")
     assert r0.status_code == 200
-    assert r0.json()["has_review_api_key"] is False
+    assert r0.json()["music_dir"] == ""
 
     music_dir = tmp_path / "local_bgm"
     music_dir.mkdir()
@@ -57,53 +53,10 @@ def test_finecut_settings_secrets_music_library_and_publish_copy_handoff(tmp_pat
 
     r1 = client.put(
         "/api/v1/finecut/settings",
-        json={
-            "music_dir": str(music_dir),
-            "review_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "review_model_id": "qwen-omni-turbo",
-            "review_api_key": "sk-review-secret-987654",
-        },
+        json={"music_dir": str(music_dir)},
     )
     assert r1.status_code == 200, r1.text
-    body1 = r1.json()
-    assert body1["has_review_api_key"] is True
-    assert "987654" not in body1["review_api_key_preview"] or "*****" in body1["review_api_key_preview"]
-    assert keyring_mem["finecut_review_api_key"] == "sk-review-secret-987654"
-    # Verify SQLite cache has ZERO raw secret leak
-    raw_cached = store.cached("finecut-settings")
-    assert "sk-review-secret-987654" not in str(raw_cached)
-
-    # Reject non-whitelisted key slot at HTTP settings boundary
-    bad_slot = client.put(
-        "/api/v1/finecut/settings",
-        json={"review_api_key_slot": "oss_access_key_secret"},
-    )
-    assert bad_slot.status_code == 422
-
-    # 1b. Test independent reviewer connection endpoint (strictly mocked, zero cloud calls)
-    test_calls = []
-
-    def fake_review_test(kind, args, **kw):
-        test_calls.append((kind, args[1], args[2]["model"], args[3]))
-        return {"choices": [{"message": {"content": "OK"}}]}
-
-    monkeypatch.setattr(providers, "interruptible_network_call", fake_review_test)
-    tr = client.post(
-        "/api/v1/finecut/settings/test-review",
-        json={
-            "review_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "review_model_id": "qwen-omni-turbo",
-            "review_api_key_slot": "finecut_review_api_key",
-        },
-    )
-    assert tr.status_code == 200, tr.text
-    assert tr.json()["ok"] is True and tr.json()["model"] == "qwen-omni-turbo"
-    assert test_calls == [(
-        "model_test",
-        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-        "qwen-omni-turbo",
-        "sk-review-secret-987654",
-    )]
+    assert r1.json()["music_dir"] == str(music_dir)
 
     # 2. Local music directory scan endpoint
     scan = client.post("/api/v1/finecut/music-library/scan", json={"directory": str(music_dir)})

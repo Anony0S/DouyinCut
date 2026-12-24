@@ -66,20 +66,20 @@ class LiveProductClipBatchImportRequest(Model):
 
 def prepare_auto_roughcut_snapshot(store: Store) -> dict:
     """Validate cloud/OSS prerequisites and snapshot default roughcut settings without secrets."""
-    try:
-        config = CloudConfig.model_validate(store.get("config", "cloud")["config"])
-    except KeyError:
-        config = CloudConfig()
+    from ..ai.model_hub import resolve_cloud_config
+    from ..ai.providers import _is_loopback_base_url
+
+    config = resolve_cloud_config(store, text_role="roughcut")
 
     if not config.base_url or not config.planner_model:
-        raise AutoRoughcutConfigError("自动粗剪需要先配置文本剪辑模型的 Base URL 和模型 ID，请前往「云端设置」补全配置")
-    if not credentials.read_secret("llm_api_key"):
-        raise AutoRoughcutConfigError("自动粗剪需要先配置文本剪辑模型 API Key，请前往「云端设置」补全配置")
+        raise AutoRoughcutConfigError("自动粗剪需要先在「云端设置 → 默认模型」中配置粗剪决策模型")
+    if not _is_loopback_base_url(config.base_url) and not credentials.read_secret(config.llm_api_key_slot):
+        raise AutoRoughcutConfigError("自动粗剪需要先在「云端设置 → 模型服务商」中为粗剪模型配置 API Key")
 
     if not config.asr_base_url or not config.asr_model:
-        raise AutoRoughcutConfigError("自动粗剪需要先配置语音识别模型的 Base URL 和模型 ID，请前往「云端设置」补全配置")
-    if not credentials.read_secret("asr_api_key"):
-        raise AutoRoughcutConfigError("自动粗剪需要先配置语音识别模型 API Key，请前往「云端设置」补全配置")
+        raise AutoRoughcutConfigError("自动粗剪需要先在「云端设置 → 默认模型」中配置语音识别（ASR）模型")
+    if not _is_loopback_base_url(config.asr_base_url) and not credentials.read_secret(config.asr_api_key_slot):
+        raise AutoRoughcutConfigError("自动粗剪需要先在「云端设置 → 模型服务商」中为语音识别模型配置 API Key")
 
     if not config.oss_endpoint or not config.oss_bucket:
         raise AutoRoughcutConfigError("自动粗剪需要先配置 OSS Endpoint 和 Bucket，请前往「云端设置」补全配置")

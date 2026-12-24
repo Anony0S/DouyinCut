@@ -493,9 +493,6 @@ class LiveBatchImportTests(unittest.TestCase):
             headers=self.headers,
             json={
                 "music_dir": "",
-                "review_base_url": "",
-                "review_model_id": "",
-                "review_api_key_slot": "",
                 "default_target_duration": 45,
                 "default_count": 2,
                 "default_music": "pulse",

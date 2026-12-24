@@ -225,6 +225,31 @@ class RoughcutTests(unittest.TestCase):
                 self.assertEqual(result.model_dump(), expected)
                 network.assert_called_once()
 
+    def test_extract_top_level_json_objects_strips_trailing_commas_and_preserves_strings(self):
+        from app.ai.roughcut import _extract_top_level_json_objects
+
+        trailing_only = '{"clips": [{"start_index": 2, "end_index": 2,}, {"start_index": 0, "end_index": 0,},],}'
+        objs = _extract_top_level_json_objects(trailing_only)
+        self.assertEqual(len(objs), 1)
+        self.assertEqual(objs[0][1], {'clips': [{'start_index': 2, 'end_index': 2}, {'start_index': 0, 'end_index': 0}]})
+
+        escaped_quotes_with_string_commas = r'{"caption": "主播说\"真显瘦\", } 和 , ] 都保留", "items": [1, 2,],}'
+        objs_escaped = _extract_top_level_json_objects(escaped_quotes_with_string_commas)
+        self.assertEqual(len(objs_escaped), 1)
+        self.assertEqual(objs_escaped[0][1], {'caption': '主播说"真显瘦", } 和 , ] 都保留', 'items': [1, 2]})
+
+        combined = '{"caption": "主播说"真显瘦"版型，保留, } 和 , ]", "items": [1, 2,],}'
+        objs2 = _extract_top_level_json_objects(combined)
+        self.assertEqual(len(objs2), 1)
+        self.assertEqual(objs2[0][1], {'caption': '主播说"真显瘦"版型，保留, } 和 , ]', 'items': [1, 2]})
+
+        response = {'choices': [{'finish_reason': 'stop', 'message': {'content': trailing_only}}]}
+        with patch('app.ai.roughcut.model_api_key', return_value='mock-key'), \
+                patch('app.ai.roughcut.cloud_json', return_value=response):
+            result = select_intervals(self.sentences, RoughcutRequest(product_name='test'),
+                                      self.config, self.asset.duration_us)
+        self.assertEqual(result.model_dump(), self.selection.model_dump())
+
     def test_planner_rejects_ambiguous_json_blocks_and_string_indexes(self):
         block = f'```json\n{indexed_clips((0, 0))}\n```'
         bare = indexed_clips((0, 0))

@@ -19,7 +19,7 @@ from typing import Callable, Literal
 from . import skills as fc_skills
 from . import vision
 from .media import fingerprint
-from .protocol import Cover, Cut, Shot, TimedCaption, _normalize_hashtags
+from .protocol import Cover, Cut, Scene, Shot, SubShot, TimedCaption, _normalize_hashtags
 
 ToolKind = Literal["inspect", "action"]
 
@@ -99,6 +99,9 @@ class DraftSession:
     full_recomposed: bool = False
     loaded_skills: list[str] = field(default_factory=list)
     actions_taken: list[str] = field(default_factory=list)
+    failed_actions: list[str] = field(default_factory=list)
+    last_error_details: dict | None = None
+    recompose_attempts: int = 0
     full_recompose_question: str = ""
 
     def any_mutation(self) -> bool:
@@ -287,6 +290,95 @@ STATIC_TOOL_SPECS: tuple[ToolSpec, ...] = (
         },
     ),
     ToolSpec(
+        name="edit_scene_visuals",
+        label="替换分镜画面",
+        kind="action",
+        description=(
+            "轻量替换或微调一个或多个分镜的实拍画面、画中画（pip）小窗、分屏面板、段内补镜 sub_shots、"
+            "布局（layout）或构图参数（focus_x/focus_y/zoom/push_in/clean_boxes），"
+            "严格保留原分镜口播、时长、字幕与其余分镜不变（未改动分镜复用渲染缓存，无需整片重剪）。"
+            "建议先用 browse_contact_sheet 或 inspect_action_strip 核实候选毫秒起点后再调用。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "scene_index": {"type": "integer", "minimum": 1, "description": "分镜序号（从 1 开始）"},
+                            "layout": {
+                                "type": "string",
+                                "enum": ["single", "split_2", "split_3", "editorial_card", "pip"],
+                                "description": "可选：切换该镜布局（切换时请同步提供匹配数量的 panels）",
+                            },
+                            "panel_updates": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 3,
+                                "description": "按 0-based panel_index 精准修改单个或多个画面（如 pip 中 panel_index=1 为画中画小窗），未提供的字段沿用原值",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "panel_index": {"type": "integer", "minimum": 0, "maximum": 2, "description": "画面槽位（0 为主画面，pip 中 1 为画中画小窗）"},
+                                        "source": {"type": "integer", "minimum": 0, "description": "素材编号（省略沿用原值）"},
+                                        "start": {"type": "integer", "minimum": 0, "description": "新的素材起始毫秒（须保证 start + 分镜时长 不越界）"},
+                                        "focus_x": {"type": "number", "minimum": 0, "maximum": 100},
+                                        "focus_y": {"type": "number", "minimum": 0, "maximum": 100},
+                                        "zoom": {"type": "number", "minimum": 1.0, "maximum": 2.4},
+                                        "push_in": {"type": "number", "minimum": -0.20, "maximum": 0.35},
+                                        "tag": {"type": ["string", "null"]},
+                                        "clean_boxes": {"type": "array", "maxItems": 4, "items": {"type": "object"}},
+                                    },
+                                    "required": ["panel_index"],
+                                },
+                            },
+                            "panels": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 3,
+                                "description": "可选：整组替换该镜 panels（与 panel_updates 二选一，切换布局时使用）",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "source": {"type": "integer", "minimum": 0},
+                                        "start": {"type": "integer", "minimum": 0},
+                                        "focus_x": {"type": "number", "minimum": 0, "maximum": 100},
+                                        "focus_y": {"type": "number", "minimum": 0, "maximum": 100},
+                                        "zoom": {"type": "number", "minimum": 1.0, "maximum": 2.4},
+                                        "push_in": {"type": "number", "minimum": -0.20, "maximum": 0.35},
+                                        "tag": {"type": ["string", "null"]},
+                                        "clean_boxes": {"type": "array", "maxItems": 4, "items": {"type": "object"}},
+                                    },
+                                    "required": ["source", "start"],
+                                },
+                            },
+                            "sub_shots": {
+                                "type": "array",
+                                "maxItems": 6,
+                                "description": "可选：仅 single 布局可用，替换段内补镜列表（传 [] 可清空）",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "offset_ms": {"type": "integer", "minimum": 0},
+                                        "shot": {"type": "object"},
+                                    },
+                                    "required": ["offset_ms", "shot"],
+                                },
+                            },
+                            "editorial_title": {"type": ["string", "null"], "description": "可选：editorial_card 对照卡标题"},
+                        },
+                        "required": ["scene_index"],
+                    },
+                },
+            },
+            "required": ["edits"],
+        },
+    ),
+    ToolSpec(
         name="change_music",
         label="切换配乐",
         kind="action",
@@ -304,8 +396,8 @@ STATIC_TOOL_SPECS: tuple[ToolSpec, ...] = (
         label="重剪整片",
         kind="action",
         description=(
-            "当用户要求调整成片结构、增删/重排分镜、改变目标时长、更换剪辑风格流派或替换画面镜头时调用。"
-            "会自动按需加载完整素材分析并重新编排整片分镜方案。"
+            "仅当用户要求调整整片结构、增删/重排分镜、改变口播选句或目标时长、或更换整片剪辑风格流派时调用。"
+            "若仅需替换或微调个别分镜的画面、画中画、分屏、补镜或构图，请优先使用 edit_scene_visuals 而非本工具。"
         ),
         parameters={
             "type": "object",
@@ -339,13 +431,25 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
 
     def _register(name: str, handler: Callable[[dict], dict]) -> None:
         base = _spec_by_name(name)
+        wrapped = handler
+        if draft is not None and base.kind == "action":
+            def _action_wrapper(args: dict, _fn=handler, _name=base.name) -> dict:
+                try:
+                    return _fn(args)
+                except Exception as exc:
+                    draft.failed_actions.append(f"{_name}: {exc}")
+                    details = getattr(exc, "details", None)
+                    if isinstance(details, dict):
+                        draft.last_error_details = details
+                    raise
+            wrapped = _action_wrapper
         registry.register(ToolSpec(
             name=base.name,
             label=base.label,
             kind=base.kind,
             description=base.description,
             parameters=base.parameters,
-            handler=handler,
+            handler=wrapped,
         ))
 
     # --- Inspect Tools (read-only) ---
@@ -631,6 +735,100 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
             "images": [],
         }
 
+    def handle_edit_scene_visuals(args: dict) -> dict:
+        edits = args.get("edits")
+        if not isinstance(edits, list) or not edits:
+            raise ValueError("edits 必须是非空数组")
+        total = len(draft.cut.scenes)
+        touched: list[int] = []
+        updated_summaries: list[dict] = []
+        next_scenes = [sc.model_copy(deep=True) for sc in draft.cut.scenes]
+        for item in edits:
+            if not isinstance(item, dict):
+                raise ValueError("edits 每项必须是对象")
+            idx = int(item["scene_index"]) - 1
+            if not (0 <= idx < total):
+                raise ValueError(f"分镜序号 {idx + 1} 超出范围（共 {total} 镜）")
+            if not any(k in item for k in ("layout", "panel_updates", "panels", "sub_shots", "editorial_title")):
+                raise ValueError(f"分镜 #{idx + 1} 至少需要提供 panel_updates、panels、sub_shots、layout 或 editorial_title 之一")
+            scene_data = next_scenes[idx].model_dump()
+            if "layout" in item and item["layout"] is not None:
+                scene_data["layout"] = str(item["layout"]).strip()
+                if scene_data["layout"] != "single" and "sub_shots" not in item:
+                    scene_data["sub_shots"] = []
+            if "panels" in item and item["panels"] is not None:
+                if not isinstance(item["panels"], list) or not item["panels"]:
+                    raise ValueError(f"分镜 #{idx + 1} 的 panels 必须是非空数组")
+                scene_data["panels"] = [Shot.model_validate(p).model_dump() for p in item["panels"]]
+            elif "panel_updates" in item and item["panel_updates"] is not None:
+                updates = item["panel_updates"]
+                if not isinstance(updates, list) or not updates:
+                    raise ValueError(f"分镜 #{idx + 1} 的 panel_updates 必须是非空数组")
+                cur_panels = [dict(p) for p in scene_data["panels"]]
+                for upd in updates:
+                    if not isinstance(upd, dict) or "panel_index" not in upd:
+                        raise ValueError(f"分镜 #{idx + 1} 的 panel_updates 每项必须包含 panel_index")
+                    p_idx = int(upd["panel_index"])
+                    if not (0 <= p_idx < len(cur_panels)):
+                        raise ValueError(
+                            f"分镜 #{idx + 1} 的 panel_index={p_idx} 超出范围（当前共 {len(cur_panels)} 个画面槽位）"
+                        )
+                    merged = dict(cur_panels[p_idx])
+                    for field_name in ("source", "start", "focus_x", "focus_y", "zoom", "push_in", "tag", "clean_boxes"):
+                        if field_name in upd:
+                            merged[field_name] = upd[field_name]
+                    cur_panels[p_idx] = Shot.model_validate(merged).model_dump()
+                scene_data["panels"] = cur_panels
+            if "sub_shots" in item and item["sub_shots"] is not None:
+                if not isinstance(item["sub_shots"], list):
+                    raise ValueError(f"分镜 #{idx + 1} 的 sub_shots 必须是数组")
+                scene_data["sub_shots"] = [SubShot.model_validate(s).model_dump() for s in item["sub_shots"]]
+            if "editorial_title" in item:
+                raw_title = item["editorial_title"]
+                scene_data["editorial_title"] = (
+                    str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
+                )
+            validated = Scene.model_validate(scene_data)
+            for p_idx, shot in enumerate(validated.panels):
+                scope = prod.allowed.get(shot.source)
+                if not scope or not (scope.start <= shot.start and shot.start + validated.duration <= scope.end):
+                    bounds = f"{scope.start}..{scope.end}ms" if scope else "未授权"
+                    raise ValueError(
+                        f"分镜 #{idx + 1} 画面槽位 {p_idx} 越界或剩余时长不足"
+                        f"（source={shot.source}, {shot.start}..{shot.start + validated.duration}ms，允许 {bounds}）"
+                    )
+            for s_idx, sub in enumerate(validated.sub_shots):
+                if not (0 <= sub.offset_ms < validated.duration):
+                    raise ValueError(
+                        f"分镜 #{idx + 1} 补镜 {s_idx} offset_ms={sub.offset_ms} 超出分镜时长 {validated.duration}ms"
+                    )
+                next_off = validated.sub_shots[s_idx + 1].offset_ms if s_idx + 1 < len(validated.sub_shots) else validated.duration
+                slice_dur = max(34, next_off - sub.offset_ms)
+                prod._require_allowed_range(sub.shot.source, sub.shot.start, sub.shot.start + slice_dur)
+            next_scenes[idx] = validated
+            touched.append(idx + 1)
+            updated_summaries.append({
+                "scene_index": idx + 1,
+                "layout": validated.layout,
+                "duration_ms": validated.duration,
+                "panels": [
+                    {"panel_index": p_i, "source": p.source, "start": p.start, "zoom": p.zoom}
+                    for p_i, p in enumerate(validated.panels)
+                ],
+            })
+        draft.cut.scenes = next_scenes
+        draft.cut = Cut.model_validate(draft.cut.model_dump())
+        draft.scenes_changed = True
+        nums = "、".join(f"#{n}" for n in sorted(set(touched)))
+        note = f"替换分镜画面（第 {nums} 镜）"
+        draft.actions_taken.append(note)
+        return {
+            "ok": True,
+            "summary": note,
+            "result": {"edited_scenes": sorted(set(touched)), "scenes": updated_summaries},
+            "images": [],
+        }
+
     def handle_change_music(args: dict) -> dict:
         music = str(args.get("music") or "").strip()
         if music not in ("pulse", "breeze", "none"):
@@ -650,6 +848,9 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
         instruction = str(args.get("instruction") or "").strip()
         if not instruction:
             raise ValueError("instruction 不能为空")
+        if draft.recompose_attempts >= 1:
+            raise ValueError("本轮已尝试整片重剪且未成功，已停止重复重试；请结束当前轮次并如实汇报原因")
+        draft.recompose_attempts += 1
         skill_id = str(args.get("editing_skill_id") or "").strip().lower()
         if skill_id:
             skill = fc_skills.get_skill(skill_id, prod.settings.data_dir)
@@ -693,6 +894,7 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
     _register("redraw_cover_backdrop", handle_redraw_cover_backdrop)
     _register("update_publish_copy", handle_update_publish_copy)
     _register("edit_scene_subtitles", handle_edit_scene_subtitles)
+    _register("edit_scene_visuals", handle_edit_scene_visuals)
     _register("change_music", handle_change_music)
     _register("recompose_full_cut", handle_recompose_full_cut)
 

@@ -11,11 +11,19 @@ import {
   type LibraryTrack,
 } from '../../services/finecut'
 import LiveIcon from '../live/LiveIcon.vue'
+import ModelSelectMenu from '../models/ModelSelectMenu.vue'
+import {
+  effectiveRoleBinding,
+  resolveBindingDisplay,
+  type ModelBinding,
+  type ModelHubState,
+} from '../../services/models'
 
 const props = defineProps<{
   brief: Brief
   busy: boolean
   cloud?: CloudConfig | null
+  modelHub?: ModelHubState | null
   settingsState: FinecutSettings
   libraryTracks: LibraryTrack[]
   libraryScanning: boolean
@@ -26,13 +34,43 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-cloud-settings': []
+  'open-model-providers': []
   'select-track': [track: LibraryTrack]
   'rescan-library': []
 }>()
 
+const selectedModelOverride = computed<ModelBinding | null>({
+  get() {
+    if (props.brief.provider_id && props.brief.model_id) {
+      return { provider_id: props.brief.provider_id, model_id: props.brief.model_id }
+    }
+    return null
+  },
+  set(val) {
+    props.brief.provider_id = val?.provider_id || ''
+    props.brief.model_id = val?.model_id || ''
+  },
+})
+
+const defaultFinecutDisplay = computed(() => {
+  const binding = effectiveRoleBinding(props.modelHub || null, 'finecut')
+  return resolveBindingDisplay(props.modelHub || null, binding)
+})
+
+const defaultModelChipLabel = computed(() =>
+  defaultFinecutDisplay.value
+    ? defaultFinecutDisplay.value.modelLabel
+    : props.cloud?.planner_model || '默认模型',
+)
+
+const defaultModelSubLabel = computed(() =>
+  defaultFinecutDisplay.value
+    ? `默认：${defaultFinecutDisplay.value.providerName} · ${defaultFinecutDisplay.value.modelLabel}`
+    : '使用「默认模型」设置中的精剪模型',
+)
+
 type PopoverKind = 'target' | 'count' | 'music' | 'skills'
 const TARGET_PRESETS = [30, 45, 60, 90, 120] as const
-const TOLERANCE_PRESETS = [5, 10, 15, 20] as const
 const MUSIC_SHORT: Record<string, string> = {
   auto: '自动配乐',
   pulse: '轻快',
@@ -187,11 +225,11 @@ onUnmounted(() => {
       :aria-expanded="activePopover === 'target'"
       aria-controls="finecut-param-popover"
       :disabled="busy"
-      title="目标时长与允许偏差"
+      title="建议时长"
       @click="togglePopover('target')"
     >
       <LiveIcon name="clock" />
-      <strong class="tabular-nums">{{ brief.target_duration }}s ±{{ brief.duration_tolerance ?? 15 }}s</strong>
+      <strong class="tabular-nums">约 {{ brief.target_duration }}s</strong>
       <span class="param-chip-caret" aria-hidden="true">▾</span>
     </button>
 
@@ -246,6 +284,19 @@ onUnmounted(() => {
       <span class="param-chip-caret" aria-hidden="true">▾</span>
     </button>
 
+    <ModelSelectMenu
+      v-model="selectedModelOverride"
+      :hub="modelHub || null"
+      capability="vision"
+      variant="chip"
+      chip-label="模型"
+      allow-null
+      :null-label="defaultModelChipLabel"
+      :null-sub-label="defaultModelSubLabel"
+      :disabled="busy"
+      @manage-providers="closePopover(); emit('open-model-providers')"
+    />
+
     <button
       type="button"
       class="param-chip fc-chip-compact"
@@ -269,7 +320,7 @@ onUnmounted(() => {
     >
       <div class="param-popover-body" :class="{ hidden: activePopover !== 'target' }">
         <div class="flex items-center justify-between gap-2">
-          <label for="fc-target-duration" class="m-0! text-xs font-semibold text-base-content">目标时长</label>
+          <label for="fc-target-duration" class="m-0! text-xs font-semibold text-base-content">建议时长</label>
           <output for="fc-target-duration" class="text-xs font-semibold tabular-nums text-primary">
             约 {{ brief.target_duration }} 秒
           </output>
@@ -296,42 +347,10 @@ onUnmounted(() => {
           max="120"
           step="15"
           :disabled="busy"
-          :aria-valuetext="`目标时长约 ${brief.target_duration} 秒`"
+          :aria-valuetext="`建议时长约 ${brief.target_duration} 秒`"
         />
-        <div class="mt-3 border-t border-base-content/10 pt-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <label for="fc-duration-tolerance" class="m-0! text-xs font-semibold text-base-content">允许偏差</label>
-            <output for="fc-duration-tolerance" class="text-xs font-semibold tabular-nums text-primary">
-              ± {{ brief.duration_tolerance ?? 15 }} 秒
-            </output>
-          </div>
-          <div class="mt-2 flex flex-wrap gap-1">
-            <button
-              v-for="sec in TOLERANCE_PRESETS"
-              :key="sec"
-              type="button"
-              class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
-              :class="(brief.duration_tolerance ?? 15) === sec ? 'btn-primary' : 'btn-ghost'"
-              :disabled="busy"
-              @click="brief.duration_tolerance = sec"
-            >
-              ±{{ sec }}s
-            </button>
-          </div>
-          <input
-            id="fc-duration-tolerance"
-            v-model.number="brief.duration_tolerance"
-            class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]"
-            type="range"
-            min="0"
-            max="30"
-            step="1"
-            :disabled="busy"
-            :aria-valuetext="`允许偏差 ${brief.duration_tolerance ?? 15} 秒`"
-          />
-        </div>
         <p class="mt-2 mb-0 text-[11px] leading-relaxed text-base-content/65">
-          优先控制在 {{ Math.max(10, brief.target_duration - (brief.duration_tolerance ?? 15)) }}～{{ Math.min(180, brief.target_duration + (brief.duration_tolerance ?? 15)) }} 秒，最长不超过 {{ Math.min(180, brief.target_duration + (brief.duration_tolerance ?? 15)) }} 秒；素材不足会自然缩短。
+          仅作节奏参考，优先保证口播与卖点完整自然（单片最长不超过 180 秒）；素材不足会自然缩短。
         </p>
       </div>
 

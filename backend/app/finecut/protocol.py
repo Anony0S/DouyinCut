@@ -116,11 +116,13 @@ class Request(Model):
     music: Literal["auto", "pulse", "breeze", "none", "import", "library", "keep"] = "auto"
     track: str = ""
     music_dir: str = Field(default="", max_length=500)
-    # Cross-provider reviewer connection: base URL + model + keyring slot name (never raw secrets).
+    # Optional per-run model override (provider_id + model_id from Model Hub).
+    provider_id: str = Field(default="", max_length=48)
+    model_id: str = Field(default="", max_length=120)
+    # Legacy reviewer fields kept optional on Request for historical job replay compatibility.
     review_base_url: str = Field(default="", max_length=500)
     review_model_id: str = Field(default="", max_length=100)
     review_api_key_slot: str = Field(default="", max_length=64)
-    model_id: str = Field(default="", max_length=100)
     session: str = ""
     base: str = ""
     target: Literal["all", "agent", "position", "cover", "cover_redraw", "subtitle", "music", "review"] = "all"
@@ -139,7 +141,7 @@ class Request(Model):
             return _normalize_review_base_url(value)
         return value
 
-    @field_validator("review_model_id", "model_id", "music_dir", mode="before")
+    @field_validator("review_model_id", "provider_id", "model_id", "music_dir", mode="before")
     @classmethod
     def _strip_optional(cls, value):
         if value is None:
@@ -811,14 +813,7 @@ def validate(cut, allowed, transcripts, request):
     cut = resolve_cut(cut, transcripts)
     total = length(cut)
     if total > 180000:
-        raise ValueError(f"本次作品总时长 {total}ms 超出 180 秒处理范围")
-    if request.target == "all":
-        target_s = max(15, min(150, int(getattr(request, "target_duration", 60) or 60)))
-        tol_raw = getattr(request, "duration_tolerance", 15)
-        tol_s = max(0, min(30, 15 if tol_raw is None else int(tol_raw)))
-        max_ms = min(180000, (target_s + tol_s) * 1000)
-        if total > max_ms and not getattr(request, "allow_duration_overflow", False):
-            raise DurationOverflowError(total, max_ms, target_s, tol_s)
+        raise ValueError(f"本次作品总时长 {total / 1000:.1f} 秒，超出 180 秒安全上限，请精简分镜")
     if request.music not in ("auto", "keep"):
         cut.music = request.music
     if cut.music in ("import", "library") and not request.track:

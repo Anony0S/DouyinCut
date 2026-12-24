@@ -4,20 +4,25 @@ import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useProjectsStore } from '../stores/projects'
 import { cloudApi } from '../services/cloud'
+import {
+  effectiveRoleBinding,
+  modelsApi,
+  resolveBindingDisplay,
+  type ModelHubState,
+} from '../services/models'
 import { jobsApi } from '../services/jobs'
 import { getCachedWorkspaceLayout, preloadWorkspaceLayout, workspaceLayoutApi } from '../services/layout'
 import { projectsApi } from '../services/projects'
 import { writeClipboard } from '../clipboard'
 import type { CloudConfig, VideoProject } from '../api'
 import LiveIcon from '../components/live/LiveIcon.vue'
-import JobErrorDetails from '../components/JobErrorDetails.vue'
 import SelectionSlider from '../components/SelectionSlider.vue'
 import WorkspaceSplit from '../components/WorkspaceSplit.vue'
 import FinecutActionModals, { type HandoffSnapshot } from '../components/finecut/FinecutActionModals.vue'
 import FinecutAuxPickerModal from '../components/finecut/FinecutAuxPickerModal.vue'
 import FinecutBriefParams from '../components/finecut/FinecutBriefParams.vue'
+import FinecutJobFeedbackCard from '../components/finecut/FinecutJobFeedbackCard.vue'
 import FinecutProcessMessage from '../components/finecut/FinecutProcessMessage.vue'
-import FinecutTracePanel from '../components/finecut/FinecutTracePanel.vue'
 import {
   activeSceneAt,
   blank,
@@ -99,54 +104,48 @@ const search = ref('')
 const page = ref(1)
 const pages = ref(1)
 const cloud = ref<CloudConfig | null>(null)
+const modelHub = ref<ModelHubState | null>(null)
+
+const effectiveFinecutModelLabel = computed(() => {
+  if (brief.value.provider_id && brief.value.model_id) {
+    const info = resolveBindingDisplay(modelHub.value, {
+      provider_id: brief.value.provider_id,
+      model_id: brief.value.model_id,
+    })
+    return info ? `${info.providerName} · ${info.modelLabel}` : brief.value.model_id
+  }
+  if (brief.value.model_id) return brief.value.model_id
+  const binding = effectiveRoleBinding(modelHub.value, 'finecut')
+  const info = resolveBindingDisplay(modelHub.value, binding)
+  if (info) return `${info.providerName} · ${info.modelLabel}`
+  return cloud.value?.planner_model || '默认模型'
+})
+
+async function refreshModelHub() {
+  try {
+    modelHub.value = await modelsApi.load()
+  } catch {
+    // Keep existing modelHub snapshot on transient errors.
+  }
+}
+
+watch(() => session.settingsModalOpen, (open, wasOpen) => {
+  if (wasOpen && !open) {
+    void refreshModelHub()
+    void loadSettings()
+  }
+})
 const detail = ref<Detail | null>(null)
 const recentSessions = ref<Session[]>([])
 const recentPopoverOpen = ref(false)
 const recentCardRef = ref<HTMLElement | null>(null)
-let recentHoverTimer: number | undefined
 
-function clearRecentHoverTimer() {
-  if (recentHoverTimer !== undefined) {
-    window.clearTimeout(recentHoverTimer)
-    recentHoverTimer = undefined
-  }
-}
-
-function openRecentHover(immediate = false) {
-  clearRecentHoverTimer()
-  if (recentPopoverOpen.value) return
-  if (immediate || typeof window === 'undefined') {
-    recentPopoverOpen.value = true
-    return
-  }
-  recentHoverTimer = window.setTimeout(() => {
-    recentHoverTimer = undefined
-    recentPopoverOpen.value = true
-  }, 40)
-}
-
-function scheduleCloseRecentHover() {
-  clearRecentHoverTimer()
-  if (!recentPopoverOpen.value) return
-  if (typeof window === 'undefined') {
-    recentPopoverOpen.value = false
-    return
-  }
-  recentHoverTimer = window.setTimeout(() => {
-    recentHoverTimer = undefined
-    recentPopoverOpen.value = false
-  }, 170)
+function toggleRecentPopover() {
+  recentPopoverOpen.value = !recentPopoverOpen.value
 }
 
 function closeRecentPopover() {
-  clearRecentHoverTimer()
   recentPopoverOpen.value = false
-}
-
-function onRecentFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null
-  if (next && recentCardRef.value?.contains(next)) return
-  closeRecentPopover()
 }
 
 const recentFive = computed(() =>
@@ -255,11 +254,6 @@ async function checkSource(src: Source) {
 const settingsState = ref<FinecutSettings>({
   music_dir: '',
   export_dir: '',
-  review_base_url: '',
-  review_model_id: '',
-  review_api_key_slot: '',
-  has_review_api_key: false,
-  review_api_key_preview: '',
 })
 const exporting = ref(false)
 const exportModalOpen = ref(false)
@@ -271,8 +265,7 @@ const libraryScannedDir = ref('')
 const libraryScanning = ref(false)
 const libraryError = ref('')
 
-// Agent tool trace auto-collapse & copy feedback
-const tracesOpen = ref(false)
+// Copy feedback & version hover tip
 const copiedKind = ref<'' | 'title' | 'body' | 'all'>('')
 let copiedTimer: number | undefined
 const composerFlash = ref(false)
@@ -471,12 +464,6 @@ const singleColStyle = computed(() => ({
   '--fc-single-width': `${Math.round(isSplit.value ? effectiveSingleWidth.value : (singleWidth.value ?? SINGLE_WIDTH_DEFAULT))}px`,
 }))
 
-const floatOverlapsSingle = computed(() => {
-  if (!showFloatProgress.value) return false
-  if (singleBodyWidth.value <= 0) return false
-  return (singleBodyWidth.value - effectiveSingleWidth.value) / 2 < 276
-})
-
 const recentOverlapsTop = computed(() => {
   if (stageMode.value === 'empty') return false
   if (isSplit.value) return true
@@ -672,15 +659,37 @@ const runningJob = computed<Run | null>(() =>
   detail.value?.jobs.find((j) => ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(j.state)) || null,
 )
 const activeJob = computed<Run | null>(() => runningJob.value || latestJob.value)
-const activeState = computed(() => displayState(activeJob.value?.state || '', Boolean(activeJob.value?.history.question)))
+const activeFailedToolTrace = computed(() => {
+  const job = activeJob.value
+  if (!job) return null
+  const traces = job.history.tool_traces || []
+  for (let i = traces.length - 1; i >= 0; i -= 1) {
+    if (traces[i]?.ok === false) return traces[i]
+  }
+  return null
+})
+const activeJobProducedVersion = computed(() => {
+  const job = activeJob.value
+  if (!job) return false
+  return Boolean(detail.value?.versions.some((v) => v.job === job.id))
+})
+const activeQuestionIsToolFailure = computed(() => {
+  const job = activeJob.value
+  if (!job || job.error || !job.history.question) return false
+  return !activeJobProducedVersion.value && Boolean(activeFailedToolTrace.value)
+})
+const activeState = computed(() => {
+  if (activeQuestionIsToolFailure.value) return 'failed'
+  return displayState(activeJob.value?.state || '', Boolean(activeJob.value?.history.question))
+})
 const sessionLocked = computed(() => Boolean(activeSessionId.value))
 
 function jobForVersion(ver: Version): Run | null {
   return detail.value?.jobs.find((j) => j.id === ver.job) || null
 }
 
-const pendingRevisionJob = computed<Run | null>(() => {
-  const job = runningJob.value
+const trailingRevisionJob = computed<Run | null>(() => {
+  const job = activeJob.value
   if (!job || !currentWork.value) return null
   if (currentWork.value.items.some((v) => v.job === job.id)) return null
   return job
@@ -743,26 +752,11 @@ const revisionMusicSummary = computed(() => {
   return short[m] || m
 })
 
-const toolTraces = computed(() => activeJob.value?.history.tool_traces || [])
 const currentPublishTitle = computed(() => publishTitleOf(current.value?.cut))
 const currentPublishBodyAndTags = computed(() => formatPublishBodyAndTags(current.value?.cut))
 const currentPublishFullCopy = computed(() => formatPublishFullCopy(current.value?.cut))
 const selectedLibraryTrack = computed(() =>
   libraryTracks.value.find((t) => t.id === (revising.value ? activeDraft.value.track : brief.value.track)) || null,
-)
-
-watch(
-  [() => activeJob.value?.id, () => Boolean(runningJob.value), () => activeState.value, () => Boolean(current.value)],
-  ([, isRunning, state, hasCurrent]) => {
-    if (isRunning) {
-      tracesOpen.value = true
-    } else if (state === 'succeeded' || state === 'completed' || hasCurrent) {
-      tracesOpen.value = false
-    } else {
-      tracesOpen.value = true
-    }
-  },
-  { immediate: true },
 )
 
 const canUnlockActiveJob = computed(
@@ -825,27 +819,26 @@ const stageMode = computed<'empty' | 'prepare' | 'progress' | 'review'>(() => {
   return 'empty'
 })
 
-const isSplit = computed(() => panelOpen.value && stageMode.value !== 'empty')
+const isSplit = computed(() => panelOpen.value && (stageMode.value === 'prepare' || stageMode.value === 'review'))
 // Freeze the right card's stage while it slides out on collapse (e.g. clicking "另做一条")
 // so the exiting card never flashes into another stage or remounts a <video> mid-animation.
-const rightStageMode = ref<'empty' | 'prepare' | 'progress' | 'review'>('empty')
+const rightStageMode = ref<'empty' | 'prepare' | 'review'>('empty')
 watch(
   [isSplit, stageMode],
   ([split, mode]) => {
-    if (split) rightStageMode.value = mode
+    if (split && (mode === 'prepare' || mode === 'review')) rightStageMode.value = mode
   },
   { immediate: true },
 )
 
 const panelCollapseKey = computed(() => {
   if (stageMode.value === 'review' && current.value) return `review:${current.value.id}`
-  if (stageMode.value === 'progress' && activeJob.value) return `progress:${activeJob.value.id}:${activeState.value}`
   if (stageMode.value === 'prepare' && selectedSource.value) return `prepare:${selectedSource.value.id}`
   return ''
 })
 
 function openDetailPanel() {
-  if (stageMode.value === 'empty') return
+  if (stageMode.value !== 'prepare' && stageMode.value !== 'review') return
   userCollapsedKey.value = ''
   panelOpen.value = true
 }
@@ -902,32 +895,22 @@ const agentReplySummary = computed(() => {
   if (activeState.value === 'paused') return '点击恢复后将继续从当前阶段编排剪辑。'
   if (activeState.value === 'cancelled') return '已完成的作品会保留，你可以随时重新创作。'
   if (latestEventLabel.value) return latestEventLabel.value
-  return '正在准备云端分析与看片，可随时在右上角展开完整进度。'
+  return '正在准备云端分析与看片，进度与工具调用会实时更新在下方。'
 })
 
 const activeSessionSources = computed<Source[]>(() =>
   brief.value.sources.length ? brief.value.sources : (activeJob.value?.request.sources || []),
 )
 
-const showFloatProgress = computed(
-  () => !isSplit.value && Boolean(activeJob.value) && (stageMode.value === 'progress' || Boolean(runningJob.value)),
-)
-
 watch(
   [stageMode, () => activeJob.value?.id, activeState, () => current.value?.id],
-  ([mode, , st]) => {
-    if (mode === 'empty') {
-      panelOpen.value = false
+  ([mode]) => {
+    if (mode !== 'review') {
+      if (mode === 'empty' || mode === 'progress') panelOpen.value = false
       return
     }
     const sig = panelCollapseKey.value
-    if (mode === 'review') {
-      if (userCollapsedKey.value !== sig) panelOpen.value = true
-    } else if (mode === 'progress') {
-      if (['needs_confirmation', 'failed', 'cancelled'].includes(st) && userCollapsedKey.value !== sig) {
-        panelOpen.value = true
-      }
-    }
+    if (userCollapsedKey.value !== sig) panelOpen.value = true
   },
   { immediate: true },
 )
@@ -1142,9 +1125,6 @@ const availableSkills = ref<FinecutSkill[]>([])
 
 function applySavedSettingsToBrief(target: Brief, saved: FinecutSettings) {
   if (!target.music_dir && saved.music_dir) target.music_dir = saved.music_dir
-  if (!target.review_base_url && saved.review_base_url) target.review_base_url = saved.review_base_url
-  if (!target.review_model_id && saved.review_model_id) target.review_model_id = saved.review_model_id
-  if (!target.review_api_key_slot && saved.review_api_key_slot) target.review_api_key_slot = saved.review_api_key_slot
   if ((!target.skills || !target.skills.length) && saved.default_skills?.length) {
     target.skills = [...saved.default_skills]
   }
@@ -1273,10 +1253,8 @@ async function openSession(id: string, preferredVersion?: string) {
       brief.value = {
         ...blank(),
         instructions: !works.value.length ? latest.request.instructions : '',
+        provider_id: latest.request.provider_id || '',
         model_id: latest.request.model_id || '',
-        review_base_url: latest.request.review_base_url || settingsState.value.review_base_url,
-        review_model_id: latest.request.review_model_id || settingsState.value.review_model_id,
-        review_api_key_slot: latest.request.review_api_key_slot || settingsState.value.review_api_key_slot,
         music_dir: latest.request.music_dir || settingsState.value.music_dir,
         count: latest.request.count,
         target_duration: latest.request.target_duration || 60,
@@ -1374,10 +1352,8 @@ function startExtraWork() {
     sources: req.sources.map((s) => ({ ...s, confirmed: true })),
     session: req.session,
     instructions: continuing ? req.instructions : '',
+    provider_id: continuing ? req.provider_id || '' : '',
     model_id: continuing ? req.model_id : '',
-    review_base_url: continuing ? req.review_base_url || settingsState.value.review_base_url : settingsState.value.review_base_url,
-    review_model_id: continuing ? req.review_model_id || settingsState.value.review_model_id : settingsState.value.review_model_id,
-    review_api_key_slot: continuing ? req.review_api_key_slot || settingsState.value.review_api_key_slot : settingsState.value.review_api_key_slot,
     music_dir: req.music_dir || settingsState.value.music_dir,
     count: continuing ? req.count : 1,
     target_duration: req.target_duration || 60,
@@ -1494,20 +1470,12 @@ function buildCreateBrief(): Brief | null {
     session.report('请先在配乐菜单中选择一首本地音乐目录曲目（目录可在云端设置配置）')
     return null
   }
-  const effectiveReviewUrl = (brief.value.review_base_url || settingsState.value.review_base_url || '').trim()
-  const effectiveReviewModel = (brief.value.review_model_id || settingsState.value.review_model_id || '').trim()
-  const effectiveReviewSlot = effectiveReviewUrl
-    ? (brief.value.review_api_key_slot || settingsState.value.review_api_key_slot || '').trim()
-    : ''
   return {
     ...brief.value,
     product: brief.value.product.trim(),
     facts: brief.value.facts.trim(),
     instructions: brief.value.instructions.trim(),
     music_dir: effectiveMusicDir,
-    review_base_url: effectiveReviewUrl,
-    review_model_id: effectiveReviewModel,
-    review_api_key_slot: effectiveReviewSlot,
     sources: brief.value.sources.map((s) => ({ ...s, confirmed: true })),
     base: '',
     target: 'all',
@@ -1540,9 +1508,6 @@ async function submitRevision(overrideScope?: string, overrideText?: string) {
   const parentReq: Brief = {
     ...currentJob.value.request,
     music_dir: effectiveMusicDir,
-    review_base_url: (currentJob.value.request.review_base_url || settingsState.value.review_base_url || '').trim(),
-    review_model_id: (currentJob.value.request.review_model_id || settingsState.value.review_model_id || '').trim(),
-    review_api_key_slot: (currentJob.value.request.review_api_key_slot || settingsState.value.review_api_key_slot || '').trim(),
   }
   const fallbackMsg =
     effectiveScope === 'review'
@@ -1882,9 +1847,6 @@ async function saveExportDir(dir: string) {
   const updated = await finecut.saveSettings({
     music_dir: settingsState.value.music_dir || '',
     export_dir: cleaned,
-    review_base_url: settingsState.value.review_base_url || '',
-    review_model_id: settingsState.value.review_model_id || '',
-    review_api_key_slot: settingsState.value.review_api_key_slot || '',
     default_target_duration: settingsState.value.default_target_duration,
     default_duration_tolerance: settingsState.value.default_duration_tolerance,
     default_count: settingsState.value.default_count,
@@ -2157,6 +2119,7 @@ onMounted(async () => {
   try {
     const [cloudRes] = await Promise.all([
       cloudApi.load().catch(() => null),
+      refreshModelHub(),
       loadSettings(),
       loadProjects(),
       loadRecentSessions(),
@@ -2187,6 +2150,7 @@ function handleActivate() {
   void nextTick(() => measureSingleBody())
   void Promise.all([
     cloudApi.load().then((res) => { cloud.value = res?.config || null }).catch(() => null),
+    refreshModelHub(),
     loadSettings(),
     loadProjects(),
     loadRecentSessions(),
@@ -2222,7 +2186,6 @@ onDeactivated(handleDeactivate)
 onUnmounted(() => {
   ++sessionReqId
   hideVersionTip()
-  clearRecentHoverTimer()
   detachWindowListeners()
   stopComposerResize()
   finishSingleWidthResize(false)
@@ -2260,7 +2223,7 @@ onUnmounted(() => {
     <section
       class="fc-column fc-card fc-left"
       aria-label="精剪助手"
-      :class="{ 'is-dragging': dragging, 'is-single': !isSplit, 'has-float': showFloatProgress }"
+      :class="{ 'is-dragging': dragging, 'is-single': !isSplit }"
       @dragover.prevent="dragging = !busy && !revising"
       @dragleave="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && (dragging = false)"
       @drop.prevent="dropFiles"
@@ -2311,7 +2274,7 @@ onUnmounted(() => {
           <span>{{ creating ? '返回作品' : '另做一条' }}</span>
         </button>
         <button
-          v-if="!isSplit && stageMode === 'review' && !runningJob"
+          v-if="!isSplit && stageMode === 'review'"
           type="button"
           class="fc-expand-pill ml-auto shrink-0"
           @click="openDetailPanel"
@@ -2358,23 +2321,19 @@ onUnmounted(() => {
           ><span aria-hidden="true"></span></div>
         </template>
 
-        <!-- 左上角悬浮：最近 5 条精剪视频（默认收起胶囊，hover 时由按钮平滑变大展开，单卡与展开作品态均可见） -->
+        <!-- 左上角悬浮：最近 5 条精剪视频（默认收起胶囊，点击展开/收起，单卡与展开作品态均可见） -->
         <aside
           ref="recentCardRef"
           class="fc-float-recent-morph"
           :class="{ 'is-open': recentPopoverOpen, 'is-empty': !recentFive.length }"
           aria-label="最近精剪"
-          @mouseenter="openRecentHover()"
-          @mouseleave="scheduleCloseRecentHover()"
-          @focusin="openRecentHover(true)"
-          @focusout="onRecentFocusOut($event)"
         >
-          <div class="fc-recent-head">
+          <div class="fc-recent-head" @click="toggleRecentPopover()">
             <button
               type="button"
               class="fc-recent-title-btn"
               :aria-expanded="recentPopoverOpen"
-              @click="recentPopoverOpen ? closeRecentPopover() : openRecentHover(true)"
+              @click.stop="toggleRecentPopover()"
             >
               <LiveIcon name="history" />
               <span>最近精剪</span>
@@ -2387,7 +2346,7 @@ onUnmounted(() => {
                 :tabindex="recentPopoverOpen ? 0 : -1"
                 :disabled="!!importing || submitting"
                 title="前往视频项目查看全部精剪记录"
-                @click="closeRecentPopover(); openFinecutHistory()"
+                @click.stop="closeRecentPopover(); openFinecutHistory()"
               >
                 <span>更多</span>
                 <span aria-hidden="true">→</span>
@@ -2471,7 +2430,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-else class="fc-stage-scroll" :class="{ 'is-single-flow': !isSplit, 'has-recent-top': recentOverlapsTop, 'has-float-overlap': floatOverlapsSingle }" @scroll="hideVersionTip">
+        <div v-else class="fc-stage-scroll" :class="{ 'is-single-flow': !isSplit, 'has-recent-top': recentOverlapsTop }" @scroll="hideVersionTip">
           <!-- 出片态：对话式制作过程 + 版本卡片时间线 -->
           <div v-if="revising && current" class="fc-lineage fc-single-col">
             <div v-for="ver in currentWork?.items" :key="ver.id" class="fc-lineage-step">
@@ -2481,7 +2440,7 @@ onUnmounted(() => {
               >
                 <div>{{ jobForVersion(ver)?.request.instructions || '按素材自动剪辑' }}</div>
                 <div v-if="ver.revision === 1 && jobForVersion(ver)" class="fc-bubble-meta">
-                  {{ jobForVersion(ver)!.request.target_duration || 60 }}s ±{{ jobForVersion(ver)!.request.duration_tolerance ?? 15 }}s ·
+                  约 {{ jobForVersion(ver)!.request.target_duration || 60 }}s ·
                   {{ MUSIC_LABELS[jobForVersion(ver)!.request.music] || jobForVersion(ver)!.request.music }}
                 </div>
               </div>
@@ -2517,31 +2476,51 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 后台正在修订中的实时对话回合 -->
-            <div v-if="pendingRevisionJob" class="fc-lineage-step">
+            <!-- 尚未产出新版的最新修订回合（运行中 / 暂停 / 失败 / 待确认，统一留在左侧对话流） -->
+            <div v-if="trailingRevisionJob" class="fc-lineage-step">
               <div class="fc-prompt-bubble">
-                <div>{{ pendingRevisionJob.request.instructions || '按要求调整成片' }}</div>
+                <div>{{ trailingRevisionJob.request.instructions || '按要求调整成片' }}</div>
               </div>
               <div class="fc-agent-reply">
                 <span class="fc-agent-avatar" aria-hidden="true"><LiveIcon name="sparkles" /></span>
                 <div class="fc-agent-body">
-                  <FinecutProcessMessage
-                    :job="pendingRevisionJob"
-                    :running="true"
-                    :default-open="true"
-                    :status-label="agentReplyTitle"
+                  <FinecutJobFeedbackCard
+                    :job="trailingRevisionJob"
+                    :active-state="activeState"
+                    :running="Boolean(runningJob)"
+                    :is-revision="true"
+                    :status-badge="unifiedStatus"
+                    :title="agentReplyTitle"
+                    :summary="agentReplySummary"
+                    :progress-title="progressTitle"
+                    :progress-step-display="progressStepDisplay"
+                    :progress-steps="progressSteps"
+                    :progress-stopped-early="progressStoppedEarly"
+                    :total-steps="PROGRESS_STAGE_NAMES.length"
+                    :question-is-tool-failure="activeQuestionIsToolFailure"
+                    :failed-tool-summary="activeFailedToolTrace?.summary || ''"
+                    :can-unlock="canUnlockActiveJob"
+                    :busy="busy"
+                    :continuing-check="continuingCheck"
+                    :show-steps="false"
+                    @control="controlJob(trailingRevisionJob, $event)"
+                    @recreate="startExtraWork"
+                    @unlock="unlockJob = trailingRevisionJob"
+                    @continue-overflow="continueAllowingDurationOverflow"
+                    @continue-product-check="continueIgnoringProductCheck"
+                    @focus-prompt="focusPromptEditor"
                   />
                 </div>
               </div>
             </div>
           </div>
 
-        <!-- 制作中 / 待确认 / 失败：对话式状态与过程流 -->
+        <!-- 首次制作中 / 待确认 / 失败 / 已取消：全部在左侧单栏对话流与内联卡片完成 -->
         <div v-else-if="stageMode === 'progress' && activeJob" class="fc-session-feed fc-single-col">
           <div class="fc-prompt-bubble">
             <div>{{ activeJob.request.instructions || '按素材自动剪辑' }}</div>
             <div class="fc-bubble-meta">
-              {{ activeJob.request.target_duration || 60 }}s ±{{ activeJob.request.duration_tolerance ?? 15 }}s · {{ activeJob.request.count }} 条 ·
+              约 {{ activeJob.request.target_duration || 60 }}s · {{ activeJob.request.count }} 条 ·
               {{ MUSIC_LABELS[activeJob.request.music] || activeJob.request.music }} ·
               {{ activeSessionSources.length }} 段素材
             </div>
@@ -2550,16 +2529,31 @@ onUnmounted(() => {
           <div class="fc-agent-reply">
             <span class="fc-agent-avatar" aria-hidden="true"><LiveIcon name="sparkles" /></span>
             <div class="fc-agent-body">
-              <div class="flex items-center gap-2 flex-wrap">
-                <strong class="text-sm">{{ agentReplyTitle }}</strong>
-                <span v-if="unifiedStatus" class="badge badge-xs" :class="unifiedStatus.cls">{{ unifiedStatus.label }}</span>
-              </div>
-              <p class="fc-agent-summary">{{ agentReplySummary }}</p>
-              <FinecutProcessMessage
+              <FinecutJobFeedbackCard
                 :job="activeJob"
+                :active-state="activeState"
                 :running="Boolean(runningJob)"
-                :default-open="true"
-                :status-label="agentReplyTitle"
+                :is-revision="false"
+                :status-badge="unifiedStatus"
+                :title="agentReplyTitle"
+                :summary="agentReplySummary"
+                :progress-title="progressTitle"
+                :progress-step-display="progressStepDisplay"
+                :progress-steps="progressSteps"
+                :progress-stopped-early="progressStoppedEarly"
+                :total-steps="PROGRESS_STAGE_NAMES.length"
+                :question-is-tool-failure="activeQuestionIsToolFailure"
+                :failed-tool-summary="activeFailedToolTrace?.summary || ''"
+                :can-unlock="canUnlockActiveJob"
+                :busy="busy"
+                :continuing-check="continuingCheck"
+                :show-steps="true"
+                @control="controlJob(activeJob, $event)"
+                @recreate="startExtraWork"
+                @unlock="unlockJob = activeJob"
+                @continue-overflow="continueAllowingDurationOverflow"
+                @continue-product-check="continueIgnoringProductCheck"
+                @focus-prompt="focusPromptEditor"
               />
               <div v-if="activeSessionSources.length" class="fc-agent-thumbs">
                 <div v-for="(src, idx) in activeSessionSources.slice(0, 4)" :key="src.id" class="fc-agent-thumb-item">
@@ -2571,11 +2565,6 @@ onUnmounted(() => {
                   <span class="fc-agent-thumb-tag">{{ idx ? `补充 ${idx}` : '主视频' }}</span>
                   <small class="truncate">{{ sourceName(src.id) }}</small>
                 </div>
-              </div>
-              <div v-if="!isSplit" class="flex items-center gap-2 flex-wrap mt-2">
-                <button type="button" class="btn btn-sm fc-header-btn is-accent" @click="openDetailPanel">
-                  <LiveIcon name="expand" /><span>{{ activeState === 'needs_confirmation' ? '查看待确认详情' : '展开进度详情' }}</span>
-                </button>
               </div>
             </div>
           </div>
@@ -2690,64 +2679,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 右上角悬浮简略进度卡片（单卡剪辑中 / 折叠态可见） -->
-      <aside v-if="showFloatProgress && activeJob" class="fc-float-progress" aria-label="剪辑进度摘要">
-        <div class="fc-float-head">
-          <div class="flex items-center gap-2 min-w-0">
-            <span
-              class="fc-float-dot"
-              :class="{
-                'is-running': Boolean(runningJob),
-                'is-warn': activeState === 'paused' || activeState === 'needs_confirmation',
-                'is-err': activeState === 'failed',
-              }"
-              aria-hidden="true"
-            ></span>
-            <strong class="truncate text-xs">
-              {{ activeState === 'paused' ? '已暂停' : activeState === 'needs_confirmation' ? '待确认' : activeState === 'failed' ? '执行失败' : progressTitle }}
-            </strong>
-          </div>
-          <span class="text-[11px] fc-muted tabular-nums shrink-0">第 {{ progressStepDisplay }} / {{ PROGRESS_STAGE_NAMES.length }} 步</span>
-        </div>
-        <div class="fc-float-rails" aria-hidden="true">
-          <span
-            v-for="(name, i) in PROGRESS_STAGE_NAMES"
-            :key="name"
-            class="fc-float-rail"
-            :class="{
-              'is-done': i < progressStageIndex,
-              'is-active': i === Math.max(0, progressStageIndex),
-              'is-warn': i === Math.max(0, progressStageIndex) && (activeState === 'paused' || activeState === 'needs_confirmation'),
-              'is-err': i === Math.max(0, progressStageIndex) && activeState === 'failed',
-            }"
-          ></span>
-        </div>
-        <p class="fc-float-sub truncate" :title="latestEventLabel || undefined">
-          {{ latestEventLabel || `目标 ${activeJob.request.target_duration || 60}s ±${activeJob.request.duration_tolerance ?? 15}s · ${activeJob.request.count} 条` }}
-        </p>
-        <div class="fc-float-actions">
-          <button
-            v-if="['queued', 'running'].includes(activeJob.state)"
-            type="button"
-            class="btn btn-xs btn-ghost"
-            @click="controlJob(activeJob, 'pause')"
-          >
-            <LiveIcon name="pause" />暂停
-          </button>
-          <button
-            v-else-if="activeJob.state === 'paused'"
-            type="button"
-            class="btn btn-xs btn-ghost"
-            @click="controlJob(activeJob, 'resume')"
-          >
-            <LiveIcon name="play" />恢复
-          </button>
-          <button type="button" class="btn btn-sm fc-header-btn is-accent fc-float-expand-btn ml-auto" @click="openDetailPanel">
-            <LiveIcon name="expand" /><span>展开详情</span>
-          </button>
-        </div>
-      </aside>
-
       <div class="fc-composer-dock" :class="{ 'is-centered': !isSplit }">
         <div class="fc-composer-inner fc-single-col">
         <form
@@ -2818,6 +2749,7 @@ onUnmounted(() => {
                   :brief="brief"
                   :busy="busy"
                   :cloud="cloud"
+                  :model-hub="modelHub"
                   :settings-state="settingsState"
                   :library-tracks="libraryTracks"
                   :library-scanning="libraryScanning"
@@ -2825,6 +2757,7 @@ onUnmounted(() => {
                   :selected-library-track="selectedLibraryTrack"
                   :available-skills="availableSkills"
                   @open-cloud-settings="openCloudFinecutSettings"
+                  @open-model-providers="session.openSettings('model-providers')"
                   @select-track="selectLibraryTrack"
                   @rescan-library="scanMusicLibrary(false)"
                 />
@@ -2960,7 +2893,7 @@ onUnmounted(() => {
         <p v-if="composerMode === 'create'" class="fc-billing-hint" :class="{ 'is-centered': !isSplit }">
           <LiveIcon name="info" />
           <span v-if="!brief.sources.length">先添加视频，也可以先写好剪辑要求；开始剪辑时将按服务商账单计费。</span>
-          <span v-else>点击「开始剪辑」即授权本次云端处理（{{ brief.model_id || cloud?.planner_model || '默认模型' }}），费用按服务商账单按量结算。</span>
+          <span v-else>点击「开始剪辑」即授权本次云端处理（{{ effectiveFinecutModelLabel }}），费用按服务商账单按量结算。</span>
         </p>
         </div>
       </div>
@@ -2971,13 +2904,13 @@ onUnmounted(() => {
     <template #right>
     <section
       class="fc-column fc-card fc-right"
-      aria-label="剪辑详情"
+      aria-label="剪辑结果"
     >
-      <!-- 单条阶段操作栏 -->
+      <!-- 右侧仅展示结果标题栏（素材预览或成片预览，不显示进度、提示与任务控制） -->
       <header class="fc-header fc-stage-bar">
         <div class="fc-stage-title-wrap">
           <h2>
-            <LiveIcon :name="rightStageMode === 'review' ? 'play' : rightStageMode === 'prepare' ? 'video' : 'sparkles'" />
+            <LiveIcon :name="rightStageMode === 'review' ? 'play' : 'video'" />
             <span class="truncate">
               <template v-if="rightStageMode === 'review' && current">
                 {{ current.cut.title }}
@@ -2985,77 +2918,19 @@ onUnmounted(() => {
               <template v-else-if="rightStageMode === 'prepare' && selectedSource">
                 素材预览 · {{ sourceName(selectedSource.id) }}
               </template>
-              <template v-else>
-                {{ activeState === 'needs_confirmation' ? '需要确认' : activeState === 'failed' ? '执行失败' : '剪辑进度' }}
-              </template>
             </span>
           </h2>
           <span v-if="rightStageMode === 'review' && current" class="badge badge-xs badge-ghost shrink-0">
             作品 {{ currentWork?.index }} · V{{ current.revision }}
           </span>
-          <span v-if="unifiedStatus" class="badge badge-sm shrink-0" role="status" :class="unifiedStatus.cls">
-            {{ unifiedStatus.label }}
-          </span>
         </div>
 
         <div class="fc-stage-actions">
-          <!-- 任务运行/异常控制 -->
-          <template v-if="activeJob && (rightStageMode === 'progress' || runningJob)">
-            <button
-              v-if="['queued', 'running'].includes(activeJob.state)"
-              type="button"
-              class="btn btn-xs btn-warning btn-soft"
-              @click="controlJob(activeJob, 'pause')"
-            >
-              <LiveIcon name="pause" />暂停
-            </button>
-            <button
-              v-if="activeJob.state === 'paused'"
-              type="button"
-              class="btn btn-xs btn-primary"
-              @click="controlJob(activeJob, 'resume')"
-            >
-              <LiveIcon name="play" />恢复
-            </button>
-            <button
-              v-if="['queued', 'running', 'paused', 'pause_requested'].includes(activeJob.state)"
-              type="button"
-              class="btn btn-xs btn-error btn-soft"
-              @click="controlJob(activeJob, 'cancel')"
-            >
-              <LiveIcon name="stop" />取消
-            </button>
-            <button
-              v-if="activeJob.state === 'failed'"
-              type="button"
-              class="btn btn-xs btn-primary"
-              @click="controlJob(activeJob, 'retry')"
-            >
-              <LiveIcon name="refresh" />重试
-            </button>
-            <button
-              v-if="activeJob.state === 'cancelled'"
-              type="button"
-              class="btn btn-xs btn-primary"
-              @click="startExtraWork"
-            >
-              <LiveIcon name="plus" />重新创作
-            </button>
-            <button
-              v-if="canUnlockActiveJob"
-              type="button"
-              class="btn btn-xs btn-warning btn-outline"
-              @click="unlockJob = activeJob"
-            >
-              <LiveIcon name="shield" />核查云端请求
-            </button>
-          </template>
-
           <button
-            v-if="rightStageMode !== 'review'"
+            v-if="rightStageMode === 'prepare'"
             type="button"
             class="btn btn-sm fc-header-btn"
-            title="收起右侧详情卡片"
+            title="收起右侧预览卡片"
             @click="collapseDetailPanel"
           >
             <LiveIcon name="collapse" /><span>收起</span>
@@ -3256,22 +3131,9 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 右侧详情区：直接展示发布文案、封面文案与交付按钮（审片已移除，过程栏先隐藏） -->
+        <!-- 右侧详情区：仅展示成片结果（发布文案、封面文案与交付按钮），过程与提示统一在左侧对话流 -->
         <aside class="fc-theater-sidebar" aria-label="发布文案与交付">
           <div class="fc-sidebar-scroll">
-            <div v-if="activeJob.error" class="fc-notice is-error">
-              <div class="flex items-center justify-between gap-2">
-                <strong>执行出错</strong>
-                <JobErrorDetails v-if="activeJob.has_error_detail" :job-id="activeJob.id" />
-              </div>
-              <p class="m-0 mt-1">{{ activeJob.error }}</p>
-            </div>
-
-            <div v-if="activeJob.history.question" class="fc-notice is-warning">
-              <strong class="block mb-1">待确认事项</strong>
-              <p class="m-0">{{ activeJob.history.question }}</p>
-            </div>
-
             <div class="fc-detail-pane">
               <div class="fc-publish-card">
                 <div class="fc-publish-head">
@@ -3379,121 +3241,6 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-      </div>
-
-      <!-- 阶段 2：制作中 / 待确认 / 失败 / 已取消 -->
-      <div v-else-if="activeJob" :key="activeJob.id + '-progress'" class="fc-progress-stage">
-        <div class="fc-progress-card">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <h3 class="fc-progress-title">
-              <span v-if="runningJob" class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
-              <span>{{ progressTitle }}{{ activeState === 'needs_confirmation' ? '待确认' : '' }}</span>
-            </h3>
-          </div>
-
-          <ul class="steps steps-horizontal w-full fc-steps" aria-label="剪辑阶段进度">
-            <li
-              v-for="(step, idx) in progressSteps"
-              :key="step.label"
-              class="step"
-              :class="{
-                'step-primary': step.status === 'done' || step.status === 'active',
-                'step-warning': step.status === 'warning',
-                'step-error': step.status === 'error',
-              }"
-              :data-content="step.status === 'done' ? '✓' : step.status === 'error' ? '!' : step.status === 'warning' ? '?' : String(idx + 1)"
-            >
-              {{ step.label }}
-            </li>
-          </ul>
-          <p v-if="progressStoppedEarly && progressSteps.length < PROGRESS_STAGE_NAMES.length" class="m-0 text-xs fc-muted">
-            已在当前阶段停止，后续步骤未开始。
-          </p>
-
-          <div v-if="activeJob.history.question" class="fc-notice is-warning flex flex-col gap-2.5">
-            <div class="flex items-start gap-2">
-              <LiveIcon name="alert" class="shrink-0 mt-0.5" />
-              <div class="min-w-0 flex-1">
-                <strong class="block mb-1">需要你的确认</strong>
-                <p class="m-0">{{ activeJob.history.question }}</p>
-              </div>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button
-                v-if="activeJob.history.confirm_action === 'allow_duration_overflow'"
-                type="button"
-                class="btn btn-xs btn-primary"
-                :disabled="busy || continuingCheck"
-                @click="continueAllowingDurationOverflow"
-              >
-                <span v-if="continuingCheck" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-                <LiveIcon v-else name="check" />保留超长版本并出片
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn btn-xs btn-primary"
-                :disabled="busy || continuingCheck"
-                @click="continueIgnoringProductCheck"
-              >
-                <span v-if="continuingCheck" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-                <LiveIcon v-else name="check" />确认是同款，继续剪辑
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs btn-ghost"
-                :disabled="busy"
-                @click="focusPromptEditor"
-              >
-                补充要求后重试
-              </button>
-            </div>
-          </div>
-
-          <div v-if="activeJob.error" class="fc-notice is-error flex flex-col gap-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <strong class="flex items-center gap-1.5"><LiveIcon name="alert" />执行失败</strong>
-              <JobErrorDetails v-if="activeJob.has_error_detail" :job-id="activeJob.id" />
-            </div>
-            <p class="m-0">{{ activeJob.error }}</p>
-          </div>
-        </div>
-
-        <FinecutTracePanel
-          v-if="toolTraces.length"
-          :traces="toolTraces"
-          :running="!!runningJob"
-          v-model:open="tracesOpen"
-        />
-
-        <details v-if="activeJob.history.events?.length" class="fc-details-fold">
-          <summary>查看执行记录（{{ activeJob.history.events.length }}）</summary>
-          <ol class="fc-events">
-            <li v-for="(ev, idx) in activeJob.history.events" :key="idx">
-              <span class="fc-event-time">{{ formatTime(ev.time) }}</span>
-              <span>{{ ev.label }}</span>
-            </li>
-          </ol>
-        </details>
-
-        <details v-if="activeJob.history.usage?.length" class="fc-details-fold">
-          <summary>模型调用记录（{{ activeJob.history.usage.length }}）</summary>
-          <div class="fc-table-wrap">
-            <table class="fc-table">
-              <thead>
-                <tr><th>阶段</th><th>输入</th><th>输出</th><th>耗时</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="u in activeJob.history.usage" :key="u.stage">
-                  <td>{{ u.stage }}</td>
-                  <td>{{ u.input ?? '-' }}</td>
-                  <td>{{ u.output ?? '-' }}</td>
-                  <td>{{ u.ms }}ms</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </details>
       </div>
     </section>
     </template>

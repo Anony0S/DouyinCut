@@ -17,7 +17,7 @@
 | `POST /assets/upload?filename=...` | 认证的原始二进制流，本地复制与排队探测 |
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
 | `GET /assets`、`GET /assets/{id}/media`、`GET /assets/{id}/thumbnail` | 素材查询、原素材范围预览与项目卡片低清首帧缩略图（磁盘缓存于 `previews/thumbnails/<asset_id>.jpg`，删除项目时一并清理） |
-| `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与模型配置，生成的方案保留 prompt_name |
+| `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter 及可选临时覆盖模型 `model_provider_id` / `model_id`。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与解析后的模型配置及密钥槽位，生成的方案保留 prompt_name |
 | `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览（保存时自动为手动从全量 ASR 插入或按句界扩展的同项目片段生成新候选并重映射字幕）、删除单个方案及其本地产物 |
 | `POST /plans/{id}/approve` | 审核保存版本；当前界面不调用 |
 | `POST /plans/{id}/exports` | 只接受 format=mp4，默认 mp4；当前界面不调用 |
@@ -63,10 +63,13 @@
 | `GET /events` | fetch SSE，`jobs` 携带与 `/jobs-summary` 相同的六项汇总。首次连接、重连、任务增删或状态变化时发送完整汇总；仅进度变化时附加 `progress_jobs`（变化任务的 `{id, kind}` 数组），仅续租或进度值未变时只发心跳注释。新连接先建立状态修订基线，之后新建或状态变化另发 `job-status-changed`，删除、进度和心跳不触发提醒。共用认证、退避重连与卸载取消，已连接的流连续 20 秒未收到数据（包括心跳）时取消读取并退避重连 |
 | `GET /settings/cover-prompts`、`POST /settings/cover-prompts`、`PUT/DELETE /settings/cover-prompts/{prompt_id}` | 读取和管理当前工作目录共享的封面提示词。新增和修改传 name（最多 80 字符）和 prompt（Markdown，最多 4000 字符），两项必填。列表条目含 id、name、prompt |
 | `GET /settings/editing-prompts`、`POST /settings/editing-prompts`、`PUT/DELETE /settings/editing-prompts/{prompt_id}`、`POST /settings/editing-prompts/{prompt_id}/default` | 读取和管理当前工作目录共享的剪辑要求模板。新增和修改传 name（最多 80 字符）、prompt（Markdown，最多 4000 字符）和可选 is_default；`/default` 将指定模板设为新项目唯一默认项；列表条目含 id、name、prompt、is_default。首次返回“通用商品口播”默认模板 |
-| `GET/PATCH /settings/cloud`、`POST /settings/secrets` | 文本字段 base_url、planner_model、chat_timeout_seconds、封面字段 image_base_url、image_model、image_timeout_seconds 与语音字段 asr_base_url、asr_model、asr_timeout_seconds 分开保存；密钥名 llm_api_key、image_generation_api_key、asr_api_key 分别使用系统凭据存储，配置加载仅返回各自状态及缩略值 |
-| `POST /settings/cloud/test-model` | 本地认证后按 body.config 中的 Base URL、planner_model、chat_timeout_seconds 与可选 api_key 测试文本生成；空密钥使用已保存 llm_api_key。只发一次请求，成功与可预期测试失败返回 ok、model、elapsed_ms、message，不保存设置或密钥；非法配置返回 422，未授权返回 401 |
+| `GET /settings/models`、`POST/PATCH/DELETE /settings/models/providers[/{id}]` | 读取和管理模型服务商列表（预设模板、协议、Base URL / 可选端点覆盖、模型清单与能力标签、凭据脱敏状态）；每个服务商密钥以 `provider_api_key:<id>` 存于系统凭据存储，首次读取自动从旧版 `config/cloud` 无损迁移 |
+| `POST /settings/models/fetch-models`、`POST /settings/models/test` | 代理调用服务商 `GET {base_url}/models` 拉取模型清单并推断能力标签；或按模型能力发起单次轻量连通性测试（不保存表单或创建业务任务） |
+| `PUT /settings/models/assignments` | 保存粗剪、智能精剪、语音识别、封面生图与发布标题五个场景的默认模型绑定及超时/并发参数，并同步至 `config/cloud` |
+| `GET/PATCH /settings/cloud`、`PATCH /settings/cloud/oss`、`POST /settings/secrets` | 读取/兼容写入云端配置与独立保存 OSS Endpoint / Bucket；密钥保存至系统凭据存储，配置加载仅返回状态及缩略值 |
+| `POST /settings/cloud/test-model` | 保留的文本连接探测接口；按 body.config 与可选 api_key 测试文本生成，不保存设置或密钥 |
 | `POST /settings/cloud/test-oss` | 本地认证后按 body.config 的 oss_endpoint、oss_bucket 与可选 access_key_id / access_key_secret 测试小对象上传；两项空密钥分别使用已保存凭据。返回 ok、elapsed_ms、message，不保存表单或创建任务；总等待不超过 30 秒及进程清理时间，未授权返回 401 |
-| `POST /settings/secrets/{name}/reveal` | 显式获取完整密钥，禁止缓存 |
+| `POST /settings/secrets/{name}/reveal` | 显式获取完整密钥（支持 `provider_api_key:<id>`、OSS、抖音 Cookie 及兼容槽位），禁止缓存 |
 | Tauri `scan_douyin_login` | 仅限本机工作台发起。独立官方抖音窗口扫码后，原生层使用现有会话令牌调用 `POST /settings/secrets` 保存 `douyin_cookie`，返回 `saved` 及掩码预览或 `cancelled`。 |
 | Tauri `open_xingdongli_products` | 本机工作台传当前直播间 ID，打开或聚焦同源的星动力商品列表窗口。窗口通过现有本机会话读取商品，地址只携带直播间 ID。 |
 | Tauri `xingdongli_products_always_on_top` | 商品列表窗口读取自身的系统置顶状态，传 `pinned` 布尔值时先设置再返回当前状态。 |
@@ -85,7 +88,7 @@
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
 | `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。版本的 `evidence_gap` 给出本机核验阻断原因，非空时禁用仅复审、套用审片意见和交接。`repair_stop_reason=local_evidence` 表示当前版在送审前被拦截或缺少当前核验记录 |
 | `DELETE /finecut/{session}` | 删除指定精剪会话的精剪任务、尝试记录、版本对象、发布交接登记、任务级缓存及工作目录 `<data_dir>/finecut/<job_id>` 下的本地产物，保留源视频项目、已登记原始视频、共享转写缓存及已导出文件夹；存在进行中或已暂停精剪任务时返回 409，会话不存在返回 404 |
-| `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`，以及独立审片历史字段）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
+| `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
 | `GET /finecut/skills`、`PUT/DELETE /finecut/skills/{skill_id}` | 列出内置与工作目录自定义精剪 Skills（`editing` / `cover` / `copy` 三类及当前默认启用 ID）；新增或覆盖自定义 Skill（Markdown Frontmatter 文件保存于 `<data_dir>/finecut/skills/`）；删除自定义 Skill 或还原内置覆盖项 |
 | `GET /finecut/tools` | 列出已注册的智能精剪 Agent 工具目录（只读取证工具与原子编辑工具的名称、标签、类别与说明） |
 | `POST /finecut/music-library/scan` | 安全扫描本地音乐目录（最大深度 2、跳过符号链接/目录联接、至多 200 首）并返回曲目 ID、时长与采样响度 |

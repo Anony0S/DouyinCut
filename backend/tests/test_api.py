@@ -428,8 +428,8 @@ class ApiTests(unittest.TestCase):
                              oss_endpoint='https://oss.example', oss_bucket='audio')
         store.put('config', {'id': 'cloud', 'config': config.model_dump()})
         url = '/api/v1/assets/split-key-asset/analyze'
-        for values, message in (({'llm_api_key': 'text-key'}, '语音识别模型卡片'),
-                                ({'asr_api_key': 'speech-key'}, '文本剪辑模型卡片')):
+        for values, message in (({'llm_api_key': 'text-key'}, '语音识别模型'),
+                                ({'asr_api_key': 'speech-key'}, '对话模型')):
             with patch('app.ai.providers.read_secret', side_effect=values.get):
                 response = self.client.post(url, headers=self.headers, json={'product_name': '测试商品'})
             self.assertGreaterEqual(response.status_code, 400)

@@ -13,20 +13,15 @@ from fastapi.responses import FileResponse
 from pydantic import Field, field_validator
 
 from ..ai import providers
-from ..ai.providers import asr_api_key, model_api_key
-from ..core.credentials import read_secret, secret_preview, write_secret
+from ..ai.model_hub import ModelBinding, resolve_cloud_config
+from ..ai.providers import _is_loopback_base_url, asr_api_key, model_api_key
+from ..core.credentials import read_secret
 from ..core.domain import Asset, Model, new_id
 from ..media.processing import MediaError, run_process
 from . import skills as fc_skills
 from . import tools as fc_tools
 from .media import digest
-from .protocol import (
-    ALLOWED_REVIEW_KEY_SLOTS,
-    Request,
-    Source,
-    _normalize_review_base_url,
-    is_bailian_url as _is_bailian_url,
-)
+from .protocol import Request, Source
 from .scope import inspect_range
 from .service import _read_secret, can_handoff, confirm_version, current_evidence, delete_session, sources, verify_pair, versions
 
@@ -39,7 +34,6 @@ def _read_route_secret(name: str) -> str | None:
     return _read_secret(name)
 
 FINECUT_SETTINGS_CACHE_KEY = "finecut-settings"
-FINECUT_REVIEW_KEY_SLOT = "finecut_review_api_key"
 DEFAULT_FINECUT_TARGET_DURATION = 60
 DEFAULT_FINECUT_DURATION_TOLERANCE = 15
 DEFAULT_FINECUT_COUNT = 1
@@ -49,17 +43,12 @@ ALLOWED_DEFAULT_FINECUT_MUSIC = frozenset({"auto", "pulse", "breeze", "none"})
 
 
 class AutoFinecutConfigError(ValueError):
-    """Raised when cloud/OSS/review prerequisites are incomplete for auto finecut."""
+    """Raised when cloud/OSS prerequisites are incomplete for auto finecut."""
 
 
 class FinecutSettingsUpdate(Model):
     music_dir: str = Field(default="", max_length=500)
     export_dir: str | None = Field(default=None, max_length=500)
-    review_base_url: str = Field(default="", max_length=500)
-    review_model_id: str = Field(default="", max_length=100)
-    review_api_key_slot: str = Field(default="", max_length=64)
-    review_api_key: str | None = Field(default=None, max_length=20000)
-    clear_review_api_key: bool = False
     default_target_duration: int | None = Field(default=None, ge=15, le=150)
     default_duration_tolerance: int | None = Field(default=None, ge=0, le=30)
     default_count: int | None = Field(default=None, ge=1, le=6)
@@ -68,15 +57,6 @@ class FinecutSettingsUpdate(Model):
     ai_cover_enabled: bool | None = None
     ai_cover_prompt: str | None = Field(default=None, max_length=2000)
     default_skills: list[str] | None = Field(default=None, max_length=12)
-
-    @field_validator("review_base_url", mode="before")
-    @classmethod
-    def _validate_review_base_url(cls, value):
-        if value is None:
-            return ""
-        if isinstance(value, str):
-            return _normalize_review_base_url(value)
-        return value
 
     @field_validator("music_dir", mode="before")
     @classmethod
@@ -115,58 +95,6 @@ class FinecutSettingsUpdate(Model):
             except OSError:
                 raise ValueError("无法访问所填导出文件夹") from None
         return cleaned
-
-    @field_validator("review_model_id", mode="before")
-    @classmethod
-    def _validate_review_model_id(cls, value):
-        if value is None:
-            return ""
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("review_api_key_slot", mode="before")
-    @classmethod
-    def _validate_review_api_key_slot(cls, value):
-        if value is None:
-            return ""
-        if not isinstance(value, str):
-            return value
-        cleaned = value.strip()
-        if cleaned and cleaned not in ALLOWED_REVIEW_KEY_SLOTS:
-            raise ValueError(f"不支持的审片密钥槽位：{cleaned}")
-        return cleaned
-
-
-class ReviewConnectionTestRequest(Model):
-    review_base_url: str = Field(default="", max_length=500)
-    review_model_id: str = Field(default="", max_length=100)
-    review_api_key_slot: str = Field(default="", max_length=64)
-    review_api_key: str | None = Field(default=None, max_length=20000)
-
-    @field_validator("review_base_url", mode="before")
-    @classmethod
-    def _validate_url(cls, value):
-        if value is None:
-            return ""
-        return _normalize_review_base_url(value) if isinstance(value, str) else value
-
-    @field_validator("review_model_id", mode="before")
-    @classmethod
-    def _strip_model(cls, value):
-        if value is None:
-            return ""
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("review_api_key_slot", mode="before")
-    @classmethod
-    def _validate_slot(cls, value):
-        if value is None:
-            return ""
-        if isinstance(value, str):
-            cleaned = value.strip()
-            if cleaned and cleaned not in ALLOWED_REVIEW_KEY_SLOTS:
-                raise ValueError(f"不支持的审片密钥槽位：{cleaned}")
-            return cleaned
-        return value
 
 
 class MusicLibraryScanRequest(Model):
@@ -240,9 +168,6 @@ def _load_finecut_settings(store) -> dict:
     return {
         "music_dir": str(raw.get("music_dir") or "").strip(),
         "export_dir": str(raw.get("export_dir") or "").strip(),
-        "review_base_url": str(raw.get("review_base_url") or "").strip(),
-        "review_model_id": str(raw.get("review_model_id") or "").strip(),
-        "review_api_key_slot": str(raw.get("review_api_key_slot") or "").strip(),
         "default_target_duration": duration,
         "default_duration_tolerance": tolerance,
         "default_count": count,
@@ -256,24 +181,22 @@ def _load_finecut_settings(store) -> dict:
 
 def _finecut_settings_response(store, cloud_config=None) -> dict:
     saved = _load_finecut_settings(store)
-    raw_key = read_secret(FINECUT_REVIEW_KEY_SLOT) or ""
     image_model = ""
     image_ready = False
-    if cloud_config is not None:
-        try:
-            cfg = cloud_config()
-            image_model = str(getattr(cfg, "image_model", "") or "").strip()
-            image_ready = bool(
-                getattr(cfg, "image_base_url", "")
-                and image_model
-                and read_secret("image_generation_api_key")
-            )
-        except Exception:
-            image_ready = False
+    try:
+        cfg = resolve_cloud_config(store, text_role="finecut")
+        image_model = str(getattr(cfg, "image_model", "") or "").strip()
+        image_base = str(getattr(cfg, "image_base_url", "") or "").strip()
+        image_slot = str(getattr(cfg, "image_api_key_slot", "image_generation_api_key") or "image_generation_api_key")
+        image_ready = bool(
+            image_base
+            and image_model
+            and (_is_loopback_base_url(image_base) or _read_route_secret(image_slot))
+        )
+    except Exception:
+        image_ready = False
     return {
         **saved,
-        "has_review_api_key": bool(raw_key),
-        "review_api_key_preview": secret_preview(raw_key),
         "image_model_ready": image_ready,
         "image_model_name": image_model,
     }
@@ -281,26 +204,21 @@ def _finecut_settings_response(store, cloud_config=None) -> dict:
 
 def prepare_auto_finecut_snapshot(store) -> dict:
     """Validate prerequisites and snapshot default finecut settings without secrets."""
-    from ..ai.providers import CloudConfig
-
-    try:
-        config = CloudConfig.model_validate(store.get("config", "cloud")["config"])
-    except KeyError:
-        config = CloudConfig()
+    config = resolve_cloud_config(store, text_role="finecut")
 
     if not config.base_url or not config.planner_model:
-        raise AutoFinecutConfigError("智能精剪需要先配置文本剪辑模型的 Base URL 和模型 ID，请前往「设置 → 文本剪辑模型」补全配置")
-    if not read_secret("llm_api_key"):
-        raise AutoFinecutConfigError("智能精剪需要先配置文本剪辑模型 API Key，请前往「设置 → 文本剪辑模型」补全配置")
+        raise AutoFinecutConfigError("智能精剪需要先在「设置 → 默认模型」中配置智能精剪或粗剪模型")
+    if not _is_loopback_base_url(config.base_url) and not _read_route_secret(config.llm_api_key_slot):
+        raise AutoFinecutConfigError("智能精剪需要先为对话模型所属服务商配置 API Key，请前往「设置 → 模型服务商」补全")
 
     if not config.asr_base_url or not config.asr_model:
-        raise AutoFinecutConfigError("智能精剪需要先配置语音识别模型的 Base URL 和模型 ID，请前往「设置 → 语音识别模型」补全配置")
-    if not read_secret("asr_api_key"):
-        raise AutoFinecutConfigError("智能精剪需要先配置语音识别模型 API Key，请前往「设置 → 语音识别模型」补全配置")
+        raise AutoFinecutConfigError("智能精剪需要先在「设置 → 默认模型」中配置语音识别（ASR）模型")
+    if not _is_loopback_base_url(config.asr_base_url) and not _read_route_secret(config.asr_api_key_slot):
+        raise AutoFinecutConfigError("智能精剪需要先为语音识别模型所属服务商配置 API Key，请前往「设置 → 模型服务商」补全")
 
     if not config.oss_endpoint or not config.oss_bucket:
         raise AutoFinecutConfigError("智能精剪需要先配置 OSS Endpoint 和 Bucket，请前往「设置 → OSS 存储」补全配置")
-    if not read_secret("oss_access_key_id") or not read_secret("oss_access_key_secret"):
+    if not _read_route_secret("oss_access_key_id") or not _read_route_secret("oss_access_key_secret"):
         raise AutoFinecutConfigError("智能精剪需要先配置 OSS AccessKey ID 和 AccessKey Secret，请前往「设置 → OSS 存储」补全配置")
 
     saved = _load_finecut_settings(store)
@@ -345,9 +263,6 @@ def sanitize_auto_finecut_snapshot(snapshot: dict) -> dict:
         "config": config.model_dump(),
         "finecut_settings": {
             "music_dir": str(raw.get("music_dir") or "").strip(),
-            "review_base_url": str(raw.get("review_base_url") or "").strip(),
-            "review_model_id": str(raw.get("review_model_id") or "").strip(),
-            "review_api_key_slot": str(raw.get("review_api_key_slot") or "").strip(),
             "default_target_duration": duration,
             "default_duration_tolerance": tolerance,
             "default_count": count,
@@ -388,9 +303,6 @@ def enqueue_auto_finecut_for_asset(store, asset_id: str, product_name: str, snap
         duration_tolerance=fc["default_duration_tolerance"],
         music=fc["default_music"],
         music_dir=fc["music_dir"],
-        review_base_url=fc["review_base_url"],
-        review_model_id=fc["review_model_id"],
-        review_api_key_slot=fc["review_api_key_slot"],
         session=new_id("session"),
         authorized=True,
     )
@@ -406,25 +318,6 @@ def enqueue_auto_finecut_for_asset(store, asset_id: str, product_name: str, snap
     )
 
 
-def _check_review_credentials(req: Request, cfg) -> None:
-    review_url = req.review_base_url.strip()
-    slot = req.review_api_key_slot.strip()
-    separate_url = bool(review_url and review_url.rstrip("/") != (cfg.base_url or "").rstrip("/"))
-    if not separate_url and not slot:
-        return
-    effective_slot = slot or FINECUT_REVIEW_KEY_SLOT
-    if read_secret(effective_slot):
-        return
-    if effective_slot in (FINECUT_REVIEW_KEY_SLOT, "asr_api_key"):
-        if _is_bailian_url(review_url) and read_secret("asr_api_key"):
-            return
-        if not review_url and effective_slot == "asr_api_key" and read_secret("asr_api_key"):
-            return
-    if not separate_url and effective_slot == "llm_api_key" and read_secret("llm_api_key"):
-        return
-    raise ValueError("独立审片连接缺少可用 API Key，请在精剪设置中填写独立审片 API Key 或配置百炼语音识别密钥")
-
-
 def register(app, settings, store, cloud_config):
     root = settings.data_dir / "finecut"
 
@@ -435,24 +328,11 @@ def register(app, settings, store, cloud_config):
     @app.put("/api/v1/finecut/settings")
     def update_finecut_settings(body: FinecutSettingsUpdate):
         existing = _load_finecut_settings(store)
-        slot = body.review_api_key_slot
-        if body.clear_review_api_key:
-            write_secret(FINECUT_REVIEW_KEY_SLOT, "")
-            if slot == FINECUT_REVIEW_KEY_SLOT:
-                slot = ""
-        elif body.review_api_key is not None and body.review_api_key.strip():
-            write_secret(FINECUT_REVIEW_KEY_SLOT, body.review_api_key.strip())
-            if not slot:
-                slot = FINECUT_REVIEW_KEY_SLOT
-        # Never persist any raw API key in SQLite cache; secrets live strictly in the OS credential store.
         store.cache(
             FINECUT_SETTINGS_CACHE_KEY,
             {
                 "music_dir": body.music_dir,
                 "export_dir": body.export_dir if body.export_dir is not None else existing["export_dir"],
-                "review_base_url": body.review_base_url,
-                "review_model_id": body.review_model_id,
-                "review_api_key_slot": slot,
                 "default_target_duration": (
                     body.default_target_duration
                     if body.default_target_duration is not None
@@ -536,79 +416,6 @@ def register(app, settings, store, cloud_config):
     @app.get("/api/v1/finecut/tools")
     def get_finecut_tools():
         return {"tools": fc_tools.list_tool_catalog()}
-
-    @app.post("/api/v1/finecut/settings/test-review")
-    async def test_review_connection(body: ReviewConnectionTestRequest):
-        saved = _load_finecut_settings(store)
-        base_cfg = cloud_config().model_copy(deep=True)
-        review_url = body.review_base_url or saved["review_base_url"] or base_cfg.base_url
-        review_model = body.review_model_id or saved["review_model_id"] or base_cfg.planner_model
-        slot = body.review_api_key_slot or saved["review_api_key_slot"]
-        if not review_url or not review_model:
-            raise ValueError("请先填写审片 Base URL 和审片模型 ID（或在云端设置中配置主文本模型）")
-
-        cross_provider = bool(review_url.rstrip("/") != (base_cfg.base_url or "").rstrip("/"))
-        secret = (body.review_api_key or "").strip()
-        key_source = "本次输入密钥"
-        if not secret:
-            if slot and (cross_provider or slot != FINECUT_REVIEW_KEY_SLOT):
-                secret = read_secret(slot) or ""
-                key_source = f"密钥槽 {slot}"
-            if not secret and cross_provider:
-                secret = read_secret(FINECUT_REVIEW_KEY_SLOT) or ""
-                key_source = "独立审片密钥"
-                if not secret and _is_bailian_url(review_url):
-                    secret = read_secret("asr_api_key") or ""
-                    key_source = "复用百炼语音密钥"
-            if not secret and not cross_provider:
-                secret = read_secret("llm_api_key") or ""
-                key_source = "复用主模型密钥"
-        if not secret:
-            raise ValueError("未找到可用的独立审片 API Key，请先填写并保存")
-
-        endpoint = f"{review_url.rstrip('/')}/chat/completions"
-        payload = {
-            "model": review_model,
-            "messages": [{"role": "user", "content": "请回复 OK"}],
-            "max_tokens": 16,
-            "stream": False,
-        }
-        started = time.monotonic()
-        try:
-            response = await asyncio.to_thread(
-                providers.interruptible_network_call,
-                "model_test",
-                ("POST", endpoint, payload, secret),
-                kwargs={"timeout_seconds": 30, "operation": "finecut_review_test"},
-                deadline_seconds=35,
-            )
-        except providers.ProviderError as exc:
-            detail = exc.details or {}
-            status = detail.get("http_status")
-            hint = ""
-            if status == 404 and not review_url.rstrip("/").endswith("/v1"):
-                hint = "（提示：OpenAI 兼容接口的 Base URL 通常需要以 /v1 或 /compatible-mode/v1 结尾）"
-            raise HTTPException(
-                status_code=502,
-                detail=f"独立审片连接测试失败：{exc}{hint}",
-            ) from None
-
-        elapsed_ms = round((time.monotonic() - started) * 1000)
-        reply_text = ""
-        if isinstance(response, dict):
-            try:
-                content = response["choices"][0]["message"].get("content", "")
-                reply_text = content if isinstance(content, str) else str(content)
-            except (KeyError, IndexError, TypeError):
-                pass
-        return {
-            "ok": True,
-            "endpoint": endpoint,
-            "model": review_model,
-            "key_source": key_source,
-            "elapsed_ms": elapsed_ms,
-            "reply_preview": reply_text.strip()[:80],
-        }
 
     @app.post("/api/v1/finecut/music-library/scan")
     def scan_music_library(body: MusicLibraryScanRequest):
@@ -712,12 +519,6 @@ def register(app, settings, store, cloud_config):
         saved = _load_finecut_settings(store)
         if not req.music_dir and saved["music_dir"]:
             req.music_dir = saved["music_dir"]
-        if not req.review_base_url and saved["review_base_url"]:
-            req.review_base_url = saved["review_base_url"]
-        if not req.review_model_id and saved["review_model_id"]:
-            req.review_model_id = saved["review_model_id"]
-        if not req.review_api_key_slot and saved["review_api_key_slot"]:
-            req.review_api_key_slot = saved["review_api_key_slot"]
         if not req.skills and saved.get("default_skills"):
             req.skills = list(saved["default_skills"])
 
@@ -738,11 +539,18 @@ def register(app, settings, store, cloud_config):
         elif req.music == "import" or (effective_music == "import" and req.track) or req.track:
             store.get("finecut_music", req.track)
 
-        cfg = cloud_config().model_copy(deep=True)
-        if req.model_id.strip():
+        override = None
+        if req.provider_id.strip() and req.model_id.strip():
+            override = ModelBinding(provider_id=req.provider_id.strip(), model_id=req.model_id.strip())
+        elif req.provider_id.strip():
+            raise ValueError("临时切换精剪模型时需同时指定服务商与模型 ID")
+        cfg = resolve_cloud_config(store, text_role="finecut", text_override=override).model_copy(deep=True)
+        if req.model_id.strip() and not req.provider_id.strip():
             cfg.planner_model = req.model_id.strip()
         if req.target == "cover_redraw":
-            if saved.get("ai_cover_enabled") is False or not (cfg.image_base_url and cfg.image_model) or not _read_route_secret("image_generation_api_key"):
+            image_slot = cfg.image_api_key_slot or "image_generation_api_key"
+            has_img_key = _is_loopback_base_url(cfg.image_base_url) or bool(_read_route_secret(image_slot))
+            if saved.get("ai_cover_enabled") is False or not (cfg.image_base_url and cfg.image_model) or not has_img_key:
                 raise ValueError("当前未开启或未配置 AI 封面重绘模型，请先在设置中配置封面生图模型，或改为重新规划封面")
         else:
             model_api_key(cfg)

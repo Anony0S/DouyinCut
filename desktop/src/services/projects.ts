@@ -25,7 +25,16 @@ export const projectsApi = {
   deleteProject: (id: string) => api<{deleted_asset_id:string;deleted_plans:number;oss_audio_retained:boolean;cleanup_pending:string[]}>(`/projects/${encodeURIComponent(id)}`, 'DELETE'),
   upload: uploadVideo,
   importLocal: (path: string) => api<Job>('/assets/import-local', 'POST', { path }),
-  analyze: (id: string, draft: ProjectDraft, options: { refresh_asr: boolean; short_filler_filter: ShortFillerFilter | null }) =>
+  analyze: (
+    id: string,
+    draft: ProjectDraft,
+    options: {
+      refresh_asr: boolean
+      short_filler_filter: ShortFillerFilter | null
+      model_provider_id?: string | null
+      model_id?: string | null
+    },
+  ) =>
     api<Job>(`/assets/${encodeURIComponent(id)}/analyze`, 'POST', { ...draft, ...options }),
   savePlan: (plan: Plan) => api<Plan>(`/plans/${encodeURIComponent(plan.id)}`, 'PATCH', plan),
   deletePlan: (id: string) => api<{deleted_plan_id:string;source_asset_id:string;cleanup_pending:string[]}>(`/plans/${encodeURIComponent(id)}`, 'DELETE'),

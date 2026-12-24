@@ -71,16 +71,23 @@ def fetch_xingdongli_product_image(url: str, *, allowed_hosts) -> tuple[bytes, s
 
 def _safe_result_url(url: str, base_url: str) -> bool:
     parsed, base = urlparse(url), urlparse(base_url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if not parsed.hostname or parsed.username or parsed.password:
         return False
-    if parsed.port not in (None, 443):
+    if parsed.hostname != base.hostname:
+        return False
+    if base.scheme == "http":
+        from .providers import is_loopback_hostname
+        if not is_loopback_hostname(base.hostname):
+            return False
+        return parsed.scheme in ("http", "https") and parsed.port == base.port
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
         return False
     try:
         if ipaddress.ip_address(parsed.hostname).is_global is False:
             return False
     except ValueError:
         pass
-    return parsed.hostname == base.hostname
+    return True
 
 
 def request_image(config: dict, api_key: str, source_path: str, prompt: str) -> tuple[bytes, str]:
@@ -88,7 +95,7 @@ def request_image(config: dict, api_key: str, source_path: str, prompt: str) -> 
     model = config["image_model"]
     url = f"{base_url}/images/edits"
     timeout = config["image_timeout_seconds"]
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     source = Path(source_path)
     mime = mimetypes.guess_type(source.name)[0] or "image/jpeg"
     try:

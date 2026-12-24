@@ -18,15 +18,15 @@ from test_finecut import example, fake_network, isolate, planned_example, seed
 
 
 @pytest.mark.parametrize("case", [
-    "advice", "promo", "silent", "music_only", "caption", "repair",
-    "coupon_cover", "coupon_title", "coupon_caption", "coupon_advice", "coupon_voice",
+    "promo", "silent", "music_only", "caption",
+    "coupon_cover", "coupon_title", "coupon_caption", "coupon_voice",
 ])
 def test_unsafe_work_cannot_escape_through_review_cache_or_handoff(case, tmp_path, monkeypatch):
     isolate(monkeypatch)
     worker = seed(Settings(tmp_path))
     store = worker.store
     calls = []
-    spoken = "我穿的是二号" if case in ("advice", "caption", "repair") else "实拍"
+    spoken = "我穿的是二号" if case == "caption" else "实拍"
 
     if case == "coupon_voice":
         spoken = "到手只需九十九"
@@ -42,26 +42,13 @@ def test_unsafe_work_cannot_escape_through_review_cache_or_handoff(case, tmp_pat
                 return fake_network(kind, args, **kw)
             if "独立审片员" in system:
                 calls.append("review")
-                result = dict(verdict="通过", summary="音画清楚", can_inspect_video=True, can_inspect_audio=True,
-                              findings=[], heard_opening=spoken[:2], heard_ending=spoken[-2:])
-                if case in ("silent", "music_only"):
-                    result.update(heard_opening="", heard_ending="")
-                if case == "coupon_advice":
-                    result.update(verdict="返修", findings=[dict(
-                        level="必须修复", where="独立封面", observation="标题缺购买理由",
-                        remedy="请加上用券后只要９９")])
-                if case in ("advice", "repair") and calls.count("review") == 1:
-                    conflict = case == "advice"
-                    result.update(verdict="返修", findings=[dict(
-                        level="必须修复", where="开场",
-                        observation="主播说自己穿二号，画面贴纸标的是三号" if conflict else "字幕遮挡",
-                        remedy="以贴纸为准，把试穿字幕改为三号" if conflict else "字幕上移")])
+                raise AssertionError("Current production flow must not invoke cloud reviewer")
             else:
                 calls.append("create")
                 item = planned_example()
                 scene = item["scenes"][0]
                 scene["caption"] = spoken
-                if case == "caption" or (case in ("advice", "repair") and "review" in calls):
+                if case == "caption":
                     scene["caption"] = "主播试穿三号"
                 if case == "coupon_cover":
                     item["cover"]["title"] = "券后只要99"
@@ -95,17 +82,15 @@ def test_unsafe_work_cannot_escape_through_review_cache_or_handoff(case, tmp_pat
         assert not version["approved"] and version["evidence_gap"]
         assert version["reviews"][-1]["verdict"] == "待确认"
         assert client.post(f"{path}/{version['id']}/handoff").status_code == 422
-        assert calls.count("create") == (2 if case == "repair" else 1)
-        assert calls.count("review") == (1 if case in ("advice", "repair", "coupon_advice") else 0)
-        if case in ("advice", "repair"):
-            assert version["cut"]["scenes"][0]["caption"] == spoken
+        assert calls.count("create") == 1
+        assert calls.count("review") == 0
         if case == "silent":
             assert "静音" in version["evidence_gap"]
         if not repeat:
             first_calls = calls.copy()
         else:
             assert calls == first_calls
-        # The same blocked media must not be charged again under another reviewer.
+        # Blocked versions must also reject local recheck until fixed.
         response = client.post(path, json=dict(req, session=sid, base=version["id"], target="review",
                                                review_model_id="another"))
         assert response.status_code == 422 and not worker.run_once()
@@ -292,7 +277,7 @@ def test_never_join_different_evidence_fields():
     assert not job.evidence_gap(cut)
 
 
-@pytest.mark.parametrize("case", ["both", "voice", "caption", "repair", "subtitle", "ordinary"])
+@pytest.mark.parametrize("case", ["both", "voice", "caption", "subtitle", "ordinary"])
 def test_cross_scene_claim_worker(case, tmp_path, monkeypatch):
     isolate(monkeypatch)
     worker = seed(Settings(tmp_path))
@@ -316,16 +301,11 @@ def test_cross_scene_claim_worker(case, tmp_path, monkeypatch):
                 return fake_network(kind, args, **kw)
             if "独立审片员" in system["content"]:
                 calls.append("review")
-                result = dict(verdict="通过", summary="音画清楚", can_inspect_video=True,
-                              can_inspect_audio=True, heard_opening=spoken[0][:2],
-                              heard_ending=spoken[-1][-3:], findings=[])
-                if case == "repair" and calls.count("review") == 1:
-                    result.update(verdict="返修", findings=[dict(level="必须修复", where="字幕",
-                                                              observation="遮挡", remedy="上移")])
+                raise AssertionError("Current production flow must not invoke cloud reviewer")
             else:
                 calls.append("create")
                 data = json.loads(user["content"][0]["text"])
-                captions = price if case in ("both", "caption") or data["repair"] else normal
+                captions = price if case in ("both", "caption") else normal
                 if case == "subtitle":
                     # Only the second subtitle may change. Inspect the actual restricted cut.
                     captions = ["无关改动", price[1]] if data["base"] else [price[0], normal[1]]
@@ -368,10 +348,10 @@ def test_cross_scene_claim_worker(case, tmp_path, monkeypatch):
                            review_model_id="other")
             assert client.post(api, json=recheck).status_code == 422
             assert not worker.run_once()
-        if case in ("repair", "subtitle"):
-            assert [s["caption"] for s in version["cut"]["scenes"]] == (normal if case == "repair" else price)
-        assert calls.count("review") == int(case in ("repair", "subtitle", "ordinary"))
-        assert calls.count("create") == (2 if case in ("repair", "subtitle") else 1)
+        if case == "subtitle":
+            assert [s["caption"] for s in version["cut"]["scenes"]] == price
+        assert calls.count("review") == 0
+        assert calls.count("create") == (2 if case == "subtitle" else 1)
         if repeat:
             assert calls == first_calls
         else:

@@ -78,7 +78,7 @@ def _cached_stream_bounds(path: Path, settings) -> dict:
 
 # Keep previously paid model responses, but never inherit an older release decision.
 # commit_result is insert-only, so the completed work key must change with the rules too.
-EVIDENCE_POLICY = "evidence-v6"
+EVIDENCE_POLICY = "evidence-v7"
 
 _ORIG_CREDENTIALS_READ_SECRET = credentials.read_secret
 
@@ -161,6 +161,10 @@ def evidence_stamp(version):
     fields = ("cut", "video_hash", "cover_hash", "voice_edges", "voice_audible", "speech_units",
               "reviews", "evidence_gap", "approved")
     payload = [EVIDENCE_POLICY, *(version.get(field) for field in fields)]
+    if "verified_sources" in version:
+        payload.extend(["verified_sources", version["verified_sources"]])
+    if "music_source" in version:
+        payload.extend(["music_source", version["music_source"]])
     if version.get("manual_confirmed") is True:
         payload.extend(["manual_confirmed", True, version.get("manual_confirmed_at")])
     return fingerprint(payload)
@@ -170,14 +174,30 @@ def current_evidence(version):
     return version.get("evidence_stamp") == evidence_stamp(version)
 
 
+def evidence_status(version) -> str:
+    if not isinstance(version, dict) or not current_evidence(version):
+        return "invalid"
+    if version.get("manual_confirmed") is True:
+        return "manual_confirmed"
+    if version.get("approved") is True and not version.get("evidence_gap"):
+        return "approved"
+    return "needs_confirmation"
+
+
 def can_handoff(version):
-    return bool(
-        version
+    if not (
+        isinstance(version, dict)
         and version.get("video")
         and version.get("cover")
         and version.get("video_hash")
         and version.get("cover_hash")
-    )
+    ):
+        return False
+    if not current_evidence(version):
+        return False
+    if version.get("manual_confirmed") is True:
+        return True
+    return bool(version.get("approved") is True and not version.get("evidence_gap"))
 
 
 def confirm_version(store, version_id: str) -> dict:
@@ -186,7 +206,7 @@ def confirm_version(store, version_id: str) -> dict:
     verify_pair(item)
     if not current_evidence(item):
         raise ValueError("历史版本缺少当前核验记录，请重新制作后再确认")
-    if item.get("manual_confirmed") is True or can_handoff(item):
+    if item.get("manual_confirmed") is True:
         return item
     item["manual_confirmed"] = True
     item["manual_confirmed_at"] = round(time.time(), 3)
@@ -205,7 +225,9 @@ def versions(store, session):
                             "json_extract(body,'$.session')=? ORDER BY created", (session,))
         items = [json.loads(r[0]) for r in rows]
         for item in items:
-            if not current_evidence(item):
+            status = evidence_status(item)
+            item["evidence_status"] = status
+            if status == "invalid":
                 gap = "历史版本缺少当前价格、商品或音频核验记录，请重新创作。"
                 item.update(approved=False, repair_stop_reason="local_evidence", evidence_gap=gap)
                 item.setdefault("reviews", []).append(Review(verdict="待确认", summary=gap, findings=[]).model_dump())
@@ -238,8 +260,12 @@ def _describe_cut_durations(cut, lines) -> str:
 
 def verify_pair(version):
     for kind in ("video", "cover"):
-        path = Path(version[kind])
-        if not path.is_file() or digest(path) != version[kind + "_hash"]:
+        raw_path = version.get(kind) if isinstance(version, dict) else None
+        expected_hash = version.get(kind + "_hash") if isinstance(version, dict) else None
+        if not isinstance(raw_path, str) or not raw_path or not isinstance(expected_hash, str) or not expected_hash:
+            raise ValueError("成片或封面缺失、内容不符，请重新制作该版本")
+        path = Path(raw_path)
+        if not path.is_file() or digest(path) != expected_hash:
             raise ValueError("成片或封面缺失、内容不符，请重新制作该版本")
 
 
@@ -522,6 +548,11 @@ class Production:
         self.allowed, self.lines, self.files, self.index = {}, {}, [], {}
         self._assets, self._limits = {}, {}
         self._full_analyzed = False
+        self._sources_verified = False
+        self._manual_same_product_main = bool(self.req.skip_product_check)
+        self._proposal_corrections_used = 0
+        self._attempted_proposal_sigs: set[str] = set()
+        self._attempted_render_keys: set[str] = set()
         self._active_draft: fc_tools.DraftSession | None = None
         self.previous_sources = {}
         self.base = self.store.get("finecut", self.req.base) if self.req.base else None
@@ -537,7 +568,15 @@ class Production:
         self.requirements = [self.req.instructions]
         node = self.base
         while node and len(self.requirements) < 12:
+            node_valid = current_evidence(node)
+            if node_valid and any(
+                isinstance(item, dict) and item.get("index") == 0 and item.get("manual_same_product")
+                for item in (node.get("verified_sources") or [])
+            ):
+                self._manual_same_product_main = True
             prior = self.store.job(node["job"])["payload"]["request"]
+            if node_valid and prior.get("skip_product_check"):
+                self._manual_same_product_main = True
             self.requirements.insert(0, prior["instructions"])
             node = self.store.get("finecut", node["base"]) if node["base"] else None
 
@@ -592,6 +631,155 @@ class Production:
                 lines.append([a, b, item.text])
         return lines
 
+    def _resolve_inherited_allowed(self, limits: dict[int, object]) -> dict[int, object] | None:
+        """Intersect a valid base version's verified same-product source whitelist with current valid stream limits."""
+        if not isinstance(self.base, dict) or not current_evidence(self.base):
+            return None
+        raw = self.base.get("verified_sources")
+        if not isinstance(raw, list) or not raw:
+            return None
+        inherited = {}
+        for entry in raw:
+            if not isinstance(entry, dict):
+                return None
+            idx = entry.get("index")
+            aid = entry.get("id")
+            sha = entry.get("sha256")
+            start = entry.get("start")
+            end = entry.get("end")
+            if (
+                not isinstance(idx, int)
+                or isinstance(idx, bool)
+                or not isinstance(aid, str)
+                or not isinstance(sha, str)
+                or not isinstance(start, int)
+                or isinstance(start, bool)
+                or not isinstance(end, int)
+                or isinstance(end, bool)
+            ):
+                return None
+            if idx not in limits or idx not in self._assets:
+                return None
+            asset = self._assets[idx]
+            if asset.id != aid or asset.sha256 != sha:
+                return None
+            inter_start = max(limits[idx].start, start)
+            inter_end = min(limits[idx].end, end)
+            if inter_end > inter_start + 100:
+                inherited[idx] = limits[idx].model_copy(update=dict(start=inter_start, end=inter_end))
+            if idx == 0 and entry.get("manual_same_product"):
+                self._manual_same_product_main = True
+        return inherited or None
+
+    def _used_base_sources(self, limits: dict[int, object]) -> dict[int, object]:
+        """Fallback source set for legacy 0-LLM revisions lacking verified_sources metadata."""
+        if self.original is None:
+            return {}
+        used = {self.original.cover.shot.source}
+        for scene in self.original.scenes:
+            if scene.voice is not None:
+                used.add(scene.voice.source)
+            for shot in scene.panels:
+                used.add(shot.source)
+            for sub in scene.sub_shots:
+                used.add(sub.shot.source)
+        return {i: limits[i] for i in sorted(used) if i in limits}
+
+    def _serialized_verified_sources(self) -> list[dict]:
+        return [
+            {
+                "index": int(idx),
+                "id": self._assets[idx].id,
+                "sha256": self._assets[idx].sha256,
+                "start": int(scope.start),
+                "end": int(scope.end),
+                "manual_same_product": bool(idx == 0 and self._manual_same_product_main),
+            }
+            for idx, scope in sorted(self.allowed.items())
+            if idx in self._assets
+        ]
+
+    def _inspect_verified_sources(self, limits: dict[int, object], *, collect_media: bool = False) -> bool:
+        """Verify same-product eligibility for all sources, excluding wrong-product auxiliaries."""
+        assets = self._assets
+        is_base_revision = self._is_base_revision()
+        references = []
+        self.allowed = {}
+        if collect_media:
+            self.files = []
+            self.index = {}
+        for i, src in enumerate(self.req.sources):
+            if not is_base_revision:
+                self.stage(f"分析素材 {i+1} · 检查款式与无声动作")
+            asset = assets[i]
+            first, end = limits[i].start, limits[i].end
+            n = min(24, max(1, (end - first) // 2500))
+            times = [first + int((end - first - 100) * (j + 0.25) / n) for j in range(n)]
+
+            def sample(t, _i=i):
+                return (f"source={_i} {t}ms", self.renderer.frame(Shot(source=_i, start=t)))
+
+            sparse = [sample(t) for t in times if src.start <= t < src.end - 34]
+            if not sparse:
+                raise ValueError("范围内没有可用画面，请调整区间")
+            observed = self.agent.ask(
+                INSPECT,
+                Inspection,
+                dict(product=self.req.product, facts=self.req.facts, source=i, range=dict(start=first, end=end)),
+                references + sparse,
+            )
+            if not observed.same_product or inspection_conflict(observed.evidence):
+                if i == 0:
+                    if not (self.req.skip_product_check or self._manual_same_product_main):
+                        self.state["question"] = "请核对主视频和商品。" + observed.evidence
+                        self.save()
+                        return False
+                    self._manual_same_product_main = True
+                    self.stage("素材 1 · 已人工确认同款，跳过款式拦截继续剪辑")
+                else:
+                    self.stage(f"排除辅助素材 {i} · " + observed.evidence)
+                    continue
+            if not i:
+                references = sparse[::max(1, n // 4)][:4]
+            self.allowed[i] = src.model_copy(update=dict(start=first, end=end))
+            if not is_base_revision:
+                self.stage(f"素材 {i+1} · " + observed.evidence)
+            if not collect_media:
+                continue
+            lines = self.speech(i, src, asset, self.allowed[i])
+            self.lines[i] = lines
+            if not is_base_revision:
+                self.stage(f"初筛素材 {i+1} · 本地扫描无声动作与亮度特征")
+            try:
+                features = vision.scan_video_features(
+                    asset, self.settings, first, end, lines, self.ctx.checkpoint, self.root / "cache"
+                )
+            except (MediaError, OSError, ValueError) as exc:
+                logger.warning("Finecut local vision scan skipped (job=%s, source=%s): %s", self.job, i, exc)
+                features = {"visual_peaks": [], "silent_actions": [], "quality_summary": {}}
+            dense = sorted({t + delta for t in observed.moments for delta in (-400, 0, 400)
+                            if first <= t + delta < end - 100})
+            budget = max(6, 32 // len(self.req.sources))
+            take = min(len(sparse), budget // 2)
+            overview = [sparse[round(k * (len(sparse) - 1) / max(1, take - 1))] for k in range(take)]
+            if self.req.target != "subtitle":
+                seen = set(times)
+                extra = [t for t in dense if t not in seen][:budget - len(overview)]
+                self.files.extend(overview + [sample(t) for t in extra])
+            self.index[i] = dict(
+                start=first,
+                end=end,
+                evidence=observed.evidence,
+                speech=[[idx, a, b, max(0, b - a), text] for idx, (a, b, text) in enumerate(lines)],
+                silent_actions=features.get("silent_actions", []),
+                visual_peaks=features.get("visual_peaks", []),
+                quality_summary=features.get("quality_summary", {}),
+            )
+        self._sources_verified = True
+        if collect_media:
+            self._full_analyzed = True
+        return True
+
     def analyze(self):
         assets = sources(self.store, self.req)
         self.agent.scope = self.reviewer.scope = fingerprint([
@@ -623,21 +811,59 @@ class Production:
             if not current_evidence(self.base) or self.base.get("evidence_gap"):
                 raise ValueError("原版证据不足，请先核实并修改作品")
             verify_pair(self.base)
+            inherited = self._resolve_inherited_allowed(limits)
+            if inherited is not None:
+                self.allowed = inherited
+                self._sources_verified = True
+            else:
+                self.allowed = self._used_base_sources(limits)
+                self._sources_verified = False
             return True
         if self.cover_redraw_only():
             verify_pair(self.base)
-            self.allowed = dict(limits)
+            inherited = self._resolve_inherited_allowed(limits)
+            if inherited is not None:
+                self.allowed = inherited
+                self._sources_verified = True
+            else:
+                self.allowed = self._used_base_sources(limits)
+                self._sources_verified = False
+            return True
+        if self.remix_only():
+            verify_pair(self.base)
+            inherited = self._resolve_inherited_allowed(limits)
+            if inherited is not None:
+                self.allowed = inherited
+                self._sources_verified = True
+            else:
+                self.allowed = self._used_base_sources(limits)
+                self._sources_verified = False
+            for i in sorted({s.voice.source for s in self.original.scenes if s.voice}):
+                if i in self.allowed:
+                    self.lines[i] = self.speech(i, self.req.sources[i], assets[i], self.allowed[i])
             return True
         if self.agent_only():
             verify_pair(self.base)
-            self.allowed = dict(limits)
+            inherited = self._resolve_inherited_allowed(limits)
+            if inherited is not None:
+                self.allowed = inherited
+                self._sources_verified = True
+            else:
+                if not self._inspect_verified_sources(limits, collect_media=False):
+                    return False
             return True
         if self.cover_only():
             verify_pair(self.base)
-            self.allowed = dict(limits)
-            for i, src in enumerate(self.req.sources):
-                self.lines[i] = self.speech(i, src, assets[i], limits[i])
-            self._prepare_cover_reference_frames(limits)
+            inherited = self._resolve_inherited_allowed(limits)
+            if inherited is not None:
+                self.allowed = inherited
+                self._sources_verified = True
+            else:
+                if not self._inspect_verified_sources(limits, collect_media=False):
+                    return False
+            for i, scope in self.allowed.items():
+                self.lines[i] = self.speech(i, self.req.sources[i], assets[i], scope)
+            self._prepare_cover_reference_frames(self.allowed)
             return True
         return self.ensure_full_analysis()
 
@@ -647,85 +873,16 @@ class Production:
             return self.lines[source_idx]
         if source_idx not in self._assets or source_idx not in self._limits:
             return []
+        scope = self.allowed.get(source_idx) or self._limits[source_idx]
         src = self.req.sources[source_idx]
-        self.lines[source_idx] = self.speech(source_idx, src, self._assets[source_idx], self._limits[source_idx])
+        self.lines[source_idx] = self.speech(source_idx, src, self._assets[source_idx], scope)
         return self.lines[source_idx]
 
     def ensure_full_analysis(self) -> bool:
         """Run full visual inspection + ASR + local motion scan (idempotent; skips if already done)."""
         if self._full_analyzed:
             return True
-        assets = self._assets
-        limits = self._limits
-        is_base_revision = self._is_base_revision()
-        references = []
-        for i, src in enumerate(self.req.sources):
-            if not is_base_revision:
-                self.stage(f"分析素材 {i+1} · 检查款式与无声动作")
-            asset = assets[i]
-            first, end = limits[i].start, limits[i].end
-            if self.remix_only():
-                self.allowed[i] = limits[i]
-                self.lines[i] = (self.speech(i, src, asset, limits[i]) if any(
-                    s.voice and s.voice.source == i for s in self.original.scenes) else [])
-                continue
-            n = min(24, max(1, (end-first)//2500))
-            times = [first + int((end-first-100)*(j+.25)/n) for j in range(n)]
-
-            def sample(t):
-                return (f"source={i} {t}ms", self.renderer.frame(Shot(source=i, start=t)))
-
-            sparse = [sample(t) for t in times if src.start <= t < src.end-34]
-            if not sparse:
-                raise ValueError("范围内没有可用画面，请调整区间")
-            observed = self.agent.ask(INSPECT, Inspection, dict(
-                product=self.req.product, facts=self.req.facts, source=i, range=dict(start=first, end=end)), references + sparse)
-            if not observed.same_product or inspection_conflict(observed.evidence):
-                if i == 0:
-                    if not self.req.skip_product_check:
-                        self.state["question"] = "请核对主视频和商品。" + observed.evidence
-                        self.save()
-                        return False
-                    self.stage("素材 1 · 已人工确认同款，跳过款式拦截继续剪辑")
-                else:
-                    self.stage(f"排除辅助素材 {i} · " + observed.evidence)
-                    continue
-            if not i:
-                references = sparse[::max(1, n//4)][:4]
-            self.allowed[i] = src.model_copy(update=dict(start=first, end=end))
-            if not is_base_revision:
-                self.stage(f"素材 {i+1} · " + observed.evidence)
-            lines = self.speech(i, src, asset, self.allowed[i])
-            self.lines[i] = lines
-            if not is_base_revision:
-                self.stage(f"初筛素材 {i+1} · 本地扫描无声动作与亮度特征")
-            try:
-                features = vision.scan_video_features(
-                    asset, self.settings, first, end, lines, self.ctx.checkpoint, self.root / "cache"
-                )
-            except (MediaError, OSError, ValueError) as exc:
-                logger.warning("Finecut local vision scan skipped (job=%s, source=%s): %s", self.job, i, exc)
-                features = {"visual_peaks": [], "silent_actions": [], "quality_summary": {}}
-            dense = sorted({t+delta for t in observed.moments for delta in (-400, 0, 400)
-                            if first <= t+delta < end-100})
-            budget = max(6, 32 // len(self.req.sources))
-            take = min(len(sparse), budget//2)
-            overview = [sparse[round(k*(len(sparse)-1)/max(1, take-1))] for k in range(take)]
-            if self.req.target != "subtitle":
-                seen = set(times)
-                extra = [t for t in dense if t not in seen][:budget-len(overview)]
-                self.files.extend(overview + [sample(t) for t in extra])
-            self.index[i] = dict(
-                start=first,
-                end=end,
-                evidence=observed.evidence,
-                speech=[[idx, a, b, max(0, b - a), text] for idx, (a, b, text) in enumerate(lines)],
-                silent_actions=features.get("silent_actions", []),
-                visual_peaks=features.get("visual_peaks", []),
-                quality_summary=features.get("quality_summary", {}),
-            )
-        self._full_analyzed = True
-        return True
+        return self._inspect_verified_sources(self._limits, collect_media=True)
 
     def _prepare_cover_reference_frames(self, limits: dict[int, object]) -> None:
         """Prepare a compact frame set (current cover + up to 5 overview frames) for fast cover-only planning."""
@@ -906,6 +1063,8 @@ class Production:
             "active_skills": [s.summary_dict() for s in self.active_skills],
             "available_skills": [s.summary_dict() for s in all_skills if s.id not in active_ids],
         }
+        if self.req.music not in ("auto", "keep"):
+            agent_data["requested_music"] = self.req.music
         files: list[tuple[str, Path]] = []
         shot = self.original.cover.shot
         scope = self.allowed.get(shot.source)
@@ -1001,8 +1160,13 @@ class Production:
     def _make_tool_handler(self):
         return fc_tools.build_production_registry(self, draft=None).dispatch
 
-    def propose(self, previous, repair=None):
+    def propose(self, previous, repair=None, *, max_corrections: int | None = None):
         req = self.req
+        if repair is None:
+            self._proposal_corrections_used = 0
+            self._attempted_proposal_sigs = set()
+            self._attempted_render_keys = set()
+        effective_max_corr = 2 if max_corrections is None else max(0, int(max_corrections))
         current_source_ids = [s.id for s in req.sources]
         suggested_sec = max(15, min(150, int(getattr(req, "target_duration", 60) or 60)))
         avail_speech_s = round(
@@ -1065,6 +1229,7 @@ class Production:
                     continue
                 voice_issue = self.voice_continuity_issue(validated)
                 if voice_issue:
+                    self._attempted_render_keys.add(self.render_key(validated))
                     problems.append(f"作品 {idx} 口播不连贯：{voice_issue}")
                     continue
                 seen.append(validated)
@@ -1079,11 +1244,19 @@ class Production:
             valid = True
             for idx, item in enumerate(reply.works, 1):
                 try:
-                    seen.append(self.checked_cut(item.model_copy(deep=True), seen))
+                    validated = self.checked_cut(item.model_copy(deep=True), seen)
                 except ValueError as exc:
                     # Preserve valid siblings, but never promote a bad batch to the paid cache.
                     logger.warning("Finecut proposal work %s validation failed (job=%s): %s", idx, self.job, exc)
                     valid = False
+                    continue
+                voice_issue = self.voice_continuity_issue(validated)
+                if voice_issue:
+                    self._attempted_render_keys.add(self.render_key(validated))
+                    logger.warning("Finecut proposal work %s voice continuity failed (job=%s): %s", idx, self.job, voice_issue)
+                    valid = False
+                    continue
+                seen.append(validated)
             return valid
 
         if repair is None:
@@ -1108,7 +1281,7 @@ class Production:
         create_prompt = CREATE + fc_skills.render_skills_prompt(
             self.active_skills, categories=("editing", "cover", "copy")
         )
-        return self.agent.ask_with_tools(
+        reply = self.agent.ask_with_tools(
             create_prompt,
             Proposal,
             data,
@@ -1117,19 +1290,44 @@ class Production:
             max_rounds=6,
             check=check,
             diagnose=diagnose,
-            max_corrections=2,
+            max_corrections=effective_max_corr,
+            attempted_candidates=self._attempted_proposal_sigs,
             on_correction=on_correction,
             on_tool_trace=on_tool_trace,
         )
+        self._proposal_corrections_used += getattr(self.agent, "last_corrections_used", 0)
+        return reply
 
     def checked_cut(self, cut, previous):
         resolved = resolve_cut(cut, self.lines)
         if self.cover_redraw_only():
             return restrict(resolved, self.original, self.req)
+        if self.req.target == "review":
+            restricted = restrict(resolved, self.original, self.req)
+            for shot, dur, label in [(restricted.cover.shot, 34, "封面")]:
+                scope = self.allowed.get(shot.source)
+                if not scope or not scope.start <= shot.start < shot.start + dur <= scope.end:
+                    raise ValueError(f"{label}镜头越界或来自未核实素材")
+            for idx, scene in enumerate(restricted.scenes, 1):
+                for p_idx, shot in enumerate(scene.panels, 1):
+                    scope = self.allowed.get(shot.source)
+                    if not scope or not scope.start <= shot.start < shot.start + scene.duration <= scope.end:
+                        raise ValueError(f"第 {idx} 镜画面 {p_idx} 镜头越界或来自未核实素材")
+                if scene.voice:
+                    scope = self.allowed.get(scene.voice.source)
+                    if not scope or not scope.start <= scene.voice.start < scene.voice.start + scene.duration <= scope.end:
+                        raise ValueError(f"第 {idx} 镜口播镜头越界或来自未核实素材")
+            return Cut.model_validate(restricted.model_dump())
         if self.agent_only():
             draft = self._active_draft
             if draft is not None and not draft.scenes_changed:
-                # Scenes are untouched from verified base: validate cover bounds & Cut schema without needing ASR lines.
+                # Scenes are untouched from verified base: validate cover bounds, explicit music & Cut schema.
+                if self.req.music not in ("auto", "keep"):
+                    resolved.music = self.req.music
+                if resolved.music in ("import", "library"):
+                    _, eff_track, _ = self._effective_music_config(resolved.music)
+                    if not eff_track:
+                        raise ValueError("需要先导入或选择获准使用的音乐")
                 scope = self.allowed.get(resolved.cover.shot.source)
                 if not scope or not scope.start <= resolved.cover.shot.start < resolved.cover.shot.start + 34 <= scope.end:
                     raise ValueError("封面镜头越界或来自未核实素材")
@@ -1162,17 +1360,34 @@ class Production:
             files = [("本版混音成片", media), ("独立封面", cover)]
             return self.reviewer.ask(REVIEW, Review, context, files, video_hash=digest(video))
 
+    def _scenes_unchanged_from_base(self, cut) -> bool:
+        base = getattr(self, "base", None)
+        original = getattr(self, "original", None)
+        if base is None or original is None:
+            return False
+        return [s.model_dump(exclude={"evidence", "locked"}) for s in cut.scenes] == [
+            s.model_dump(exclude={"evidence", "locked"}) for s in original.scenes
+        ]
+
+    def _base_has_clean_evidence(self) -> bool:
+        base = getattr(self, "base", None)
+        return bool(base and current_evidence(base) and not base.get("evidence_gap"))
+
     def voice_edges(self, cut):
         # Keep this comparison on the machine. The reviewer never receives the ASR.
         base = getattr(self, "base", None)
-        if base is not None and (
-            self.req.target in ("review", "cover", "cover_redraw")
-            or (self.agent_only() and getattr(self, "_active_draft", None) is not None and not self._active_draft.scenes_changed)
-        ):
-            return base.get("voice_edges", [])
         voiced = [s for s in cut.scenes if s.voice]
         if not voiced:
             return []
+        if base is not None and self._scenes_unchanged_from_base(cut) and self._base_has_clean_evidence() and (
+            self.req.target in ("review", "cover", "cover_redraw")
+            or any(s.voice.source not in self.lines for s in voiced)
+        ):
+            if "voice_edges" in base:
+                return list(base["voice_edges"])
+        for s in (voiced[0], voiced[-1]):
+            if s.voice.source not in self.lines and hasattr(self, "_assets") and s.voice.source in self._assets:
+                self.ensure_speech_loaded(s.voice.source)
         return ["".join(line[2] for line in speech_window(s, self.lines[s.voice.source])["used"])
                 for s in (voiced[0], voiced[-1])]
 
@@ -1190,12 +1405,17 @@ class Production:
 
     def speech_units(self, cut):
         base = getattr(self, "base", None)
-        if base is not None and (
+        voiced = [s for s in cut.scenes if s.voice]
+        if base is not None and self._scenes_unchanged_from_base(cut) and self._base_has_clean_evidence() and (
             self.req.target in ("review", "cover", "cover_redraw")
-            or (self.agent_only() and getattr(self, "_active_draft", None) is not None and not self._active_draft.scenes_changed)
+            or any(s.voice.source not in self.lines for s in voiced)
         ):
-            return {tuple(item) for item in base["speech_units"]}
-        return {value for scene in cut.scenes if scene.voice
+            if "speech_units" in base:
+                return {tuple(item) for item in base["speech_units"]}
+        for scene in voiced:
+            if scene.voice.source not in self.lines and hasattr(self, "_assets") and scene.voice.source in self._assets:
+                self.ensure_speech_loaded(scene.voice.source)
+        return {value for scene in voiced
                 for row in speech_window(scene, self.lines[scene.voice.source])["used"]
                 for value in quantities(row[2])}
 
@@ -1257,8 +1477,6 @@ class Production:
         return ""
 
     def evidence_gap(self, cut):
-        if self.req.target == "review":
-            return self.base["evidence_gap"]
         facts = quantities(self.req.facts)
         spoken = self.speech_units(cut)
         if inconsistent(spoken, facts):
@@ -1280,6 +1498,8 @@ class Production:
             return "标题、封面或发布文案含缺少同款证据的数值，请核实。"
         # Use the final, scope-restricted edit order, never source timestamps
         # or the before/after context supplied to the creator.
+        scenes_unchanged = self._scenes_unchanged_from_base(cut)
+        can_reuse_base_speech = scenes_unchanged and self._base_has_clean_evidence()
         voice_parts = []
         caption_parts = []
         for scene in cut.scenes:
@@ -1294,6 +1514,11 @@ class Production:
             if evidence_conflict(caption):
                 return "字幕中的实拍动作或商品条件待核实，请与原声对照。"
             if scene.voice:
+                if scene.voice.source not in self.lines:
+                    if can_reuse_base_speech:
+                        continue
+                    if hasattr(self, "_assets") and scene.voice.source in self._assets:
+                        self.ensure_speech_loaded(scene.voice.source)
                 used = speech_window(scene, self.lines[scene.voice.source])["used"]
                 voice_parts.extend(line[2] for line in used)
                 original = "".join(line[2] for line in used)
@@ -1312,7 +1537,11 @@ class Production:
             voice_issue = self.voice_continuity_issue(cut)
             if voice_issue:
                 return voice_issue
-        if not voiced and (any(self.lines.values()) or self.remix_only()):
+        if not voiced and (
+            any(self.lines.values())
+            or self.remix_only()
+            or (not can_reuse_base_speech and bool(getattr(self, "_assets", None)) and any(a.has_audio for a in self._assets.values()))
+        ):
             if not self._wants_silent_video():
                 return "有可用口播但方案未安排原声，请保留讲解或明确要求纯配乐。"
         if any(map(price_claim, [strip_emphasis(cut.angle), *labels])):
@@ -1362,10 +1591,105 @@ class Production:
     def _video_signature(cut):
         return fingerprint([cut.music, [s.model_dump(exclude={"evidence", "locked"}) for s in cut.scenes]])
 
-    def _can_reuse_base_video(self, cut, track) -> bool:
-        if not self.base or self.original is None or track is not None:
+    def _base_music_info(self) -> tuple[str, str, str]:
+        if not self.base or self.original is None:
+            return ("auto", "", "")
+        mode = str(self.original.music)
+        if mode not in ("import", "library"):
+            return (mode, "", "")
+        track_id = ""
+        music_dir = ""
+        node = self.base
+        depth = 0
+        while node and depth < 16:
+            node_req = self.store.job(node["job"])["payload"]["request"]
+            if not track_id and node_req.get("track"):
+                track_id = str(node_req["track"])
+            if not music_dir and node_req.get("music_dir"):
+                music_dir = str(node_req["music_dir"])
+            if track_id and (mode != "library" or music_dir):
+                break
+            node = self.store.get("finecut", node["base"]) if node.get("base") else None
+            depth += 1
+        return (mode, track_id, music_dir)
+
+    def _effective_music_config(self, cut_music: str | None = None) -> tuple[str, str, str]:
+        if self.req.music not in ("auto", "keep"):
+            mode = str(self.req.music)
+            track_id = str(self.req.track or "") if mode in ("import", "library") else ""
+            music_dir = str(self.req.music_dir or "") if mode == "library" else ""
+            return (mode, track_id, music_dir)
+        if self.req.music == "keep" and self.base is not None and self.original is not None:
+            base_mode, base_track, base_dir = self._base_music_info()
+            mode = str(cut_music or self.payload.get("effective_music") or base_mode)
+            if mode in ("import", "library"):
+                track_id = str(self.req.track or base_track)
+                music_dir = str(self.req.music_dir or base_dir)
+                return (mode, track_id, music_dir)
+            return (mode, "", "")
+        mode = str(cut_music or self.req.music)
+        track_id = str(self.req.track or "") if mode in ("import", "library") else ""
+        music_dir = str(self.req.music_dir or "") if mode == "library" else ""
+        return (mode, track_id, music_dir)
+
+    def _resolve_track_path(self, music_mode: str) -> Path | None:
+        if music_mode == "library":
+            _, track_id, music_dir = self._effective_music_config("library")
+            if not music_dir:
+                raw_settings = self.store.cached("finecut-settings") or {}
+                if isinstance(raw_settings, dict):
+                    music_dir = str(raw_settings.get("music_dir") or "").strip()
+            if not track_id:
+                raise ValueError("请先从本地音乐库选择曲目")
+            from . import resources
+            resolved = resources.resolve_library_track(
+                music_dir, track_id, self.settings.ffmpeg, self.settings.ffprobe
+            )
+            if not resolved:
+                raise ValueError("所选本地音乐库曲目不存在")
+            track = Path(resolved["path"]) if isinstance(resolved, dict) else Path(resolved)
+            if not track.is_file():
+                raise ValueError("所选本地音乐库曲目不存在")
+            return track
+        if music_mode == "import":
+            _, track_id, _ = self._effective_music_config("import")
+            if not track_id:
+                raise ValueError("请先导入获准使用的音乐")
+            audio = self.store.get("finecut_music", track_id)
+            track = Path(audio["path"])
+            if not track.is_file() or digest(track) != audio["hash"]:
+                raise ValueError("音乐文件已变更，请重新导入")
+            return track
+        return None
+
+    def _music_source_record(self, cut: Cut) -> dict:
+        mode, track_id, music_dir = self._effective_music_config(cut.music)
+        return {
+            "music": mode,
+            "track": track_id if mode in ("import", "library") else "",
+            "music_dir": music_dir if mode == "library" else "",
+        }
+
+    def _can_reuse_base_video(self, cut, track=None) -> bool:
+        if not self.base or self.original is None:
             return False
-        return self._video_signature(cut) == self._video_signature(self.original)
+        if self._video_signature(cut) != self._video_signature(self.original):
+            return False
+        if cut.music in ("import", "library"):
+            _, base_track, base_dir = self._base_music_info()
+            _, eff_track, eff_dir = self._effective_music_config(cut.music)
+            if eff_track != base_track:
+                return False
+            if cut.music == "library" and eff_dir and base_dir:
+                try:
+                    if Path(eff_dir).resolve() != Path(base_dir).resolve():
+                        return False
+                except OSError:
+                    if eff_dir != base_dir:
+                        return False
+        elif track is not None:
+            return False
+        return True
 
     def _prepare_ai_cover_backdrop(
         self,
@@ -1456,73 +1780,159 @@ class Production:
             self.stage(f"作品 {idx+1} · AI 封面背景重绘失败，已自动回退本地实拍封面（{str(exc)[:100]}）")
             return None
 
-    def make(self, idx, cut, previous, track):
+    def _commit_rebuilt_version(self, cache_key: str, version: dict):
+        now = time.time()
+        encoded = json.dumps(version, ensure_ascii=False)
+        with self.store.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT owner,lease,state FROM jobs WHERE id=?", (self.job,)).fetchone()
+            if row is None or row["owner"] != self.ctx.owner or (row["lease"] or 0) < now or row["state"] != "running":
+                raise RuntimeError("任务租约已失效，拒绝发布结果")
+            updated = conn.execute(
+                "UPDATE objects SET body=?, created=? WHERE kind='finecut' AND id=?",
+                (encoded, now, version["id"]),
+            ).rowcount
+            if not updated:
+                conn.execute(
+                    "INSERT INTO objects VALUES(?,?,?,?,?)",
+                    ("finecut", version["id"], version.get("revision", 1), encoded, now),
+                )
+            conn.execute("INSERT OR REPLACE INTO cache VALUES(?,?)", (cache_key, encoded))
+
+    def make(self, idx, cut, previous, track, *, replace_version: dict | None = None):
         req = self.req
         reviews: list[dict] = []
         stop_reason = "approved"
-        seen = set()
-        for cycle in range(3):
+        max_total_repairs = 2
+        used_repairs = int(getattr(self, "_proposal_corrections_used", 0))
+        seen = set(getattr(self, "_attempted_render_keys", set()))
+        enforce_voice_continuity = (
+            req.target not in ("review", "cover", "cover_redraw", "music")
+            and not (self.agent_only() and self._active_draft is not None and not self._active_draft.full_recomposed)
+            and not self.remix_only()
+        )
+        repair_cycle = 0
+        while True:
             cut = self.checked_cut(cut, previous)
             self.renderer.adapt(cut)
-            if (
-                cycle < 2
-                and req.target not in ("review", "cover", "cover_redraw", "music")
-                and not (self.agent_only() and self._active_draft is not None and not self._active_draft.full_recomposed)
-                and not self.remix_only()
-            ):
+            if enforce_voice_continuity:
                 voice_issue = self.voice_continuity_issue(cut)
                 if voice_issue:
-                    self.stage(f"作品 {idx+1} · 检测到过多无原声分镜，自动返修补齐主播口播")
-                    seen.add(self.render_key(cut))
-                    silent_nums = "、".join(
-                        f"#{i + 1}" for i, s in enumerate(cut.scenes) if s.voice is None
-                    )
-                    auto_review = Review(
-                        verdict="返修",
-                        summary=voice_issue[:300],
-                        findings=[
-                            Finding(
-                                level="必须修复",
-                                where=f"分镜 {silent_nums}" if silent_nums else "全片口播衔接",
-                                observation=voice_issue[:300],
-                                remedy=(
-                                    "将分屏、对照卡与细节特写改为声画分离补镜（保留主播讲解原声 voice，"
-                                    "只换 panels 或在有声镜内加 sub_shots），不要插入连续无声分镜；"
-                                    "若干净口播时长不足目标时长，直接删去多余无声空镜保留紧凑全程有声成片。"
-                                ),
-                            )
-                        ],
-                        can_inspect_video=True,
-                        can_inspect_audio=True,
-                    )
-                    try:
-                        reply = self.propose(
-                            previous,
-                            dict(
-                                current=to_planned_cut(cut, self.lines),
-                                review=auto_review.model_dump(),
-                                cycle=cycle + 1,
-                            ),
+                    rk = self.render_key(cut)
+                    if used_repairs < max_total_repairs and rk not in seen:
+                        self.stage(f"作品 {idx+1} · 检测到过多无原声分镜，自动返修补齐主播口播")
+                        seen.add(rk)
+                        self._attempted_render_keys.add(rk)
+                        used_repairs += 1
+                        repair_cycle += 1
+                        self._proposal_corrections_used = used_repairs
+                        silent_nums = "、".join(
+                            f"#{i + 1}" for i, s in enumerate(cut.scenes) if s.voice is None
                         )
-                        if reply.works:
-                            candidate = self.checked_cut(reply.works[0], previous)
-                            if self.render_key(candidate) not in seen:
-                                cut = candidate
-                                continue
-                    except providers.ProviderError:
-                        self.state["question"] = "返修请求异常，结果待确认。请核查服务商记录后恢复。"
-                        self.save()
-                        raise
-                    except ValueError as exc:
-                        logger.warning("Auto voice-continuity repair skipped (job=%s): %s", self.job, exc)
-            out = self.folder / f"work-{idx+1}-{cycle}"
+                        auto_review = Review(
+                            verdict="返修",
+                            summary=voice_issue[:300],
+                            findings=[
+                                Finding(
+                                    level="必须修复",
+                                    where=f"分镜 {silent_nums}" if silent_nums else "全片口播衔接",
+                                    observation=voice_issue[:300],
+                                    remedy=(
+                                        "将分屏、对照卡与细节特写改为声画分离补镜（保留主播讲解原声 voice，"
+                                        "只换 panels 或在有声镜内加 sub_shots），不要插入连续无声分镜；"
+                                        "若干净口播时长不足目标时长，直接删去多余无声空镜保留紧凑全程有声成片。"
+                                    ),
+                                )
+                            ],
+                            can_inspect_video=True,
+                            can_inspect_audio=True,
+                        )
+                        try:
+                            reply = self.propose(
+                                previous,
+                                dict(
+                                    current=to_planned_cut(cut, self.lines),
+                                    review=auto_review.model_dump(),
+                                    cycle=used_repairs,
+                                ),
+                                max_corrections=0,
+                            )
+                            if reply.works:
+                                candidate = self.checked_cut(reply.works[0], previous)
+                                if self.render_key(candidate) not in seen:
+                                    cut = candidate
+                                    continue
+                        except providers.ProviderError:
+                            self.state["question"] = "返修请求异常，结果待确认。请核查服务商记录后恢复。"
+                            self.save()
+                            raise
+                        except ValueError as exc:
+                            logger.warning("Auto voice-continuity repair skipped (job=%s): %s", self.job, exc)
+                    final_voice_issue = self.voice_continuity_issue(cut)
+                    if final_voice_issue:
+                        raise ValueError(f"口播连贯性校验未通过（已停止继续请求）：{final_voice_issue}")
+            out = self.folder / f"work-{idx+1}-{repair_cycle}"
             draft = self._active_draft
             force_redraw = req.target == "cover_redraw" or bool(draft and draft.force_cover_redraw)
             style_hint = draft.cover_style_hint if draft else ""
             reuse_base_video = bool(
                 self.base and (req.target in ("cover", "cover_redraw", "review") or self._can_reuse_base_video(cut, track))
             )
-            if reuse_base_video:
+            reused_damaged_video = False
+            reused_damaged_cover = False
+            intact_cover_path: Path | None = None
+            if replace_version is not None and not reuse_base_video and current_evidence(replace_version):
+                try:
+                    prev_cut = Cut.model_validate(replace_version["cut"])
+                except (KeyError, ValueError):
+                    prev_cut = None
+                if prev_cut is not None and replace_version.get("job") == self.job:
+                    same_video_sig = self._video_signature(cut) == self._video_signature(prev_cut)
+                    cur_music_src = self._music_source_record(cut)
+                    prev_music_src = replace_version.get("music_source")
+                    same_music_src = (
+                        prev_music_src == cur_music_src
+                        if isinstance(prev_music_src, dict)
+                        else (cut.music == prev_cut.music and cut.music not in ("import", "library"))
+                    )
+                    prev_video_raw = replace_version.get("video")
+                    prev_video_hash = replace_version.get("video_hash")
+                    if (
+                        same_video_sig
+                        and same_music_src
+                        and isinstance(prev_video_raw, str)
+                        and prev_video_raw
+                        and isinstance(prev_video_hash, str)
+                        and prev_video_hash
+                    ):
+                        prev_video_path = Path(prev_video_raw)
+                        if prev_video_path.is_file() and digest(prev_video_path) == prev_video_hash:
+                            out.mkdir(parents=True, exist_ok=True)
+                            video, cover = out / "video.mp4", out / "cover.jpg"
+                            shutil.copyfile(prev_video_path, video)
+                            backdrop = self._prepare_ai_cover_backdrop(
+                                idx, cut, force_redraw=force_redraw, style_hint=style_hint
+                            )
+                            if backdrop is None:
+                                self.stage(f"作品 {idx+1} · 重建 3:4 封面")
+                            self.renderer.cover(cut.cover, cover, backdrop=backdrop)
+                            reused_damaged_video = True
+                    if not reused_damaged_video and not force_redraw and cut.cover.model_dump() == prev_cut.cover.model_dump():
+                        prev_cover_raw = replace_version.get("cover")
+                        prev_cover_hash = replace_version.get("cover_hash")
+                        if (
+                            isinstance(prev_cover_raw, str)
+                            and prev_cover_raw
+                            and isinstance(prev_cover_hash, str)
+                            and prev_cover_hash
+                        ):
+                            prev_cover_path = Path(prev_cover_raw)
+                            if prev_cover_path.is_file() and digest(prev_cover_path) == prev_cover_hash:
+                                intact_cover_path = prev_cover_path
+                                reused_damaged_cover = True
+            if reused_damaged_video:
+                pass
+            elif reuse_base_video:
                 verify_pair(self.base)
                 out.mkdir()
                 video, cover = out / "video.mp4", out / "cover.jpg"
@@ -1548,59 +1958,86 @@ class Production:
                         self.stage(f"作品 {idx+1} · 合成 3:4 封面")
                     self.renderer.cover(cut.cover, cover, backdrop=backdrop)
             else:
+                render_track = track if track is not None else self._resolve_track_path(cut.music)
                 self.stage(f"作品 {idx+1} · 剪辑与混音 · " + cut.angle)
-                backdrop = self._prepare_ai_cover_backdrop(
-                    idx, cut, force_redraw=force_redraw, style_hint=style_hint
-                )
-                video, cover = self.renderer.render(cut, track, out, cover_backdrop=backdrop)
-            warnings = list(self.base.get("warnings", []) if reuse_base_video else self.renderer.warnings)
+                if reused_damaged_cover and intact_cover_path is not None:
+                    video, cover = self.renderer.render(cut, render_track, out, existing_cover=intact_cover_path)
+                else:
+                    backdrop = self._prepare_ai_cover_backdrop(
+                        idx, cut, force_redraw=force_redraw, style_hint=style_hint
+                    )
+                    video, cover = self.renderer.render(cut, render_track, out, cover_backdrop=backdrop)
+            warnings = list(
+                replace_version.get("warnings", [])
+                if reused_damaged_video
+                else (self.base.get("warnings", []) if reuse_base_video else self.renderer.warnings)
+            )
             for warning in warnings:
                 self.stage(f"作品 {idx+1} · {warning}")
             edges = self.voice_edges(cut)
             spoken = self.speech_units(cut)
-            voice_audible = (self.base.get("voice_audible", False) if reuse_base_video
-                             else self.renderer.voice_audible)
-            gap = ""
+            voice_audible = (
+                replace_version.get("voice_audible", False)
+                if reused_damaged_video
+                else (self.base.get("voice_audible", False) if reuse_base_video else self.renderer.voice_audible)
+            )
+            audio_gap = ""
             if not self.renderer.audible_mix(video):
-                gap = "成片静音或音量过低，请核实音轨。"
+                audio_gap = "成片静音或音量过低，请核实音轨。"
             elif edges and not voice_audible:
-                gap = "混音前的原声静音或音量过低，配乐不能代替口播。"
+                audio_gap = "混音前的原声静音或音量过低，配乐不能代替口播。"
+            content_gap = self.evidence_gap(cut)
+            if audio_gap and content_gap and content_gap not in audio_gap:
+                gap = f"{audio_gap} {content_gap}"
+            else:
+                gap = audio_gap or content_gap
+            if gap:
+                approved = False
+                stop_reason = "local_evidence"
+                reviews.append(
+                    Review(
+                        verdict="待确认",
+                        summary=gap[:300],
+                        findings=[],
+                        can_inspect_video=True,
+                        can_inspect_audio=True,
+                    ).model_dump()
+                )
+            else:
+                approved = True
+                stop_reason = "approved"
             break
-        work = self.base["work"] if self.base else new_id("work")
-        revision = 1 + sum(v["work"] == work for v in versions(self.store, req.session))
+        if replace_version is not None:
+            version_id = replace_version["id"]
+            work = replace_version["work"]
+            revision = replace_version["revision"]
+        else:
+            version_id = new_id("version")
+            work = self.base["work"] if self.base else new_id("work")
+            revision = 1 + sum(v["work"] == work for v in versions(self.store, req.session))
         at, moved = mapped_position(self.original, cut, req.position) if self.base else (0, False)
-        version = dict(id=new_id("version"), work=work, session=req.session, revision=revision,
+        version = dict(id=version_id, work=work, session=req.session, revision=revision,
                        job=self.job, asset_id=req.sources[0].id, product=req.product,
                        base=req.base, position=at, moved=moved, duration=length(cut),
-                       cut=cut.model_dump(), warnings=warnings, reviews=reviews, approved=True,
+                       cut=cut.model_dump(), warnings=warnings, reviews=reviews, approved=approved,
                        repair_stop_reason=stop_reason, evidence_gap=gap, voice_edges=edges,
                        voice_audible=voice_audible, speech_units=[list(pair) for pair in sorted(spoken)],
                        video=str(video), cover=str(cover), video_hash=digest(video), cover_hash=digest(cover))
+        if self._sources_verified and self._assets:
+            version["verified_sources"] = self._serialized_verified_sources()
+        version["music_source"] = self._music_source_record(cut)
         self.ctx.hash_checkpoint(force=True)
         version["evidence_stamp"] = evidence_stamp(version)
-        self.store.commit_result(work_key(self.job, idx), version, [("finecut", version)],
-                                 job_id=self.job, owner=self.ctx.owner)
+        if replace_version is not None:
+            self._commit_rebuilt_version(work_key(self.job, idx), version)
+        else:
+            self.store.commit_result(work_key(self.job, idx), version, [("finecut", version)],
+                                     job_id=self.job, owner=self.ctx.owner)
         return version
 
     def run(self):
         req = self.req
         track = None
-        if req.target != "review":
-            if req.music == "library":
-                if not req.track:
-                    raise ValueError("请先从本地音乐库选择曲目")
-                from . import resources
-                resolved = resources.resolve_library_track(
-                    req.music_dir, req.track, self.settings.ffmpeg, self.settings.ffprobe
-                )
-                track = Path(resolved["path"]) if isinstance(resolved, dict) else Path(resolved)
-                if not track.is_file():
-                    raise ValueError("所选本地音乐库曲目不存在")
-            elif req.track:
-                audio = self.store.get("finecut_music", req.track)
-                track = Path(audio["path"])
-                if not track.is_file() or digest(track) != audio["hash"]:
-                    raise ValueError("音乐文件已变更，请重新导入")
         if not self.analyze():
             return {"question": self.state["question"]}
         current_source_ids = [s.id for s in req.sources]
@@ -1620,7 +2057,7 @@ class Production:
                     previous.pop()
         if req.target == "review":
             cut = self.original.model_copy(deep=True)
-            cut.changes = "仅复审，沿用原版成片与封面"
+            cut.changes = "本机复检，沿用原版成片与封面"
             plan_works, plan_question, plan_details = [cut], "", None
         elif self.remix_only():
             cut = self.original.model_copy(deep=True)
@@ -1635,6 +2072,12 @@ class Production:
             self.stage("Agent 决策 · 按需调用工具修改作品")
             draft, agent_question, plan_details = self.propose_agent()
             self._active_draft = draft
+            if req.music not in ("auto", "keep"):
+                base_mode, base_track, _ = self._base_music_info()
+                _, eff_track, _ = self._effective_music_config(req.music)
+                if draft.cut.music != req.music or (req.music in ("import", "library") and eff_track != base_track):
+                    draft.cut.music = req.music
+                    draft.music_changed = True
             if not draft.any_mutation() and draft.failed_actions:
                 err_msg = (draft.cut.changes or "").strip() or f"修改工具执行失败：{draft.failed_actions[-1]}"
                 self.state.pop("question", None)
@@ -1677,8 +2120,22 @@ class Production:
         for i, cut in enumerate(plan_works):
             try:
                 version = self.store.cached(work_key(self.job, i))
-                if not version or not current_evidence(version):
-                    version = self.make(i, cut, previous, track)
+                damaged_version = None
+                target_cut = cut
+                if version and current_evidence(version):
+                    try:
+                        verify_pair(version)
+                    except (ValueError, OSError):
+                        self.stage(f"作品 {i+1} · 已缓存成片或封面缺失或损坏，正在重建产物")
+                        damaged_version = version
+                        target_cut = Cut.model_validate(version["cut"])
+                        version = None
+                else:
+                    if version is not None:
+                        damaged_version = version
+                    version = None
+                if not version:
+                    version = self.make(i, target_cut, previous, track, replace_version=damaged_version)
                 if version["id"] not in self.state["completed"]:
                     self.state["completed"].append(version["id"])
                 added = Cut.model_validate(version["cut"])

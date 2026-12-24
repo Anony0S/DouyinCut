@@ -262,6 +262,8 @@ export type Cut = {
   scenes: Scene[]
 }
 
+export type EvidenceStatus = 'approved' | 'manual_confirmed' | 'needs_confirmation' | 'invalid'
+
 export type Version = {
   id: string
   work: string
@@ -275,6 +277,7 @@ export type Version = {
   approved: boolean
   manual_confirmed?: boolean
   manual_confirmed_at?: number
+  evidence_status?: EvidenceStatus
   repair_stop_reason?: string
   evidence_gap?: string
   product: string
@@ -504,6 +507,21 @@ export function formatMillis(ms: number): string {
 
 const MEDIA_GAP_PATTERN = /未收到可播放|没有可播放的混音成片|没有可检查的动态画面|无法检查.*(?:成片|音轨|视频)|未读取到视频|补交.*混音成片/
 
+export function versionEvidenceStatus(version: Version | null | undefined): EvidenceStatus {
+  if (!version) return 'invalid'
+  if (
+    version.evidence_status === 'approved' ||
+    version.evidence_status === 'manual_confirmed' ||
+    version.evidence_status === 'needs_confirmation' ||
+    version.evidence_status === 'invalid'
+  ) {
+    return version.evidence_status
+  }
+  if (version.manual_confirmed) return 'manual_confirmed'
+  if (version.approved && !version.evidence_gap) return 'approved'
+  return 'needs_confirmation'
+}
+
 export function reviewDiagnosis(version: Version | null) {
   if (!version) {
     return { kind: 'blocked' as const, title: '', detail: '', repairCount: 0 }
@@ -511,7 +529,16 @@ export function reviewDiagnosis(version: Version | null) {
   const rounds = version.reviews?.length || 0
   const repairCount = Math.max(0, rounds - 1)
   const last = rounds ? version.reviews[rounds - 1] : null
-  if (version.manual_confirmed) {
+  const status = versionEvidenceStatus(version)
+  if (status === 'invalid') {
+    return {
+      kind: 'blocked' as const,
+      title: '历史版本核验记录已失效，需生成新版本',
+      detail: '该历史版本缺少当前本机核验记录，无法人工确认或交给发布助手；仍可预览、基于本版修改生成新版，或在文件完整时导出。',
+      repairCount,
+    }
+  }
+  if (status === 'manual_confirmed') {
     return {
       kind: 'approved' as const,
       title: '已人工核实确认 · 可交给发布助手',
@@ -527,11 +554,15 @@ export function reviewDiagnosis(version: Version | null) {
       repairCount,
     }
   }
-  if (version.approved) {
+  if (status === 'approved') {
     return {
       kind: 'approved' as const,
-      title: `独立审片已通过（共 ${rounds} 轮，自动返修 ${repairCount} 次）· 可交给发布助手`,
-      detail: '审片角色在独立上下文中已完成音画、封面与实拍依据核验，不接收创作内部推理过程。',
+      title: rounds
+        ? `历史审片已通过（共 ${rounds} 轮，自动返修 ${repairCount} 次）· 可交给发布助手`
+        : '本机核验已通过 · 可交给发布助手',
+      detail: rounds
+        ? '历史版本保留原有审片与核验记录；当前流程采用本机事实、口播与音画校验直出。'
+        : '已完成本机事实、口播与音量核验，成片与封面完整，可直接交给发布助手或导出。',
       repairCount,
     }
   }
@@ -595,7 +626,7 @@ export function reviewDiagnosis(version: Version | null) {
 
 export function reviewRepairDraft(version: Version | null): { scope: 'cover' | 'all' | 'review'; text: string } {
   const last = version?.reviews?.[version.reviews.length - 1]
-  if (version?.evidence_gap || !last) return { scope: 'all', text: '' }
+  if (versionEvidenceStatus(version) === 'invalid' || version?.evidence_gap || !last) return { scope: 'all', text: '' }
   if (last.verdict === '待确认' || !last.can_inspect_audio || !last.can_inspect_video) {
     return { scope: 'review', text: '请重新独立审听本版混音并核对实拍及封面，不要依据未经核实的审片建议更改商品事实。' }
   }
@@ -644,7 +675,13 @@ export const finecut = {
   control: (job: string, action: string) =>
     api(action === 'acknowledge' ? '/finecut/' + job + '/acknowledge?checked=yes' : '/jobs/' + job + '/' + action, 'POST'),
   confirm: (id: string) =>
-    api<{ version: string; manual_confirmed: boolean; manual_confirmed_at?: number; can_handoff: boolean }>(
+    api<{
+      version: string
+      manual_confirmed: boolean
+      manual_confirmed_at?: number
+      can_handoff: boolean
+      evidence_status?: EvidenceStatus
+    }>(
       '/finecut/' + id + '/confirm',
       'POST',
     ),

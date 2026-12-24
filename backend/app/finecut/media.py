@@ -1138,11 +1138,14 @@ class Renderer:
         if dims != "1080x1440":
             raise ValueError("封面尺寸校验失败")
 
-    def render(self, cut, track, out, *, cover_backdrop: Path | None = None):
+    def render(self, cut, track, out, *, cover_backdrop: Path | None = None, existing_cover: Path | None = None):
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
         target = out / "cover.jpg"
-        self.cover(cut.cover, target, backdrop=cover_backdrop)
+        if existing_cover is not None:
+            shutil.copyfile(existing_cover, target)
+        else:
+            self.cover(cut.cover, target, backdrop=cover_backdrop)
         manifest = self.root / (uuid4().hex + ".txt")
         loop = self.root / (uuid4().hex + ".wav")
         try:

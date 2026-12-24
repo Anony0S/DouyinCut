@@ -728,6 +728,81 @@ def resolve_cloud_config(
     return legacy
 
 
+def resolve_finecut_cloud_config(
+    store,
+    req_data: dict | None,
+    *,
+    previous_config: dict | None = None,
+) -> CloudConfig:
+    """Resolve effective CloudConfig for finecut creation, retry, and uncertain-acknowledge.
+
+    - Initial creation (`previous_config is None`) honors explicit `provider_id`/`model_id`
+      overrides, validates an assigned `finecut` provider if configured, and otherwise
+      preserves the default Hub fallback to `roughcut`.
+    - Retry / acknowledge (`previous_config` provided) pins to the task's original provider
+      and model (even if `assignments.finecut` was later cleared or reassigned) and refuses
+      to silently switch to another provider if the original provider is disabled or removed.
+    """
+    req = req_data if isinstance(req_data, dict) else {}
+    pid = str(req.get("provider_id") or "").strip()
+    mid = str(req.get("model_id") or "").strip()
+    if pid and not mid:
+        raise ValueError("临时切换精剪模型时需同时指定服务商与模型 ID")
+    if pid and mid:
+        override = ModelBinding(provider_id=pid, model_id=mid)
+        return resolve_cloud_config(store, text_role="finecut", text_override=override).model_copy(deep=True)
+
+    if has_model_hub(store):
+        hub = load_model_hub(store, auto_migrate=True)
+        by_id = hub.provider_map()
+        if isinstance(previous_config, dict):
+            prev_slot = str(previous_config.get("llm_api_key_slot") or "").strip()
+            prev_model = str(previous_config.get("planner_model") or "").strip()
+            prev_base = str(previous_config.get("base_url") or "").strip()
+            secret_prefix = "provider_api_key:"
+            if prev_slot.startswith(secret_prefix):
+                prev_pid = prev_slot[len(secret_prefix):]
+                prev_provider = by_id.get(prev_pid)
+                if prev_provider is None or not prev_provider.enabled:
+                    raise ProviderError("原精剪任务使用的模型服务商已停用或移除，请在云端设置中重新选择精剪模型后再试")
+                if not prev_provider.base_url:
+                    raise ProviderError(f"服务商「{prev_provider.name}」未配置对话 Base URL")
+                target_model = mid or prev_model
+                if not target_model:
+                    raise ProviderError("原精剪任务缺少可用模型 ID，请重新选择精剪模型后再试")
+                return resolve_cloud_config(
+                    store,
+                    text_role="finecut",
+                    text_override=ModelBinding(provider_id=prev_pid, model_id=target_model),
+                ).model_copy(deep=True)
+            # Legacy job created before Model Hub migration: never silently switch to an unrelated roughcut provider.
+            finecut_binding = hub.assignments.finecut
+            if finecut_binding is not None:
+                provider = by_id.get(finecut_binding.provider_id)
+                if provider is None or not provider.enabled:
+                    raise ProviderError("精剪默认模型服务商不存在或已停用，请在云端设置中重新选择精剪模型")
+                if not provider.base_url:
+                    raise ProviderError(f"服务商「{provider.name}」未配置对话 Base URL")
+            elif prev_base:
+                roughcut_binding = hub.assignments.roughcut
+                roughcut_provider = by_id.get(roughcut_binding.provider_id) if roughcut_binding else None
+                if roughcut_provider is None or roughcut_provider.base_url != prev_base:
+                    raise ProviderError("精剪默认模型未配置且与原任务服务商不一致，请重新选择精剪模型后再试")
+        else:
+            finecut_binding = hub.assignments.finecut
+            if finecut_binding is not None:
+                provider = by_id.get(finecut_binding.provider_id)
+                if provider is None or not provider.enabled:
+                    raise ProviderError("精剪默认模型服务商不存在或已停用，请在云端设置中重新选择精剪模型")
+                if not provider.base_url:
+                    raise ProviderError(f"服务商「{provider.name}」未配置对话 Base URL")
+
+    cfg = resolve_cloud_config(store, text_role="finecut").model_copy(deep=True)
+    if mid:
+        cfg.planner_model = mid
+    return cfg
+
+
 def _read_provider_key(provider_id: str) -> str:
     return read_secret(provider_secret_name(provider_id)) or ""
 

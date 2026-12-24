@@ -166,7 +166,7 @@ def test_review_proxy_cache_and_evidence(env, tmp_path, monkeypatch):
     assert len(calls) == 1 and len(files) == 2 and not any(p.exists() for p in files)
     content = calls[0][1]["messages"][1]["content"]
     data = json.loads(content[0]["text"])
-    assert set(data) == {"product", "facts", "requirements", "target_duration_s", "duration_tolerance_s"}
+    assert set(data) == {"product", "facts", "requirements", "suggested_duration_s", "target_duration_s"}
     assert [part["type"] for part in content] == ["text", "text", "video_url", "text", "image_url"]
     assert "原话" not in str(content) and "前后对照" not in str(content)
     monkeypatch.setattr("app.finecut.media.REVIEW_URI_LIMIT", 22)

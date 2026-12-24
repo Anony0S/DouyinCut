@@ -663,23 +663,25 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
         }
 
     def handle_update_publish_copy(args: dict) -> dict:
+        next_data = draft.cut.model_dump()
         updated_fields: list[str] = []
         if "title" in args and str(args["title"] or "").strip():
-            draft.cut.title = str(args["title"]).strip()[:36]
+            next_data["title"] = str(args["title"]).strip()[:36]
             updated_fields.append("作品标题")
         if "publish_title" in args and args["publish_title"] is not None:
-            draft.cut.publish_title = str(args["publish_title"]).strip()[:120]
+            next_data["publish_title"] = str(args["publish_title"]).strip()[:120]
             updated_fields.append("发布标题")
         if "publish_body" in args and args["publish_body"] is not None:
-            draft.cut.publish_body = str(args["publish_body"]).strip()[:1000]
+            next_data["publish_body"] = str(args["publish_body"]).strip()[:1000]
             updated_fields.append("正文摘要")
         if "hashtags" in args and isinstance(args["hashtags"], list):
-            draft.cut.hashtags = _normalize_hashtags(args["hashtags"], limit=8)
+            next_data["hashtags"] = _normalize_hashtags(args["hashtags"], limit=8)
             updated_fields.append("话题标签")
         if not updated_fields:
             raise ValueError("update_publish_copy 至少需要提供一个要修改的文案字段")
-        # Re-validate full Cut constraints
-        draft.cut = Cut.model_validate(draft.cut.model_dump())
+        # Validate on an isolated copy before mutating active draft
+        next_cut = Cut.model_validate(next_data)
+        draft.cut = next_cut
         draft.copy_changed = True
         note = f"更新发布文案（{'、'.join(updated_fields)}）"
         draft.actions_taken.append(note)
@@ -701,29 +703,35 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
             raise ValueError("edits 必须是非空数组")
         total = len(draft.cut.scenes)
         touched: list[int] = []
+        next_scenes = [sc.model_copy(deep=True) for sc in draft.cut.scenes]
         for item in edits:
             if not isinstance(item, dict):
                 raise ValueError("edits 每项必须是对象")
             idx = int(item["scene_index"]) - 1
             if not (0 <= idx < total):
                 raise ValueError(f"分镜序号 {idx + 1} 超出范围（共 {total} 镜）")
-            scene = draft.cut.scenes[idx]
+            scene_data = next_scenes[idx].model_dump()
             if "captions" in item and isinstance(item["captions"], list):
-                scene.captions = [TimedCaption.model_validate(c) for c in item["captions"]]
+                scene_data["captions"] = [TimedCaption.model_validate(c).model_dump() for c in item["captions"]]
                 if "caption" not in item:
-                    scene.caption = None
+                    scene_data["caption"] = None
             elif "caption" in item:
                 raw_cap = item["caption"]
-                scene.caption = str(raw_cap).strip() if isinstance(raw_cap, str) and raw_cap.strip() else None
-                scene.captions = []
+                scene_data["caption"] = str(raw_cap).strip() if isinstance(raw_cap, str) and raw_cap.strip() else None
+                scene_data["captions"] = []
             if "badge" in item:
                 raw_badge = item["badge"]
-                scene.badge = str(raw_badge).strip() if isinstance(raw_badge, str) and raw_badge.strip() else None
+                scene_data["badge"] = str(raw_badge).strip() if isinstance(raw_badge, str) and raw_badge.strip() else None
             if "line" in item and item["line"] in ("upper", "middle", "lower"):
-                scene.line = item["line"]
+                scene_data["line"] = item["line"]
+            next_scenes[idx] = Scene.model_validate(scene_data)
             touched.append(idx + 1)
-        # Re-validate scene models cleanly
-        draft.cut = Cut.model_validate(draft.cut.model_dump())
+        # Validate full Cut on isolated copy before committing draft and dirty flag
+        next_cut = Cut.model_validate({
+            **draft.cut.model_dump(),
+            "scenes": [sc.model_dump() for sc in next_scenes],
+        })
+        draft.cut = next_cut
         draft.scenes_changed = True
         nums = "、".join(f"#{n}" for n in sorted(set(touched)))
         note = f"修改分镜字幕/角标（第 {nums} 镜）"
@@ -816,8 +824,11 @@ def build_production_registry(prod, draft: DraftSession | None = None) -> ToolRe
                     for p_i, p in enumerate(validated.panels)
                 ],
             })
-        draft.cut.scenes = next_scenes
-        draft.cut = Cut.model_validate(draft.cut.model_dump())
+        next_cut = Cut.model_validate({
+            **draft.cut.model_dump(),
+            "scenes": [sc.model_dump() for sc in next_scenes],
+        })
+        draft.cut = next_cut
         draft.scenes_changed = True
         nums = "、".join(f"#{n}" for n in sorted(set(touched)))
         note = f"替换分镜画面（第 {nums} 镜）"

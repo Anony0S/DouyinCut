@@ -357,6 +357,7 @@ class Agent:
         self.ctx, self.config, self.report = ctx, config, report
         self._api_key_resolver = api_key_resolver or providers.model_api_key
         self.last_details = None
+        self.last_corrections_used = 0
         self.scope = None
 
     def _diagnostic_details(self, stage, reason, raw_text="", finish_reason=None):
@@ -551,6 +552,7 @@ class Agent:
         check=None,
         diagnose=None,
         max_corrections: int = 0,
+        attempted_candidates: set[str] | None = None,
         on_correction=None,
         on_tool_trace=None,
     ):
@@ -586,6 +588,8 @@ class Agent:
 
         max_rounds = max(0, int(max_rounds))
         max_corrections = max(0, int(max_corrections))
+        self.last_corrections_used = 0
+        seen_candidates = attempted_candidates if attempted_candidates is not None else set()
         tool_cache: dict[str, dict] = {}
         traces: list[dict] = []
         round_images = sum(Path(p).suffix.lower() == ".jpg" for _, p in files)
@@ -631,6 +635,7 @@ class Agent:
                     raw_text = ""
                     finish_reason = None
                     feedback = None
+                    candidate = None
                     try:
                         choice = response["choices"][0]
                         finish_reason = choice.get("finish_reason")
@@ -650,6 +655,20 @@ class Agent:
                         )
                     if not feedback:
                         break
+                    if candidate is not None:
+                        cand_sig = fingerprint(candidate.model_dump())
+                        if cand_sig in seen_candidates:
+                            logger.warning(
+                                "Finecut %s repeated rejected candidate before correction %d/%d (job=%s); stopping early: %s",
+                                schema.__name__,
+                                corr_idx + 1,
+                                max_corrections,
+                                ctx.job["id"],
+                                feedback,
+                            )
+                            ctx.store.cache(round_key, {"status": "invalid_response", "job": ctx.job["id"]})
+                            break
+                        seen_candidates.add(cand_sig)
                     logger.warning(
                         "Finecut %s validation failed before correction %d/%d (job=%s, model=%s, finish_reason=%s, raw_len=%d): %s | raw_preview=%r",
                         schema.__name__,
@@ -664,6 +683,7 @@ class Agent:
                     )
                     ctx.store.cache(round_key, {"status": "invalid_response", "job": ctx.job["id"]})
                     corr_used = corr_idx + 1
+                    self.last_corrections_used = corr_used
                     if on_correction:
                         on_correction(corr_used, max_corrections, feedback)
                     conversation.append({
@@ -693,6 +713,7 @@ class Agent:
                         images_count=0,
                         videos_count=0,
                     )
+                self.last_corrections_used = corr_used
                 return self._finalize_response(
                     response,
                     saved,

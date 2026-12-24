@@ -184,11 +184,11 @@ defineEmits<{
         </div>
         <div class="fc-modal-scroll text-xs leading-relaxed">
           <div class="fc-notice is-warning">
-            <strong>当前待确认原因：</strong>
-            {{ confirming.evidence_gap || confirming.reviews.at(-1)?.summary || '独立审片未自动放行，需人工复核。' }}
+            <strong>V{{ confirming.revision }} · {{ confirming.cut.angle }} 待确认原因：</strong>
+            {{ confirming.evidence_gap || confirming.reviews?.at(-1)?.summary || '本机核验未自动放行，需人工复核。' }}
           </div>
           <p class="m-0">
-            点击「确认放行」表示你已亲自观看本版 <strong>9:16 成片</strong> 与 <strong>3:4 独立封面</strong>，确认画面、原声、字幕及商品表述均符合实际，允许将该版本交给「抖音发布助手」（交接仍不自动上传或发布）。
+            点击「确认无误并放行」表示你已亲自观看本版 <strong>9:16 成片</strong> 与 <strong>3:4 独立封面</strong>，确认画面、原声、字幕及商品表述均符合实际，允许将该版本交给「抖音发布助手」（交接仍不自动上传或发布）。
           </p>
         </div>
         <div class="modal-action mt-0">

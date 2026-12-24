@@ -192,6 +192,7 @@ async function run() {
   const v3 = { ...v1, id: 'v3', revision: 3, base: 'v1', position: 1200, approved: true, cut: { ...v1.cut, changes: '基于V1改封面', cover: { title: 'C3' } } }
   assert.equal(svc.compareBaseVersion([v1, v2, v3], v3)?.id, 'v1', 'V3 branched from V1 must compare against V1')
   assert.equal(svc.reviewDiagnosis(v2).kind, 'media_unreadable', 'Unreadable video/audio must diagnose media_unreadable')
+  assert.match(svc.reviewDiagnosis(v1).title, /本机核验已通过/, 'Local-verified approved version without cloud review rounds should show local verification message')
   const held = { ...v2, evidence_gap: '贴纸与口播不一致' }
   assert.equal(svc.reviewDiagnosis(held).kind, 'needs_confirmation')
   assert.match(svc.reviewDiagnosis(held).detail, /贴纸与口播不一致/)
@@ -199,6 +200,16 @@ async function run() {
   assert.equal(svc.reviewRepairDraft(held).text, '')
   const legacyUnreadable = { ...v2, repair_stop_reason: undefined, reviews: [{ ...v2.reviews[0], can_inspect_video: undefined, can_inspect_audio: undefined }] }
   assert.equal(svc.reviewDiagnosis(legacyUnreadable).kind, 'media_unreadable', 'Legacy 待确认 review mentioning 未收到可播放 must also diagnose media_unreadable')
+  assert.equal(svc.versionEvidenceStatus({ ...v1, evidence_status: 'approved' }), 'approved')
+  assert.equal(svc.versionEvidenceStatus({ ...v2, evidence_status: 'needs_confirmation' }), 'needs_confirmation')
+  assert.equal(svc.versionEvidenceStatus({ ...v2, manual_confirmed: true, evidence_status: 'manual_confirmed' }), 'manual_confirmed')
+  const legacyInvalidPlain = { ...v2, approved: false, manual_confirmed: false, evidence_gap: '历史版本缺少当前价格、商品或音频核验记录，请重新创作。', evidence_status: 'invalid' }
+  const legacyInvalidManual = { ...legacyInvalidPlain, id: 'v_legacy_manual', manual_confirmed: true, manual_confirmed_at: 100 }
+  assert.equal(svc.versionEvidenceStatus(legacyInvalidPlain), 'invalid')
+  assert.equal(svc.versionEvidenceStatus(legacyInvalidManual), 'invalid', 'evidence_status=invalid must override historical manual_confirmed=true')
+  assert.equal(svc.reviewDiagnosis(legacyInvalidPlain).kind, 'blocked')
+  assert.equal(svc.reviewDiagnosis(legacyInvalidManual).kind, 'blocked', 'Legacy manual_confirmed=true with invalid evidence_status must not diagnose approved')
+  assert.ok(!svc.reviewDiagnosis(legacyInvalidManual).detail.includes('确认放行'))
   const repairDraft = svc.reviewRepairDraft(v2)
   assert.equal(repairDraft.scope, 'review')
   assert.ok(!repairDraft.text.includes('更换无促销挂件的实拍封面'))
@@ -207,6 +218,13 @@ async function run() {
   assert.equal(svc.rangeValue({ id: 'a', start: 0, end: 5000 }, 'end', 4.5, 10_000_000), 4500)
   assert.equal(svc.revisionBrief(svc.blank(), 'v1', 1200, 'position', 'pulse', '这里换画面顺便不要配乐').target, 'position')
   assert.equal(svc.revisionBrief(svc.blank(), 'v1', 1200, 'subtitle', 'pulse', '改第二镜字幕').position, 1200)
+  const libParent = { ...svc.blank(), music: 'library', track: 'lib_01', music_dir: 'D:/bgm' }
+  const keepFromLib = svc.revisionBrief(libParent, 'v1', 0, 'cover', 'keep', '换封面')
+  assert.equal(keepFromLib.music, 'keep')
+  assert.equal(keepFromLib.track, 'lib_01')
+  const switchToNone = svc.revisionBrief(libParent, 'v1', 0, 'agent', 'none', '改标题并去配乐')
+  assert.equal(switchToNone.music, 'none')
+  assert.equal(switchToNone.track, '')
   assert.equal(svc.inferRevisionScope('重新生成封面', false, true), 'cover', 'Cover regeneration routes to lightweight cover fast-path')
   assert.equal(svc.inferRevisionScope('把封面主标题改成显瘦神裤', false, true), 'cover', 'Cover title edit routes to cover fast-path')
   assert.equal(svc.inferRevisionScope('重绘封面背景', false, true), 'cover_redraw', 'Pure AI backdrop redraw routes to 0-LLM cover_redraw when ready')
@@ -278,6 +296,44 @@ async function run() {
       },
     }],
   }
+  const legacyDetail = {
+    jobs: [{
+      id: 'j_legacy', kind: 'finecut', state: 'succeeded', progress: 1, error: null, result: null, created: 90, updated: 95,
+      request: { ...svc.blank(), session: 's_legacy', product: '历史旧版羽绒服', sources: [{ id: 'p1', confirmed: true, start: 0, end: 12000 }] },
+      history: { events: [{ label: '已保留本次结果', time: 94 }], usage: [] },
+    }],
+    versions: [
+      {
+        ...v1,
+        id: 'v_legacy_plain',
+        job: 'j_legacy',
+        revision: 1,
+        approved: false,
+        manual_confirmed: false,
+        repair_stop_reason: 'local_evidence',
+        evidence_gap: '历史版本缺少当前价格、商品或音频核验记录，请重新创作。',
+        evidence_status: 'invalid',
+        cut: { ...v1.cut, changes: 'v0.32.0 旧版', cover: { ...v1.cut.cover, title: '旧版封面1' } },
+      },
+      {
+        ...v1,
+        id: 'v_legacy_manual',
+        job: 'j_legacy',
+        revision: 2,
+        base: 'v_legacy_plain',
+        approved: false,
+        manual_confirmed: true,
+        manual_confirmed_at: 100,
+        repair_stop_reason: 'local_evidence',
+        evidence_gap: '历史版本缺少当前价格、商品或音频核验记录，请重新创作。',
+        evidence_status: 'invalid',
+        cut: { ...v1.cut, changes: '旧版曾人工确认', cover: { ...v1.cut.cover, title: '旧版封面2' } },
+      },
+    ],
+    source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true, has_audio: true, has_transcript: true } },
+    handed_off: [],
+  }
+
   const stage2FailDetail = {
     jobs: [{
       id: 'j_plan_fail', kind: 'finecut', state: 'failed', progress: 0.3, error: '第 1 镜口播句号范围 0..99 无效', has_error_detail: true, result: null, created: 350, updated: 355,
@@ -440,12 +496,20 @@ async function run() {
     if (url.endsWith('/finecut/s_fail')) return failedUncertainDetail
     if (url.endsWith('/finecut/s_plan_fail')) return stage2FailDetail
     if (url.endsWith('/finecut/s_question')) return questionDetail
-    if (url.endsWith('/finecut/v2/confirm') && method === 'POST') return { version: 'v2', manual_confirmed: true, manual_confirmed_at: 400, can_handoff: true }
+    if (url.endsWith('/finecut/s_legacy')) return legacyDetail
+    if (url.endsWith('/finecut/v2/confirm') && method === 'POST') return { version: 'v2', manual_confirmed: true, manual_confirmed_at: 400, can_handoff: true, evidence_status: 'manual_confirmed' }
+    if (url.endsWith('/finecut/v2/handoff') && method === 'POST') return { version: 'v2', created: true }
     if (url.endsWith('/finecut/v3/handoff') && method === 'POST') return { version: 'v3', created: true }
     if (url.endsWith('/finecut/v3/export') && method === 'POST') {
       const req = JSON.parse(bodyStr || '{}')
       const dir = `${req.directory || 'D:\\Exports'}\\${req.title || '导出'}`
       return { version: 'v3', directory: dir, video: `${dir}\\video.mp4`, cover: `${dir}\\cover.jpg`, opened: false }
+    }
+    if ((url.endsWith('/finecut/v_legacy_plain/export') || url.endsWith('/finecut/v_legacy_manual/export')) && method === 'POST') {
+      const req = JSON.parse(bodyStr || '{}')
+      const vid = url.includes('v_legacy_manual') ? 'v_legacy_manual' : 'v_legacy_plain'
+      const dir = `${req.directory || 'D:\\Exports'}\\${req.title || '导出'}`
+      return { version: vid, directory: dir, video: `${dir}\\video.mp4`, cover: `${dir}\\cover.jpg`, opened: false }
     }
     throw new Error(`Unexpected request: ${method} ${url}`)
   }
@@ -828,6 +892,80 @@ async function run() {
   assert.ok(!text(rightResultPanel).includes('待确认'), 'Right result panel must never show confirmation notices')
   const leftAssistantPanel = all(root, el => el.type === 'section' && el.props['aria-label'] === '精剪助手')[0]
   assert.ok(text(leftAssistantPanel).includes('本次修改未生效') && text(leftAssistantPanel).includes('云端连接失败'), 'Failed follow-up revision card must render inside left conversation stream')
+
+  // Manual confirmation UI loop: select unapproved v2 with local evidence_gap -> click confirm -> modal shows gap ->
+  // submit calls POST /finecut/v2/confirm (never auto-handoff) -> updates state -> enables handoff -> handoff succeeds.
+  const v2InBase = baseDetail.versions.find(v => v.id === 'v2')
+  v2InBase.evidence_gap = '含未经核实的价格或优惠，请核对原声、标题、字幕、封面与发布文案。'
+  v2InBase.evidence_status = 'needs_confirmation'
+  baseDetail.versions.find(v => v.id === 'v3').evidence_status = 'approved'
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s1')
+  const v2Btn = all(root, el => el.type === 'button' && String(el.props.class || '').includes('fc-version-link') && text(el).includes('V2'))[0]
+  assert.ok(v2Btn, 'V2 version card button must exist')
+  await click(v2Btn)
+  const leftPanelAfterV2 = all(root, el => el.type === 'section' && el.props['aria-label'] === '精剪助手')[0]
+  const rightPanelAfterV2 = all(root, el => el.type === 'section' && el.props['aria-label'] === '剪辑结果')[0]
+  assert.ok(text(leftPanelAfterV2).includes('含未经核实的价格或优惠'), 'Left stream must display exact evidence_gap for V2')
+  assert.ok(!text(rightPanelAfterV2).includes('待确认'), 'Right result panel must stay pure without confirmation notices')
+  const rightConfirmTrigger = buttonsContaining(rightPanelAfterV2, '人工核实后交接')[0]
+  assert.ok(rightConfirmTrigger, 'Unconfirmed version must gate handoff button behind manual confirmation')
+  const handoffCallsBefore = calls.filter(c => c.url.endsWith('/finecut/v2/handoff')).length
+  await click(rightConfirmTrigger)
+  const confirmDialog = all(root, el => el.props.role === 'dialog' && el.props['aria-labelledby'] === 'fc-confirm-title')[0]
+  assert.ok(confirmDialog, 'Clicking manual confirm entry must open FinecutActionModals confirmation dialog')
+  assert.ok(text(confirmDialog).includes('V2') && text(confirmDialog).includes('含未经核实的价格或优惠'), 'Confirmation dialog must bind current version and show exact evidence_gap')
+  const confirmSubmitBtn = buttonsContaining(confirmDialog, '确认无误并放行')[0]
+  assert.ok(confirmSubmitBtn, 'Confirmation dialog must render explicit submit button')
+  await click(confirmSubmitBtn)
+  assert.equal(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut/v2/confirm')).length, 1, 'Submitting confirmation modal must call POST /finecut/v2/confirm')
+  assert.equal(calls.filter(c => c.url.endsWith('/finecut/v2/handoff')).length, handoffCallsBefore, 'Manual confirmation must not automatically trigger handoff')
+  assert.equal(all(root, el => el.props.role === 'dialog' && el.props['aria-labelledby'] === 'fc-confirm-title').length, 0, 'Confirmation dialog must close after success')
+  assert.ok(text(leftPanelAfterV2).includes('已人工核实'), 'Confirmed version must update state badge to 已人工核实')
+  const unlockedHandoffBtn = buttonsContaining(rightPanelAfterV2, '交给发布助手')[0]
+  assert.ok(unlockedHandoffBtn, 'Confirmed version must unlock 交给发布助手 button')
+  await click(unlockedHandoffBtn)
+  const handoffDialog = all(root, el => el.props.role === 'dialog' && el.props['aria-labelledby'] === 'fc-handoff-title')[0]
+  assert.ok(handoffDialog, 'Unlocked handoff button must open handoff confirmation dialog')
+  await click(buttonsContaining(handoffDialog, '确认交给发布助手')[0])
+  assert.equal(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut/v2/handoff')).length, handoffCallsBefore + 1, 'Handoff after manual confirmation must call POST /finecut/v2/handoff')
+
+  // Legacy invalid versions (both plain legacy and historical manual_confirmed=true legacy):
+  // Must show "需生成新版" hint on left, NEVER show unworkable confirm/handoff/approved badges or buttons,
+  // NEVER auto-submit any job, keep right panel pure, and retain preview + revision + intact export.
+  const callsBeforeLegacy = calls.length
+  routeState.query = {}
+  await settle()
+  await openSessionRoute('s_legacy')
+  const legacyLeft = all(root, el => el.type === 'section' && el.props['aria-label'] === '精剪助手')[0]
+  const legacyRight = all(root, el => el.type === 'section' && el.props['aria-label'] === '剪辑结果')[0]
+  assert.ok(legacyLeft && legacyRight, 'Legacy session must render both left stream and right preview panel')
+  // Default selected is latest (V2: legacy with manual_confirmed=true)
+  for (const label of ['V2', 'V1']) {
+    const verBtn = all(root, el => el.type === 'button' && String(el.props.class || '').includes('fc-version-link') && text(el).includes(label))[0]
+    assert.ok(verBtn, `Legacy ${label} card button must render for preview`)
+    await click(verBtn)
+    const leftTxt = text(legacyLeft)
+    const rightTxt = text(legacyRight)
+    assert.ok(leftTxt.includes('需生成新版') && leftTxt.includes('历史核验记录已失效'), `Legacy ${label} must display new-version hint on left`)
+    assert.ok(!leftTxt.includes('已人工核实'), `Legacy ${label} must NEVER show 已人工核实 badge`)
+    assert.ok(!leftTxt.includes('待人工核实'), `Legacy ${label} must NEVER show 待人工核实 badge`)
+    assert.equal(buttonsContaining(legacyLeft, '人工核实并放行').length, 0, `Legacy ${label} must NEVER show 人工核实并放行 button`)
+    assert.equal(buttonsContaining(legacyRight, '人工核实后交接').length, 0, `Legacy ${label} must NEVER show 人工核实后交接 button`)
+    assert.equal(buttonsContaining(legacyRight, '交给发布助手').length, 0, `Legacy ${label} must NEVER show 交给发布助手 button`)
+    assert.equal(buttonsContaining(legacyRight, '已交给发布助手').length, 0, `Legacy ${label} must NEVER show 已交给发布助手 button`)
+    assert.ok(!rightTxt.includes('待确认'), `Legacy ${label} right result panel must stay pure without 待确认 notices`)
+    assert.ok(buttonsContaining(legacyRight, '导出成片与封面').length === 1, `Legacy ${label} must keep 导出成片与封面 button`)
+  }
+  const callsAfterLegacySelect = calls.slice(callsBeforeLegacy)
+  assert.equal(callsAfterLegacySelect.filter(c => c.method === 'POST').length, 0, 'Viewing/switching legacy versions must never auto-submit confirm/handoff/finecut jobs')
+  // Intact export still works for legacy version
+  await click(buttonsContaining(legacyRight, '导出成片与封面')[0])
+  const legacyExportDialog = all(root, el => el.props.role === 'dialog' && el.props['aria-labelledby'] === 'fc-export-modal-title')[0]
+  assert.ok(legacyExportDialog, 'Legacy version export button must open export modal')
+  await click(buttonsContaining(legacyExportDialog, '开始导出')[0])
+  assert.equal(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut/v_legacy_plain/export')).length, 1, 'Legacy version intact export must call POST /finecut/v_legacy_plain/export')
 
   assert.equal(vueErrors.length, 0, 'Expected zero Vue runtime errors')
   console.log('verify-finecut.cjs passed (composer, progress, revision, recovery and handoff)!')

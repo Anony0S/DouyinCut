@@ -13,8 +13,8 @@ from fastapi.responses import FileResponse
 from pydantic import Field, field_validator
 
 from ..ai import providers
-from ..ai.model_hub import ModelBinding, resolve_cloud_config
-from ..ai.providers import _is_loopback_base_url, asr_api_key, model_api_key
+from ..ai.model_hub import resolve_cloud_config, resolve_finecut_cloud_config
+from ..ai.providers import ProviderError, _is_loopback_base_url, asr_api_key, model_api_key
 from ..core.credentials import read_secret
 from ..core.domain import Asset, Model, new_id
 from ..media.processing import MediaError, run_process
@@ -23,7 +23,7 @@ from . import tools as fc_tools
 from .media import digest
 from .protocol import Request, Source
 from .scope import inspect_range
-from .service import _read_secret, can_handoff, confirm_version, current_evidence, delete_session, sources, verify_pair, versions
+from .service import _cached_file_digest, _read_secret, can_handoff, confirm_version, current_evidence, delete_session, evidence_status, sources, verify_pair, versions
 
 _ORIG_ROUTE_READ_SECRET = read_secret
 
@@ -193,7 +193,7 @@ def _finecut_settings_response(store, cloud_config=None) -> dict:
             and image_model
             and (_is_loopback_base_url(image_base) or _read_route_secret(image_slot))
         )
-    except Exception:
+    except (ProviderError, ValueError, KeyError):
         image_ready = False
     return {
         **saved,
@@ -497,6 +497,7 @@ def register(app, settings, store, cloud_config):
         else:
             req.session = new_id("session")
         parent = None
+        base = None
         if req.base:
             base = store.get("finecut", req.base)
             parent = store.job(base["job"])["payload"]["request"]
@@ -509,57 +510,79 @@ def register(app, settings, store, cloud_config):
                 raise ValueError("修改与原作品或素材范围不匹配")
             if req.target in ("subtitle", "cover", "cover_redraw", "review"):
                 req.music = "keep"
-            if req.music == "keep":
-                req.track = parent.get("track", "")
-                if not req.music_dir:
-                    req.music_dir = parent.get("music_dir", "")
         elif req.target != "all" or req.music == "keep":
             raise ValueError("请指定修改基线")
 
         saved = _load_finecut_settings(store)
-        if not req.music_dir and saved["music_dir"]:
-            req.music_dir = saved["music_dir"]
         if not req.skills and saved.get("default_skills"):
             req.skills = list(saved["default_skills"])
 
-        effective_music = parent.get("music", "auto") if (parent is not None and req.music == "keep") else req.music
+        if base is not None and req.music == "keep":
+            effective_music = str((base.get("cut") or {}).get("music") or parent.get("music") or "auto")
+            if effective_music in ("import", "library"):
+                inherited_track = ""
+                inherited_dir = ""
+                node = base
+                depth = 0
+                while node and depth < 16:
+                    node_req = store.job(node["job"])["payload"]["request"]
+                    if not inherited_track and node_req.get("track"):
+                        inherited_track = str(node_req["track"])
+                    if not inherited_dir and node_req.get("music_dir"):
+                        inherited_dir = str(node_req["music_dir"])
+                    if inherited_track and (effective_music != "library" or inherited_dir):
+                        break
+                    node = store.get("finecut", node["base"]) if node.get("base") else None
+                    depth += 1
+                req.track = inherited_track
+                if not req.music_dir and inherited_dir:
+                    req.music_dir = inherited_dir
+            else:
+                req.track = ""
+        else:
+            effective_music = req.music
+            if effective_music not in ("import", "library"):
+                req.track = ""
+
+        if not req.music_dir and saved["music_dir"]:
+            req.music_dir = saved["music_dir"]
+
+        always_reuses_video = bool(base is not None and req.target in ("cover", "cover_redraw", "review"))
         if effective_music == "library":
-            if not req.music_dir:
-                raise ValueError("使用本地曲库需要先配置音乐目录")
-            if not req.track:
-                raise ValueError("请先从本地音乐目录选择一首曲目")
-            from .resources import resolve_library_track
+            if req.music == "library" or not always_reuses_video:
+                if not req.music_dir:
+                    raise ValueError("使用本地曲库需要先配置音乐目录")
+                if not req.track:
+                    raise ValueError("请先从本地音乐目录选择一首曲目")
+                from .resources import resolve_library_track
 
-            try:
-                resolved_track = resolve_library_track(req.music_dir, req.track, settings.ffmpeg, settings.ffprobe)
-            except (FileNotFoundError, KeyError, ValueError, OSError) as exc:
-                raise ValueError(f"本地曲目不可用：{exc}") from None
-            if not resolved_track:
-                raise ValueError("所选本地曲目不存在或无法读取，请重新扫描曲库")
-        elif req.music == "import" or (effective_music == "import" and req.track) or req.track:
-            store.get("finecut_music", req.track)
+                try:
+                    resolved_track = resolve_library_track(req.music_dir, req.track, settings.ffmpeg, settings.ffprobe)
+                except (FileNotFoundError, KeyError, ValueError, OSError) as exc:
+                    raise ValueError(f"本地曲目不可用：{exc}") from None
+                if not resolved_track:
+                    raise ValueError("所选本地曲目不存在或无法读取，请重新扫描曲库")
+        elif effective_music == "import":
+            if req.music == "import" or not always_reuses_video:
+                if not req.track:
+                    raise ValueError("请先导入获准使用的音乐")
+                store.get("finecut_music", req.track)
 
-        override = None
-        if req.provider_id.strip() and req.model_id.strip():
-            override = ModelBinding(provider_id=req.provider_id.strip(), model_id=req.model_id.strip())
-        elif req.provider_id.strip():
-            raise ValueError("临时切换精剪模型时需同时指定服务商与模型 ID")
-        cfg = resolve_cloud_config(store, text_role="finecut", text_override=override).model_copy(deep=True)
-        if req.model_id.strip() and not req.provider_id.strip():
-            cfg.planner_model = req.model_id.strip()
+        cfg = resolve_finecut_cloud_config(store, req.model_dump())
         if req.target == "cover_redraw":
             image_slot = cfg.image_api_key_slot or "image_generation_api_key"
             has_img_key = _is_loopback_base_url(cfg.image_base_url) or bool(_read_route_secret(image_slot))
             if saved.get("ai_cover_enabled") is False or not (cfg.image_base_url and cfg.image_model) or not has_img_key:
                 raise ValueError("当前未开启或未配置 AI 封面重绘模型，请先在设置中配置封面生图模型，或改为重新规划封面")
-        else:
+        elif req.target != "review":
             model_api_key(cfg)
-            if req.target != "review" and any(a.has_audio for a in assets.values()):
+            if any(a.has_audio for a in assets.values()):
                 asr_api_key(cfg)
                 if not cfg.oss_endpoint or not cfg.oss_bucket:
                     raise ValueError("语音识别需要配置私有 OSS")
         return store.enqueue("finecut", dict(asset_id=assets[0].id, product_name=req.product,
                              config=cfg.model_dump(), request=req.model_dump(),
+                             effective_music=effective_music,
                              names={a.id: a.name for a in assets.values()}))
 
     @app.get("/api/v1/finecut")
@@ -693,6 +716,9 @@ def register(app, settings, store, cloud_config):
         path = Path(item[kind])
         if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
             raise HTTPException(410, "文件已失效，请重新制作")
+        expected_hash = item.get(kind + "_hash")
+        if isinstance(expected_hash, str) and expected_hash and _cached_file_digest(path) != expected_hash:
+            raise HTTPException(410, "文件内容不符或已损坏，请重新制作")
         return FileResponse(
             path,
             filename=f"{version}{path.suffix}" if download else None,
@@ -709,12 +735,8 @@ def register(app, settings, store, cloud_config):
         if any(ord(ch) < 32 for ch in raw_dir):
             raise ValueError("导出文件夹路径包含无效字符")
         base_dir = Path(raw_dir).expanduser()
-        try:
-            if base_dir.exists() and not base_dir.is_dir():
-                raise ValueError("导出路径必须是文件夹")
-            base_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise ValueError(f"无法创建或访问导出文件夹：{exc}") from None
+        if base_dir.exists() and not base_dir.is_dir():
+            raise ValueError("导出路径必须是文件夹")
 
         item = store.get("finecut", version)
         video_src = Path(item["video"])
@@ -727,6 +749,12 @@ def register(app, settings, store, cloud_config):
             or not cover_src.resolve().is_relative_to(root_resolved)
         ):
             raise HTTPException(410, "成片或封面文件已失效，请重新制作")
+        verify_pair(item)
+
+        try:
+            base_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f"无法创建或访问导出文件夹：{exc}") from None
 
         cut = item.get("cut") or {}
         rev = int(item.get("revision") or 1)
@@ -782,13 +810,18 @@ def register(app, settings, store, cloud_config):
             "manual_confirmed": bool(item.get("manual_confirmed")),
             "manual_confirmed_at": item.get("manual_confirmed_at"),
             "can_handoff": can_handoff(item),
+            "evidence_status": evidence_status(item),
         }
 
     @app.post("/api/v1/finecut/{version}/handoff")
     def handoff(version: str):
         item = store.get("finecut", version)
         if not can_handoff(item):
-            raise ValueError("成片或封面信息不完整，无法交给发布助手")
+            if not current_evidence(item):
+                raise ValueError("历史版本缺少当前核验记录，请重新制作后再交给发布助手")
+            if item.get("evidence_gap"):
+                raise ValueError(f"当前版本未通过本机核验（{item['evidence_gap']}），请修改或人工核实确认后再交给发布助手")
+            raise ValueError("成片或封面信息不完整或未通过核验，无法交给发布助手")
         verify_pair(item)
         job = store.job(item["job"])
         if item["asset_id"] != job["payload"]["asset_id"] or item["product"] != job["payload"]["product_name"]:
@@ -822,4 +855,10 @@ def register(app, settings, store, cloud_config):
         job = store.job(job_id)
         if job["kind"] != "finecut" or job["state"] != "failed":
             raise ValueError("只能核查失败的精剪任务")
-        return store.control(job_id, "acknowledge_asr_uncertain", retry_config=cloud_config().model_dump())
+        payload = job.get("payload") or {}
+        retry_cfg = resolve_finecut_cloud_config(
+            store,
+            payload.get("request") or {},
+            previous_config=payload.get("config"),
+        ).model_dump()
+        return store.control(job_id, "acknowledge_asr_uncertain", retry_config=retry_cfg)

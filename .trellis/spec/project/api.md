@@ -86,20 +86,20 @@
 | `GET/PUT /settings/jianying-drafts`、`POST /settings/jianying-drafts/open` | 读取和保存剪映草稿根目录配置（`drafts_dir` 传已存在的绝对目录路径，传 `null` 恢复自动探测 Windows 默认剪映目录）；`open` 在 Windows 资源管理器打开当前生效草稿目录，缺失时返回 409 |
 | `GET/PUT /settings/jianying-subtitle-style` | 读取和保存剪映草稿字幕样式预设（字号、垂直 Y 偏移、文字色、描边开关/颜色/宽度、背景底色开关/颜色/透明度、单行字数上限），`PUT` 传 `{"reset": true}` 恢复默认样式；随工作目录保存 |
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
-| `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。版本的 `evidence_gap` 给出本机核验阻断原因，非空时禁用仅复审、套用审片意见和交接。`repair_stop_reason=local_evidence` 表示当前版在送审前被拦截或缺少当前核验记录 |
+| `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。详情响应中的每个版本只读派生当前核验状态 `evidence_status`（`approved` / `manual_confirmed` / `needs_confirmation` / `invalid`，不修改存储原记录）：`invalid` 表示缺少当前核验记录或核验签名失效（含旧 `evidence-v6` 及历史 `manual_confirmed=true` 记录），前端据此仅提示需生成新版且隐藏人工确认、交接与已放行标记（保留预览、修改及完整性合格时导出）；`evidence_gap` 给出本机核验阻断原因（促销/价格风险、静音或原声异常等），非空时阻断交接并禁用 `target=review`；`repair_stop_reason=local_evidence` 表示当前版未通过本机核验或缺少当前核验记录 |
 | `DELETE /finecut/{session}` | 删除指定精剪会话的精剪任务、尝试记录、版本对象、发布交接登记、任务级缓存及工作目录 `<data_dir>/finecut/<job_id>` 下的本地产物；若关联源素材为 `purpose=finecut` 且不再被其他精剪会话引用、亦无粗剪草稿/方案/任务，则联动清理该素材记录及其位于工作目录 `recordings/imports`、`previews`、`covers` 下的副本，并将关联直播商品片段复位为 `completed`；保留普通粗剪项目、直播录制文件、已登记原始视频及已导出文件夹；存在进行中或已暂停精剪任务时返回 409，会话不存在返回 404 |
 | `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
 | `GET /finecut/skills`、`PUT/DELETE /finecut/skills/{skill_id}` | 列出内置与工作目录自定义精剪 Skills（`editing` / `cover` / `copy` 三类及当前默认启用 ID）；新增或覆盖自定义 Skill（Markdown Frontmatter 文件保存于 `<data_dir>/finecut/skills/`）；删除自定义 Skill 或还原内置覆盖项 |
 | `GET /finecut/tools` | 列出已注册的智能精剪 Agent 工具目录（只读取证工具与原子编辑工具的名称、标签、类别与说明） |
 | `POST /finecut/music-library/scan` | 安全扫描本地音乐目录（最大深度 2、跳过符号链接/目录联接、至多 200 首）并返回曲目 ID、时长与采样响度 |
 | `POST /finecut/scope` | 本机检查单个来源 `{id,start,end}`，返回已有本地句级转写标记 `has_speech` 与换款词参考位置绝对毫秒 `boundary`（未命中为 null；仅供参考，不阻断任务）。 |
-| `POST /finecut` | 须 `authorized=true` 并提交来源区间 `{id,start,end}`（整数毫秒），无开剪前强制勾选门禁，也不因本地转写换款关键词正则拦截。另传商品、要求、数量、音乐（含 `library` 本地目录曲目）、独立审片连接参数及可选修改基线（`target=position` 默认锁定锚定 ±1 之外分镜并复用渲染缓存），返回 finecut 任务。指定基线的 `target=review` 仅复审，商品资料改变、基线缺当前核验记录或存在 `evidence_gap` 返回 422，不排队。 |
+| `POST /finecut` | 须 `authorized=true` 并提交来源区间 `{id,start,end}`（整数毫秒），无开剪前强制勾选门禁，也不因本地转写换款关键词正则拦截。另传商品、要求、数量、音乐（含 `library` 本地目录曲目，多轮 `keep` 自动从基线及祖先链解析有效曲目来源与 ID）、可选临时模型覆盖 `provider_id` / `model_id` 及修改基线（`target=position` 默认锁定锚定 ±1 之外分镜并复用渲染缓存），返回 finecut 任务。向后兼容的 `target=review` 改为 0-LLM 本机复检（复用原版成片与封面并重新核验完整性与本机规则，不再调用云端审片）；商品资料改变、基线缺当前核验记录或存在 `evidence_gap` 返回 422，不排队。 |
 | `POST /finecut/music?licensed=yes` | 导入已获许可的曲目，二进制正文，返回本地 ID |
-| `GET /finecut/{version}/{video或cover}` | 按修订播放、预览或 download=true 下载配套文件 |
-| `POST /finecut/{version}/export` | 在已配置的导出文件夹（或指定 `directory`）下自动新建独立子文件夹（支持自定义 `title` 作为子文件夹与文件名前缀，重名时追加 `_2`、`_3`；未传 `title` 时按商品名、版本号和时间戳命名），复制该版本的 9:16 成片与 3:4 独立封面并在 Windows 打开目标文件夹 |
-| `POST /finecut/{job_id}/acknowledge?checked=yes` | 核查后释放该失败任务的不确定请求并重试 |
-| `POST /finecut/{version}/confirm` | 校验当前版本成片与封面文件完整性及当前核验签名后，记录用户显式人工核实确认（`manual_confirmed=true` 并重签 `evidence_stamp`），保留原审片与核验记录供追溯，解锁交接发布助手 |
-| `POST /finecut/{version}/handoff` | 审片未通过且未经人工核实确认返回 422，校验通过或经人工确认放行的修订只登记一次，返回 version、created，不写发布状态 |
+| `GET /finecut/{version}/{video或cover}` | 按修订播放、预览或 download=true 下载配套文件；文件缺失、越出目录或 SHA-256 摘要不符返回 410 |
+| `POST /finecut/{version}/export` | 先经 `verify_pair()` 校验成片与封面路径及 SHA-256 完整性（缺失返回 410，内容不符返回 422 且不创建导出目录），核验通过后再在已配置的导出文件夹（或指定 `directory`）下自动新建独立子文件夹（支持自定义 `title` 作为子文件夹与文件名前缀，重名时追加 `_2`、`_3`；未传 `title` 时按商品名、版本号和时间戳命名），复制该版本的 9:16 成片与 3:4 独立封面并在 Windows 打开目标文件夹 |
+| `POST /finecut/{job_id}/acknowledge?checked=yes` | 核查后释放该失败精剪任务的不确定请求并按统一精剪模型解析逻辑重试（始终固定使用原任务指定的服务商、模型与密钥槽，即便默认精剪分配随后被清空或调整也不切换；原服务商失效或移除时返回 422 并保留阻塞记录，不静默切至粗剪或其他服务商） |
+| `POST /finecut/{version}/confirm` | 校验当前版本成片与封面文件完整性（`verify_pair`）及当前核验签名后，独立记录用户显式人工核实确认（`manual_confirmed=true`、`manual_confirmed_at` 并重签 `evidence_stamp`，即使本机核验已通过也独立记录确认动作），返回 `version`、`manual_confirmed`、`manual_confirmed_at`、`can_handoff` 与只读派生 `evidence_status`，保留原核验与历史记录供追溯，并为待确认版本解锁交接发布助手；核验签名失效的历史版本返回 422 |
+| `POST /finecut/{version}/handoff` | 校验 `can_handoff`（当前核验签名有效，且本机核验通过无 `evidence_gap` 或已经人工核实确认）及 `verify_pair()` 文件摘要，未满足返回 422；放行修订只登记一次，返回 version、created、publish_title、publish_body、hashtags，不写发布状态 |
 | `GET /publish/overview` | 列出已交接的精剪版本（含商品、封面、标题、会话与角度）及缺件、文件不符或核验失效告警 `finecut_issues`，另扫描已配置的剪映成片导出目录并返回账号列表、目录列表（含可访问状态与数量）、可用直播间及视频列表（含草稿反查结果、自动匹配账号、封面地址、纯本地反查的挂车商品信息 `product_cart`、已缓存的推荐标题与话题 `title_suggestions` 与发布状态） |
 | `POST /publish/videos/title-suggestions` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先复用本机缓存，按需基于关联方案字幕 / 转写口播与商品名调用当前已配置文本模型生成最多 3 条抖音标题与 `#` 规范化话题并缓存返回；未配置文本模型返回 400 |
 | `POST /publish/videos/product-link` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先返回本地 `platform_product_links` 缓存的挂车商品链接；缺失或 `refresh=true` 时按直播间绑定对星斗 / 星动力按需实时查询并更新本地缓存（达多多或未绑定直接返回原挂车信息不发外网请求） |

@@ -38,6 +38,7 @@ import {
   sceneCaptionTexts,
   sceneLayoutLabel,
   sceneTimeline,
+  versionEvidenceStatus,
   type Brief,
   type Detail,
   type FinecutSettings,
@@ -638,6 +639,8 @@ const unlockJob = ref<Run | null>(null)
 
 const handing = ref<HandoffSnapshot | null>(null)
 const handingBusy = ref(false)
+const confirming = ref<Version | null>(null)
+const confirmingBusy = ref(false)
 
 // Polling & Background Job Tracking
 let timer: number | undefined
@@ -718,6 +721,31 @@ const currentJob = computed<Run | null>(() =>
 )
 const handedOffSet = computed(() => new Set(detail.value?.handed_off || []))
 const isCurrentHandedOff = computed(() => Boolean(current.value && handedOffSet.value.has(current.value.id)))
+
+function versionEvidenceInvalid(ver: Version | null | undefined): boolean {
+  return Boolean(ver && versionEvidenceStatus(ver) === 'invalid')
+}
+
+function versionManualConfirmed(ver: Version | null | undefined): boolean {
+  return Boolean(ver && versionEvidenceStatus(ver) === 'manual_confirmed')
+}
+
+function versionNeedsManualConfirm(ver: Version | null | undefined): boolean {
+  return Boolean(ver && versionEvidenceStatus(ver) === 'needs_confirmation')
+}
+
+function versionCanHandoff(ver: Version | null | undefined): boolean {
+  const status = versionEvidenceStatus(ver)
+  return Boolean(ver && (status === 'approved' || status === 'manual_confirmed'))
+}
+
+function versionConfirmReason(ver: Version | null | undefined): string {
+  if (!ver) return ''
+  return (ver.evidence_gap || ver.reviews?.at(-1)?.summary || '本机核验未自动放行，需人工复核。').trim()
+}
+
+const currentNeedsManualConfirm = computed(() => versionNeedsManualConfirm(current.value))
+const currentCanHandoff = computed(() => versionCanHandoff(current.value))
 
 const draftKey = computed(() => `${activeSessionId.value || 'new'}:${currentWork.value?.id || 'none'}`)
 const activeDraft = computed(() => {
@@ -1470,8 +1498,8 @@ async function submitRevision(overrideScope?: string, overrideText?: string) {
   const msg = (overrideText !== undefined ? overrideText : draft.text).trim()
   const hasMusicChange = draft.music !== 'keep'
   const effectiveScope = overrideScope || inferRevisionScope(msg, hasMusicChange, canRedrawCoverBackdrop.value)
-  if (effectiveScope === 'review' && current.value.evidence_gap) {
-    return session.report('原版证据不足，请核实并修改作品后再审片')
+  if (effectiveScope === 'review' && (versionEvidenceInvalid(current.value) || current.value.evidence_gap)) {
+    return session.report('原版证据不足或核验记录已失效，请核实并修改作品生成新版本')
   }
   if (!['music', 'review', 'cover', 'cover_redraw'].includes(effectiveScope) && !msg) {
     return session.report('请先输入修改要求')
@@ -1912,6 +1940,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
     return
   }
   if (pending.value) return closeDialog()
+  if (confirming.value) return closeConfirmModal()
   if (handing.value) return closeHandoff()
   if (unlockJob.value) {
     unlockJob.value = null
@@ -1919,9 +1948,56 @@ function onGlobalKeydown(event: KeyboardEvent) {
   }
 }
 
+// Explicit Manual Confirmation
+function openConfirmModal(ver?: Version | null) {
+  const target = ver ?? current.value
+  if (!target || versionEvidenceInvalid(target)) return
+  confirming.value = { ...target }
+}
+
+function closeConfirmModal(force = false) {
+  if (confirmingBusy.value && !force) return
+  confirming.value = null
+}
+
+async function submitConfirm() {
+  if (!confirming.value || confirmingBusy.value) return
+  const targetId = confirming.value.id
+  confirmingBusy.value = true
+  try {
+    const res = await finecut.confirm(targetId)
+    if (detail.value) {
+      detail.value = {
+        ...detail.value,
+        versions: detail.value.versions.map((item) =>
+          item.id === targetId
+            ? {
+                ...item,
+                manual_confirmed: Boolean(res.manual_confirmed),
+                manual_confirmed_at: res.manual_confirmed_at,
+                evidence_status: res.evidence_status || (res.manual_confirmed ? 'manual_confirmed' : item.evidence_status),
+              }
+            : item,
+        ),
+      }
+    }
+    confirming.value = null
+    notify('已记录人工核实确认，现在可交给抖音发布助手')
+    void loadRecentSessions()
+  } catch (cause) {
+    session.report(cause)
+  } finally {
+    confirmingBusy.value = false
+  }
+}
+
 // Frozen Handoff Snapshot
 function openHandoffModal() {
-  if (!current.value || !currentWork.value) return
+  if (!current.value || !currentWork.value || versionEvidenceInvalid(current.value)) return
+  if (versionNeedsManualConfirm(current.value)) {
+    openConfirmModal(current.value)
+    return
+  }
   handing.value = {
     version: { ...current.value },
     workIndex: currentWork.value.index,
@@ -2426,12 +2502,37 @@ onUnmounted(() => {
                         <small class="fc-version-desc">{{ ver.cut.changes || ver.cut.title }}</small>
                       </span>
                       <span class="fc-version-foot">
+                        <span v-if="versionManualConfirmed(ver)" class="badge badge-xs badge-success badge-soft">已人工核实</span>
+                        <span v-else-if="versionNeedsManualConfirm(ver)" class="badge badge-xs badge-warning badge-soft">待人工核实</span>
+                        <span v-else-if="versionEvidenceInvalid(ver)" class="badge badge-xs badge-ghost">需生成新版</span>
                         <span v-if="!isSplit" class="badge badge-xs badge-primary badge-soft">查看成片</span>
                         <span v-else-if="current.id === ver.id" class="fc-version-state">当前预览</span>
                         <span v-else class="fc-version-state">切换查看</span>
                       </span>
                     </span>
                   </button>
+                  <div
+                    v-if="versionNeedsManualConfirm(ver)"
+                    class="fc-notice is-warning flex items-center justify-between gap-2 mt-2"
+                  >
+                    <span class="min-w-0">
+                      <strong>本机核验待确认：</strong>{{ versionConfirmReason(ver) }}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn btn-xs btn-warning shrink-0"
+                      :disabled="confirmingBusy"
+                      @click="openConfirmModal(ver)"
+                    >
+                      人工核实并放行
+                    </button>
+                  </div>
+                  <div
+                    v-else-if="versionEvidenceInvalid(ver)"
+                    class="fc-notice mt-2"
+                  >
+                    <strong>历史核验记录已失效：</strong>该版本需基于当前规则重新生成新版本后方可确认或交给发布助手；仍可预览、在下方提出修改生成新版，或在文件完整时导出。
+                  </div>
                 </div>
               </div>
             </div>
@@ -3143,6 +3244,17 @@ onUnmounted(() => {
               <div class="fc-delivery-section">
                 <div class="fc-delivery-actions">
                   <button
+                    v-if="currentNeedsManualConfirm"
+                    type="button"
+                    class="btn btn-sm btn-warning fc-delivery-btn"
+                    :disabled="confirmingBusy"
+                    @click="openConfirmModal(current)"
+                  >
+                    <LiveIcon name="check" />
+                    <span>人工核实后交接</span>
+                  </button>
+                  <button
+                    v-else-if="currentCanHandoff"
                     type="button"
                     class="btn btn-sm btn-primary fc-delivery-btn"
                     @click="openHandoffModal"
@@ -3210,8 +3322,8 @@ onUnmounted(() => {
       :format-sec="formatSec"
       :handing="handing"
       :handing-busy="handingBusy"
-      :confirming="null"
-      :confirming-busy="false"
+      :confirming="confirming"
+      :confirming-busy="confirmingBusy"
       :unlock-job="unlockJob"
       @close-auth="closeDialog()"
       @authorize="confirmAuthorize"
@@ -3219,8 +3331,8 @@ onUnmounted(() => {
       @update:licensed="licensed = $event"
       @close-handoff="closeHandoff($event)"
       @confirm-handoff="confirmHandoff"
-      @close-confirm="() => {}"
-      @submit-confirm="() => {}"
+      @close-confirm="closeConfirmModal()"
+      @submit-confirm="submitConfirm"
       @close-unlock="unlockJob = null"
       @confirm-unlock="confirmUnlock"
     />

@@ -39,6 +39,7 @@ from .ai.model_hub import (
     delete_provider,
     fetch_provider_models,
     resolve_cloud_config,
+    resolve_finecut_cloud_config,
     serialize_model_hub,
     test_hub_model_connection,
     update_assignments,
@@ -1202,15 +1203,12 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
             if existing_job["kind"] == "analyze":
                 config = resolve_cloud_config(store, text_role="roughcut").model_dump()
             elif existing_job["kind"] == "finecut":
-                req_data = existing_job.get("payload", {}).get("request") or {}
-                pid = str(req_data.get("provider_id") or "").strip()
-                mid = str(req_data.get("model_id") or "").strip()
-                override = ModelBinding(provider_id=pid, model_id=mid) if (pid and mid) else None
-                try:
-                    resolved = resolve_cloud_config(store, text_role="finecut", text_override=override)
-                except ProviderError:
-                    resolved = resolve_cloud_config(store, text_role="finecut")
-                config = resolved.model_dump()
+                payload = existing_job.get("payload") or {}
+                config = resolve_finecut_cloud_config(
+                    store,
+                    payload.get("request") or {},
+                    previous_config=payload.get("config"),
+                ).model_dump()
         updated = store.control(job_id, action, retry_config=config)
         if updated["kind"] == "live_product_clips" and updated["payload"].get("cross_merge_clip_id"):
             clip_id = updated["payload"]["cross_merge_clip_id"]

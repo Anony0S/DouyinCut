@@ -115,10 +115,11 @@ def test_transcript_switch_cue_is_non_blocking(tmp_path, monkeypatch):
 
 
 def test_review_error_and_explicit_recheck(tmp_path, monkeypatch):
+    """Legacy target='review' performs 0-LLM local recheck without invoking removed cloud review."""
     isolate(monkeypatch)
     worker = seed(Settings(tmp_path))
     store = worker.store
-    client = TestClient(create_app(worker.settings, token="local"), headers={"X-Session-Token":"local"})
+    client = TestClient(create_app(worker.settings, token="local"), headers={"X-Session-Token": "local"})
     path = "/api/v1/finecut"
     source = dict(id=store.list("asset")[0]["id"], end=4000, confirmed=True)
     req = dict(product="外套", sources=[source], authorized=True)
@@ -127,44 +128,28 @@ def test_review_error_and_explicit_recheck(tmp_path, monkeypatch):
     def intercept(kind, args, **kwargs):
         requests.append(kind)
         if kind == "planner" and "独立审片员" in args[2]["messages"][0]["content"]:
-            if args[2]["model"] in ("fixture", "conflict"):
-                reply = {"choices": []}
-                if args[2]["model"] == "conflict":
-                    result = dict(verdict="通过", summary="建议加上试穿三号", can_inspect_video=True,
-                                  can_inspect_audio=True, findings=[], heard_opening="实拍", heard_ending="实拍")
-                    reply = dict(choices=[dict(message=dict(content=json.dumps(result)))])
-                store.complete_cloud_operation(kwargs["operation_id"], kwargs["cache_key"],
-                                               dict(status="response_received", response=reply))
-                return reply
+            raise AssertionError("Current production flow must not invoke cloud reviewer")
         return fake_network(kind, args, **kwargs)
 
     monkeypatch.setattr(providers, "interruptible_network_call", intercept)
     response = client.post(path, json=req).json()
     sid = response["payload"]["request"]["session"]
     assert worker.run_once()
-    first, = client.get(path+"/"+sid).json()["versions"]
-    assert first["repair_stop_reason"] == "review_error"
-    assert client.get(path).json()[0]["has_question"]
-    assert first["reviews"][0]["verdict"] == "待确认" and not first["approved"]
-    assert client.post(path+"/"+first["id"]+"/handoff").status_code == 422
+    first, = client.get(path + "/" + sid).json()["versions"]
+    assert first["approved"] is True
+    assert client.post(path + "/" + first["id"] + "/handoff").status_code == 200
+
+    # Local recheck rejects facts change (422) and runs with 0 cloud calls on a valid version.
     requests.clear()
-    req.update(session=sid, base=first["id"], target="review", review_model_id="second")
-    assert client.post(path, json=req).status_code == 202
+    recheck_req = dict(req, session=sid, base=first["id"], target="review")
+    assert client.post(path, json=dict(recheck_req, facts="试穿三号")).status_code == 422
+    assert not requests
+    assert client.post(path, json=recheck_req).status_code == 202
     assert worker.run_once()
-    _, second = client.get(path+"/"+sid).json()["versions"]
-    assert requests == ["planner"] and second["approved"]
+    _, second = client.get(path + "/" + sid).json()["versions"]
+    assert requests == [] and second["approved"] is True
     for field in ("video_hash", "cover_hash"):
         assert second[field] == first[field]
-    requests.clear()
-    req.update(base=second["id"], review_model_id="conflict")
-    assert client.post(path, json=dict(req, facts="试穿三号")).status_code == 422
-    assert not requests
-    assert client.post(path, json=req).status_code == 202
-    assert worker.run_once()
-    held = client.get(path+"/"+sid).json()["versions"][-1]
-    assert requests == ["planner"] and not held["approved"] and held["evidence_gap"]
-    assert client.post(path+"/"+held["id"]+"/handoff").status_code == 422
-    assert client.post(path, json=dict(req, base=held["id"])).status_code == 422
 
 
 def test_claim_of_listening_needs_matching_quotes():

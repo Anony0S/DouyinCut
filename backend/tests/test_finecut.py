@@ -379,6 +379,7 @@ def test_export_version_custom_title_and_collision(tmp_path):
     cover_src = media_dir / "v1.jpg"
     video_src.write_bytes(b"fake-mp4-data")
     cover_src.write_bytes(b"fake-jpg-data")
+    from app.finecut.media import digest
     store.put("finecut", {
         "id": "v_exp",
         "session": "s_exp",
@@ -388,6 +389,8 @@ def test_export_version_custom_title_and_collision(tmp_path):
         "product": "原商品名",
         "video": str(video_src),
         "cover": str(cover_src),
+        "video_hash": digest(video_src),
+        "cover_hash": digest(cover_src),
         "cut": {"title": "原标题", "publish_title": "原发布标题"},
     })
     export_root = tmp_path / "user-exports"

@@ -204,6 +204,12 @@ def project_list(store, page=1, page_size=24, search="", status="all", sort="cre
                 LEFT JOIN imports i ON i.asset_id=a.id
                 {monitor_join}
                 WHERE r.kind='asset'
+                  AND NOT (
+                      COALESCE(json_extract(a.body,'$.purpose'),'project')='finecut'
+                      AND p.id IS NULL
+                      AND t.primary_id IS NULL
+                      AND d.id IS NULL
+                  )
             )
             SELECT * FROM summaries WHERE :q='' OR instr(lower(name),lower(:q))>0
                 OR instr(lower(product_name),lower(:q))>0 OR instr(lower(COALESCE(source_monitor_name,'')),lower(:q))>0
@@ -251,6 +257,8 @@ def project_list(store, page=1, page_size=24, search="", status="all", sort="cre
             "SELECT * FROM jobs WHERE kind='import' "
             "AND state IN ('queued','running','pause_requested','paused','cancel_requested','failed') "
             "AND (result IS NULL OR json_extract(result,'$.asset_id') IS NULL) "
+            "AND COALESCE(json_extract(payload,'$.purpose'),'project')<>'finecut' "
+            "AND COALESCE(json_extract(payload,'$.auto_finecut'),0)=0 "
             "ORDER BY created DESC, id DESC LIMIT 20"
         ).fetchall()
         monitor_names: dict[str, str] = {}

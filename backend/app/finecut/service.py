@@ -250,18 +250,22 @@ _ACTIVE_FINECUT_STATES = ("queued", "running", "pause_requested", "paused", "can
 def delete_session(store, session_id: str, data_dir: Path) -> dict:
     """Delete a finecut session's jobs, versions, handoffs, and per-job artifacts.
 
-    Preserves source video projects, registered original media files, shared ASR/LLM caches,
-    and user-exported folders.
+    Preserves regular source video projects, registered original media files, shared ASR/LLM caches,
+    and user-exported folders. Exclusively finecut-imported assets with no remaining references or
+    roughcut records are reclaimed together with their working-directory import copies.
     """
     sid = (session_id or "").strip()
     if not sid:
         raise KeyError(session_id)
-    root = (Path(data_dir) / "finecut").resolve()
+    data_root = Path(data_dir).resolve()
+    root = (data_root / "finecut").resolve()
     paths: list[Path] = []
+    asset_paths: list[Path] = []
+    candidate_asset_ids: set[str] = set()
     with store.connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         job_rows = conn.execute(
-            "SELECT id, state FROM jobs WHERE kind='finecut' AND json_extract(payload,'$.request.session')=?",
+            "SELECT id, state, payload FROM jobs WHERE kind='finecut' AND json_extract(payload,'$.request.session')=?",
             (sid,),
         ).fetchall()
         ver_rows = conn.execute(
@@ -274,13 +278,28 @@ def delete_session(store, session_id: str, data_dir: Path) -> dict:
             raise ValueError("该精剪项目仍有正在处理或已暂停的任务，请完成或取消任务后再删除")
         job_ids = [row["id"] for row in job_rows]
         version_ids = [row["id"] for row in ver_rows]
-        for jid in job_ids:
-            paths.append(root / jid)
+        for row in job_rows:
+            paths.append(root / row["id"])
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except ValueError:
+                payload = {}
+            aid = payload.get("asset_id")
+            if isinstance(aid, str) and aid.strip():
+                candidate_asset_ids.add(aid.strip())
+            req = payload.get("request") if isinstance(payload, dict) else None
+            if isinstance(req, dict):
+                for src in req.get("sources") or []:
+                    if isinstance(src, dict) and isinstance(src.get("id"), str) and src["id"].strip():
+                        candidate_asset_ids.add(src["id"].strip())
         for row in ver_rows:
             try:
                 body = json.loads(row["body"])
             except ValueError:
                 continue
+            aid = body.get("asset_id")
+            if isinstance(aid, str) and aid.strip():
+                candidate_asset_ids.add(aid.strip())
             for field in ("video", "cover"):
                 raw = body.get(field)
                 if isinstance(raw, str) and raw.strip():
@@ -308,6 +327,107 @@ def delete_session(store, session_id: str, data_dir: Path) -> dict:
                     "DELETE FROM cache WHERE key IN (?, ?) OR key LIKE ?",
                     (f"finecut-progress:{jid}", f"job-result:{jid}", f"finecut-work:{jid}:%"),
                 )
+
+        existing_tables = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        active_placeholders = ",".join("?" for _ in _ACTIVE_FINECUT_STATES)
+        for aid in sorted(candidate_asset_ids):
+            asset_row = conn.execute(
+                "SELECT body FROM objects WHERE kind='asset' AND id=? ORDER BY revision DESC LIMIT 1",
+                (aid,),
+            ).fetchone()
+            if asset_row is None:
+                continue
+            try:
+                asset_body = json.loads(asset_row["body"])
+            except ValueError:
+                continue
+            if asset_body.get("purpose") != "finecut":
+                continue
+            still_used_in_finecut = (
+                conn.execute(
+                    "SELECT 1 FROM jobs WHERE kind='finecut' AND ("
+                    "json_extract(payload,'$.asset_id')=? OR "
+                    "EXISTS (SELECT 1 FROM json_each(payload,'$.request.sources') s WHERE json_extract(s.value,'$.id')=?)"
+                    ") LIMIT 1",
+                    (aid, aid),
+                ).fetchone()
+                is not None
+                or conn.execute(
+                    "SELECT 1 FROM objects WHERE kind='finecut' AND json_extract(body,'$.asset_id')=? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+            )
+            if still_used_in_finecut:
+                continue
+            has_roughcut_state = (
+                conn.execute("SELECT 1 FROM objects WHERE kind='project' AND id=? LIMIT 1", (aid,)).fetchone() is not None
+                or conn.execute(
+                    "SELECT 1 FROM objects WHERE kind='plan' AND json_extract(body,'$.clips[0].source_asset_id')=? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+                or conn.execute(
+                    "SELECT 1 FROM jobs WHERE kind IN ('analyze','preview','export','jianying','cover') "
+                    "AND json_extract(payload,'$.asset_id')=? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+                or conn.execute(
+                    f"SELECT 1 FROM jobs WHERE kind='import' AND json_extract(result,'$.asset_id')=? "
+                    f"AND state IN ({active_placeholders}) LIMIT 1",
+                    (aid, *_ACTIVE_FINECUT_STATES),
+                ).fetchone()
+                is not None
+            )
+            if has_roughcut_state:
+                continue
+            import_job_ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM jobs WHERE kind='import' AND json_extract(result,'$.asset_id')=?",
+                    (aid,),
+                ).fetchall()
+            ]
+            if import_job_ids:
+                imp_placeholders = ",".join("?" for _ in import_job_ids)
+                conn.execute(f"DELETE FROM attempts WHERE job_id IN ({imp_placeholders})", import_job_ids)
+                for jid in import_job_ids:
+                    conn.execute("DELETE FROM cache WHERE key=?", (f"job-result:{jid}",))
+                conn.execute(f"DELETE FROM jobs WHERE id IN ({imp_placeholders})", import_job_ids)
+            conn.execute(
+                "DELETE FROM objects WHERE kind IN ('asset','transcript') AND ("
+                "id=? OR json_extract(body,'$.source_asset_id')=? OR json_extract(body,'$.segment.source_asset_id')=?)",
+                (aid, aid, aid),
+            )
+            sha256 = asset_body.get("sha256")
+            if isinstance(sha256, str) and sha256:
+                duplicate = conn.execute(
+                    "SELECT 1 FROM objects WHERE kind='asset' AND id<>? AND json_extract(body,'$.sha256')=? LIMIT 1",
+                    (aid, sha256),
+                ).fetchone()
+                if duplicate is None:
+                    conn.execute("DELETE FROM cache WHERE key LIKE ?", (f"qwen-audio-v1:{sha256}:%",))
+            for clip_table in (
+                "live_segment_product_clips",
+                "live_merged_product_clips",
+                "live_cross_session_merged_clips",
+            ):
+                if clip_table in existing_tables:
+                    conn.execute(
+                        f"UPDATE {clip_table} SET status='completed', asset_id=NULL, import_job_id=NULL "
+                        f"WHERE asset_id=? AND status='imported'",
+                        (aid,),
+                    )
+            if isinstance(asset_body.get("path"), str) and asset_body["path"].strip():
+                asset_paths.append(Path(asset_body["path"]))
+            asset_paths.append(data_root / "previews" / "assets" / f"{aid}.mp4")
+            asset_paths.append(data_root / "previews" / "clip-cache" / aid)
+            asset_paths.append(data_root / "previews" / "thumbnails" / f"{aid}.jpg")
+            asset_paths.append(data_root / "covers" / aid)
+
     cleanup_pending: list[str] = []
     seen: set[Path] = set()
     for raw_path in paths:
@@ -330,6 +450,32 @@ def delete_session(store, session_id: str, data_dir: Path) -> dict:
                 resolved.unlink(missing_ok=True)
         except OSError:
             cleanup_pending.append(str(resolved))
+
+    allowed_asset_roots = [
+        (data_root / "recordings" / "imports").resolve(),
+        (data_root / "previews").resolve(),
+        (data_root / "covers").resolve(),
+    ]
+    for raw_path in asset_paths:
+        try:
+            resolved = raw_path.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        if not any(resolved != allowed and allowed in resolved.parents for allowed in allowed_asset_roots):
+            continue
+        seen.add(resolved)
+        if not resolved.exists() and not resolved.is_symlink():
+            continue
+        try:
+            if resolved.is_dir() and not resolved.is_symlink():
+                shutil.rmtree(resolved)
+            else:
+                resolved.unlink(missing_ok=True)
+        except OSError:
+            cleanup_pending.append(str(resolved))
+
     return {
         "deleted_session_id": sid,
         "deleted_jobs": len(job_ids),

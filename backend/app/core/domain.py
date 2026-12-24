@@ -35,6 +35,7 @@ class Asset(Model):
     source_monitor_id: str | None = None
     original_path: str | None = None
     original_file_id: list[int] | None = None
+    purpose: Literal["project", "finecut"] = "project"
 
 
 class Span(Model):

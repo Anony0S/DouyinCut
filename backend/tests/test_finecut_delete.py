@@ -168,3 +168,135 @@ def test_delete_finecut_session_blocks_active_and_paused_jobs(tmp_path):
             assert refs["out_video"].is_file()
             with store.connection() as conn:
                 assert conn.execute("SELECT COUNT(*) FROM jobs WHERE id=?", (refs["job_id"],)).fetchone()[0] == 1
+
+
+def test_finecut_exclusive_asset_hidden_from_projects_and_reclaimed_on_delete(tmp_path):
+    settings = Settings(tmp_path)
+    store = Store(settings.database)
+    imports_dir = settings.data_dir / "recordings" / "imports"
+    imports_dir.mkdir(parents=True, exist_ok=True)
+    imported_copy = imports_dir / "finecut_upload_copy.mp4"
+    imported_copy.write_bytes(b"finecut-only-video")
+
+    live_dir = settings.data_dir / "recordings" / "live"
+    live_dir.mkdir(parents=True, exist_ok=True)
+    live_clip_file = live_dir / "clip_1.mp4"
+    live_clip_file.write_bytes(b"live-clip-keep")
+
+    thumb_dir = settings.data_dir / "previews" / "thumbnails"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+
+    fc_asset = Asset(
+        id="asset_fc_only",
+        name="精剪上传.mp4",
+        path=str(imported_copy),
+        sha256="sha_fc_only",
+        duration_us=10_000_000,
+        width=720,
+        height=1280,
+        has_audio=True,
+        purpose="finecut",
+    )
+    live_fc_asset = Asset(
+        id="asset_live_fc_only",
+        name="直播片段.mp4",
+        path=str(live_clip_file),
+        sha256="sha_live_fc_only",
+        duration_us=10_000_000,
+        width=720,
+        height=1280,
+        has_audio=True,
+        purpose="finecut",
+    )
+    store.put("asset", fc_asset.model_dump())
+    store.put("asset", live_fc_asset.model_dump())
+    thumb_file = thumb_dir / f"{fc_asset.id}.jpg"
+    thumb_file.write_bytes(b"thumb")
+    store.cache("qwen-audio-v1:sha_fc_only:ep:model:0:10000000", {"status": "succeeded", "segments": []})
+
+    now = time.time()
+    app = create_app(settings, token="local")
+    with store.connection() as conn:
+        # Pending finecut import must not appear in project list pending_imports
+        conn.execute(
+            "INSERT INTO jobs (id, kind, state, payload, result, error, progress, attempts, owner, lease, created, updated) "
+            "VALUES ('job_imp_fc_queued', 'import', 'queued', ?, NULL, NULL, 0, 0, NULL, NULL, ?, ?)",
+            (json.dumps({"path": str(imported_copy), "display_name": "排队精剪.mp4", "purpose": "finecut"}), now, now),
+        )
+        # Completed import jobs for both finecut assets
+        conn.execute(
+            "INSERT INTO jobs (id, kind, state, payload, result, error, progress, attempts, owner, lease, created, updated) "
+            "VALUES ('job_imp_fc_done', 'import', 'succeeded', ?, ?, NULL, 1, 1, NULL, NULL, ?, ?)",
+            (
+                json.dumps({"path": str(imported_copy), "display_name": "精剪上传.mp4", "purpose": "finecut"}),
+                json.dumps({"asset_id": fc_asset.id}),
+                now,
+                now,
+            ),
+        )
+        # Live clip referencing live_fc_asset
+        conn.execute(
+            "INSERT INTO live_monitors (id, url, name, live_state, created, updated) VALUES ('mon_1', 'https://live.douyin.com/1', '测试直播间', 'offline', ?, ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO live_sessions (id, monitor_id, status, started, ended) VALUES ('ls_1', 'mon_1', 'ended', ?, ?)",
+            (now - 60, now),
+        )
+        conn.execute(
+            "INSERT INTO live_segment_product_clips "
+            "(id, session_id, segment_id, segment_index, period_id, promotion_id, product_name, start, end, path, status, size_bytes, asset_id, import_job_id) "
+            "VALUES ('clip_1', 'ls_1', 'seg_1', 1, 'per_1', 'promo_1', '测试连衣裙', 0, 10, ?, 'imported', 100, ?, 'job_imp_live')",
+            (str(live_clip_file), live_fc_asset.id),
+        )
+        # One finecut session referencing both finecut-only assets
+        req_payload = {
+            "asset_id": fc_asset.id,
+            "product_name": "测试连衣裙",
+            "config": {},
+            "request": {
+                "product": "测试连衣裙",
+                "sources": [
+                    {"id": fc_asset.id, "start": 0, "end": 10000, "confirmed": True},
+                    {"id": live_fc_asset.id, "start": 0, "end": 10000, "confirmed": True},
+                ],
+                "session": "session_fc_only",
+                "authorized": True,
+            },
+            "names": {fc_asset.id: fc_asset.name, live_fc_asset.id: live_fc_asset.name},
+        }
+        conn.execute(
+            "INSERT INTO jobs (id, kind, state, payload, result, error, progress, attempts, owner, lease, created, updated) "
+            "VALUES ('job_fc_only', 'finecut', 'succeeded', ?, NULL, NULL, 1, 1, NULL, NULL, ?, ?)",
+            (json.dumps(req_payload, ensure_ascii=False), now, now),
+        )
+
+    with TestClient(app, headers={"X-Session-Token": "local"}) as client:
+        # Both finecut-only assets & queued finecut import are hidden from GET /api/v1/projects
+        proj_resp = client.get("/api/v1/projects")
+        assert proj_resp.status_code == 200, proj_resp.text
+        proj_body = proj_resp.json()
+        assert proj_body["items"] == []
+        assert proj_body["total"] == 0
+        assert proj_body["pending_imports"] == []
+
+        # Deleting the finecut session reclaims exclusive finecut assets & working-dir import copy,
+        # resets the live clip back to completed, and preserves the live recording clip file.
+        del_resp = client.delete("/api/v1/finecut/session_fc_only")
+        assert del_resp.status_code == 200, del_resp.text
+        assert del_resp.json()["cleanup_pending"] == []
+
+        assert not imported_copy.exists()
+        assert not thumb_file.exists()
+        assert live_clip_file.is_file()
+        with store.connection() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM objects WHERE kind='asset' AND id=?", (fc_asset.id,)).fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM objects WHERE kind='asset' AND id=?", (live_fc_asset.id,)).fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM jobs WHERE id='job_imp_fc_done'").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM cache WHERE key LIKE 'qwen-audio-v1:sha_fc_only:%'").fetchone()[0] == 0
+            clip_row = conn.execute(
+                "SELECT status, asset_id, import_job_id FROM live_segment_product_clips WHERE id='clip_1'"
+            ).fetchone()
+            assert clip_row["status"] == "completed"
+            assert clip_row["asset_id"] is None
+            assert clip_row["import_job_id"] is None

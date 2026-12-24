@@ -86,6 +86,8 @@ export function formatPublishDuration(us: number): string {
   return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
 }
 
+export type PublishVideoStatus = 'pending' | 'published' | 'discarded'
+
 export type PublishVideo = {
   file_key: string
   path: string
@@ -121,12 +123,13 @@ export type PublishVideo = {
   matched_account_color: string | null
   candidate_account_ids: string[]
   account_match_source: PublishAccountMatchSource
-  status: 'pending' | 'published'
+  status: PublishVideoStatus
   reexported_after_publish: boolean
   published_account_id: string | null
   published_account_name: string | null
   published_account_color: string | null
   published_at: number | null
+  discarded_at?: number | null
 }
 
 export type FinecutIssue = {session:string; version:string; product:string; revision:number; angle:string}
@@ -233,8 +236,8 @@ export const publishApi = {
     api<PublishFolder>(`/publish/folders/${encodeURIComponent(id)}`, 'PATCH', draft),
   deleteFolder: (id: string) =>
     api<{ deleted: boolean; id: string }>(`/publish/folders/${encodeURIComponent(id)}`, 'DELETE'),
-  setVideoStatus: (path: string, status: 'pending' | 'published', accountId?: string | null) =>
-    api<{ file_key: string; status: 'pending' | 'published' }>('/publish/videos/status', 'PATCH', {
+  setVideoStatus: (path: string, status: PublishVideoStatus, accountId?: string | null) =>
+    api<{ file_key: string; status: PublishVideoStatus }>('/publish/videos/status', 'PATCH', {
       path,
       status,
       account_id: accountId || null,

@@ -10,11 +10,11 @@
 | --- | --- |
 | `POST /auth` | 本地会话 Cookie |
 | `GET /health` | 认证的桌面会话就绪检查，返回 status / version；处理时只返回固定状态 |
-| `GET /projects` | page（默认 1）、page_size（默认 24，最大 100）、search（匹配文件名、商品名、来源直播间）、status（`all` / `pending` / `processing` / `paused` / `failed` / `attention` / `completed` / `cancelled`）、sort（`created` 默认按添加时间倒序 / `updated` 按最近更新倒序）；返回 items（含 `created_at`、`updated_at`、来源直播间、最新封面 ID、方案数、草稿标记、任务数与 `primary_job`）/ total / page / page_size / pages / `status_counts` / `pending_imports` |
+| `GET /projects` | page（默认 1）、page_size（默认 24，最大 100）、search（匹配文件名、商品名、来源直播间）、status（`all` / `pending` / `processing` / `paused` / `failed` / `attention` / `completed` / `cancelled`）、sort（`created` 默认按添加时间倒序 / `updated` 按最近更新倒序）；自动排除仅通过精剪导入且无粗剪草稿/方案/任务的 `purpose=finecut` 素材及对应导入占位卡；返回 items（含 `created_at`、`updated_at`、来源直播间、最新封面 ID、方案数、草稿标记、任务数与 `primary_job`）/ total / page / page_size / pages / `status_counts` / `pending_imports` |
 | `GET /projects/{asset_id}` | 当前视频、资料草稿、同源方案 / 候选 / 产物 / 相关任务及最新分析。同源方案返回各自最新修订，按首次创建时间和方案 ID 倒序排列 |
 | `PATCH /projects/{asset_id}` | 保存 product_name、prompt_id、prompt_name、instructions、supplement（可选本视频补充要求，最多 1000 字符）、target_duration_us（15000000–120000000，默认 60000000）、duration_tolerance_us（0–30000000，默认 15000000） |
 | `DELETE /projects/{asset_id}` | 删除项目及本地专属数据；活动任务时拒绝，OSS 临时音频保留 |
-| `POST /assets/upload?filename=...` | 认证的原始二进制流，本地复制与排队探测 |
+| `POST /assets/upload?filename=...&purpose=...` | 认证的原始二进制流，本地复制与排队探测；可选 `purpose`（默认 `project`，精剪页直接添加传 `finecut`）标记素材归属 |
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
 | `GET /assets`、`GET /assets/{id}/media`、`GET /assets/{id}/thumbnail` | 素材查询、原素材范围预览与项目卡片低清首帧缩略图（磁盘缓存于 `previews/thumbnails/<asset_id>.jpg`，删除项目时一并清理） |
 | `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter 及可选临时覆盖模型 `model_provider_id` / `model_id`。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与解析后的模型配置及密钥槽位，生成的方案保留 prompt_name |
@@ -87,7 +87,7 @@
 | `GET/PUT /settings/jianying-subtitle-style` | 读取和保存剪映草稿字幕样式预设（字号、垂直 Y 偏移、文字色、描边开关/颜色/宽度、背景底色开关/颜色/透明度、单行字数上限），`PUT` 传 `{"reset": true}` 恢复默认样式；随工作目录保存 |
 | Tauri `pick_jianying_drafts_dir` | 仅限本机工作台调用，打开 Windows 原生目录选择器返回所选剪映草稿根目录路径或 `null` |
 | `GET /finecut`、`GET /finecut/{session}` | 会话列表（含作品数、版本数、封面版本 ID 与待确认标记）、按会话查看任务、过程、用量、素材可用性/音轨与缓存转写状态、作品修订及有效交接版本列表 `handed_off`。版本的 `evidence_gap` 给出本机核验阻断原因，非空时禁用仅复审、套用审片意见和交接。`repair_stop_reason=local_evidence` 表示当前版在送审前被拦截或缺少当前核验记录 |
-| `DELETE /finecut/{session}` | 删除指定精剪会话的精剪任务、尝试记录、版本对象、发布交接登记、任务级缓存及工作目录 `<data_dir>/finecut/<job_id>` 下的本地产物，保留源视频项目、已登记原始视频、共享转写缓存及已导出文件夹；存在进行中或已暂停精剪任务时返回 409，会话不存在返回 404 |
+| `DELETE /finecut/{session}` | 删除指定精剪会话的精剪任务、尝试记录、版本对象、发布交接登记、任务级缓存及工作目录 `<data_dir>/finecut/<job_id>` 下的本地产物；若关联源素材为 `purpose=finecut` 且不再被其他精剪会话引用、亦无粗剪草稿/方案/任务，则联动清理该素材记录及其位于工作目录 `recordings/imports`、`previews`、`covers` 下的副本，并将关联直播商品片段复位为 `completed`；保留普通粗剪项目、直播录制文件、已登记原始视频及已导出文件夹；存在进行中或已暂停精剪任务时返回 409，会话不存在返回 404 |
 | `GET/PUT /finecut/settings` | 读取和保存精剪低频偏好（本地音乐目录 `music_dir`、导出弹窗最近记住的目录 `export_dir`、默认参数含 `default_target_duration` / `default_duration_tolerance`、AI 封面背景重绘总开关 `ai_cover_enabled`、默认启用技能 `default_skills`）；读取时附带当前封面生图模型就绪状态 `image_model_ready` / `image_model_name` |
 | `GET /finecut/skills`、`PUT/DELETE /finecut/skills/{skill_id}` | 列出内置与工作目录自定义精剪 Skills（`editing` / `cover` / `copy` 三类及当前默认启用 ID）；新增或覆盖自定义 Skill（Markdown Frontmatter 文件保存于 `<data_dir>/finecut/skills/`）；删除自定义 Skill 或还原内置覆盖项 |
 | `GET /finecut/tools` | 列出已注册的智能精剪 Agent 工具目录（只读取证工具与原子编辑工具的名称、标签、类别与说明） |
@@ -105,7 +105,7 @@
 | `POST /publish/videos/product-link` | 接受已配置扫描目录内视频路径 `path` 与可选 `refresh`（默认 false），优先返回本地 `platform_product_links` 缓存的挂车商品链接；缺失或 `refresh=true` 时按直播间绑定对星斗 / 星动力按需实时查询并更新本地缓存（达多多或未绑定直接返回原挂车信息不发外网请求） |
 | `POST /publish/accounts`、`PATCH/DELETE /publish/accounts/{id}` | 新增、修改或删除抖音发布账号（备注名、专属标识颜色 `color` 与关联直播间 `monitor_ids`） |
 | `POST /publish/folders`、`PATCH/DELETE /publish/folders/{id}` | 新增、修改或移除剪映成片导出扫描目录（绝对路径、别名、可选默认主播与默认抖音号；移除不删除磁盘文件） |
-| `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内视频的 `pending` / `published` 状态（记录发布账号、颜色与文件大小/修改时间用于检测重导出），或在 Windows 资源管理器选中 / 打开该视频文件 |
+| `PATCH /publish/videos/status`、`POST /publish/videos/open` | 切换已配置目录内或已交接精剪视频的 `pending` / `published` / `discarded` 状态（`published` 记录发布账号、颜色与文件大小/修改时间用于检测重导出；`discarded` 仅标记已弃用并记录 `discarded_at`，不删除本地文件且可恢复为 `pending`），或在 Windows 资源管理器选中 / 打开该视频文件 |
 | Tauri `open_douyin_creator_window`、`reset_douyin_creator_profile`、`pick_publish_folder` | 仅限本机工作台调用：打开或聚焦带左侧发布助手栏的账号独立分栏创作者窗口（可选携带 `videoKey` 定位目标视频）、关闭并清理对应账号登录态目录、或打开 Windows 原生导出目录选择器 |
 | Tauri `creator_assistant_*` | 仅授权给 `publish-assistant-*` 本地助手子视图（不授权给外部创作者网页）：控制分栏折叠（`set_collapsed`）、通知主窗口刷新（`notify_updated`），以及通过 WebView2 CDP 向同窗口右侧创作者页面注入本地视频文件（`inject_video`） |
 | `GET/PUT /settings/workspace-layout` | 布局偏好：`left_width` 为素材与粗剪左侧卡片宽度（像素，230–10000 或 null），`finecut_left_width` 为精剪双卡左侧宽度（280–10000 或 null），`finecut_single_width` 为精剪单卡居中内容列宽度（480–10000 或 null），`projects_tasks_pinned` 为视频项目右侧任务栏是否固定（默认 false）；PUT 局部合并更新，随工作目录保存 |

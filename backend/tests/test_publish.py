@@ -827,3 +827,68 @@ class DouyinPublishTests(unittest.TestCase):
             sent_payload = mock_cloud.call_args.args[2]
             self.assertIn("摸起来特别软糯", sent_payload["messages"][1]["content"])
             self.assertEqual(resp.json()["suggestions"][0]["hashtags"], ["#羊绒围巾", "#冬季穿搭", "#保暖好物"])
+
+    def test_discard_and_restore_publish_video_status(self):
+        export_dir = self.root / "discard_exports"
+        export_dir.mkdir()
+        video_file = export_dir / "demo_clip.mp4"
+        video_file.write_bytes(b"video-content-keep")
+
+        acc = self.client.post(
+            "/api/v1/publish/accounts",
+            headers=self.headers,
+            json={"name": "测试主号", "monitor_ids": []},
+        ).json()
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/publish/folders",
+                headers=self.headers,
+                json={"path": str(export_dir), "name": "测试目录"},
+            ).status_code,
+            201,
+        )
+
+        # Mark as published first, then discard -> clears publish metadata, keeps file on disk
+        pub_resp = self.client.patch(
+            "/api/v1/publish/videos/status",
+            headers=self.headers,
+            json={"path": str(video_file), "status": "published", "account_id": acc["id"]},
+        )
+        self.assertEqual(pub_resp.status_code, 200, pub_resp.text)
+
+        discard_resp = self.client.patch(
+            "/api/v1/publish/videos/status",
+            headers=self.headers,
+            json={"path": str(video_file), "status": "discarded"},
+        )
+        self.assertEqual(discard_resp.status_code, 200, discard_resp.text)
+        discard_body = discard_resp.json()
+        self.assertEqual(discard_body["status"], "discarded")
+        self.assertIsNone(discard_body["published_account_id"])
+        self.assertIsNone(discard_body["published_at"])
+        self.assertIsNotNone(discard_body["discarded_at"])
+        self.assertTrue(video_file.is_file())
+
+        overview_discarded = self.client.get("/api/v1/publish/overview", headers=self.headers).json()
+        item = overview_discarded["videos"][0]
+        self.assertEqual(item["status"], "discarded")
+        self.assertIsNotNone(item["discarded_at"])
+        self.assertIsNone(item["published_account_id"])
+        self.assertIsNone(item["published_at"])
+        self.assertFalse(item["reexported_after_publish"])
+
+        # Restore back to pending
+        restore_resp = self.client.patch(
+            "/api/v1/publish/videos/status",
+            headers=self.headers,
+            json={"path": str(video_file), "status": "pending"},
+        )
+        self.assertEqual(restore_resp.status_code, 200, restore_resp.text)
+        self.assertEqual(restore_resp.json()["status"], "pending")
+        self.assertIsNone(restore_resp.json()["discarded_at"])
+
+        overview_restored = self.client.get("/api/v1/publish/overview", headers=self.headers).json()
+        restored = overview_restored["videos"][0]
+        self.assertEqual(restored["status"], "pending")
+        self.assertIsNone(restored["discarded_at"])
+        self.assertTrue(video_file.is_file())

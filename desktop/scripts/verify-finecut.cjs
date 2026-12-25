@@ -371,6 +371,36 @@ async function run() {
   let freshSession = null
   let slowSessionGate = null
   let slowSettingsGate = null
+  let mockSkills = [
+    { id: 'product-seeding-flow', name: '商品种草 · 购买逻辑五段式', category: 'editing', category_label: '剪辑流程', description: '纯种草购买逻辑', body: '- 吸睛开头\n- 商品种草', default: true, is_builtin: true, is_override: false, tags: ['种草', '五段式'] },
+    { id: 'apparel-live-selling', name: '服装直播带货 · 五段式实拍', category: 'editing', category_label: '剪辑流程', description: '五段式带货节奏', body: '五段式说明', default: false, is_builtin: true, is_override: false, tags: ['服装'] },
+    { id: 'fast-hook-short', name: '高能快剪 · 25s 强钩子', category: 'editing', category_label: '剪辑流程', description: '强钩子快节奏', body: '快剪说明', default: false, is_builtin: true, is_override: false, tags: ['快剪'] },
+    { id: 'cover-editorial-studio', name: '极简画报棚拍封面', category: 'cover', category_label: '封面美学', description: '顶部留白画报', body: '封面说明', default: true, is_builtin: true, is_override: false, tags: ['杂志风'] },
+    { id: 'copy-douyin-natural', name: '抖音自然口语种草文案', category: 'copy', category_label: '发布文案', description: '口语化种草标题', body: '文案说明', default: true, is_builtin: true, is_override: false, tags: ['抖音'] },
+  ]
+  const computeMockActiveDefaults = () => {
+    const byId = new Map(mockSkills.map(s => [s.id, s]))
+    const active = []
+    const seenIds = new Set()
+    const configured = Array.isArray(savedSettings.default_skills) ? savedSettings.default_skills : []
+    for (const rawId of configured) {
+      const sid = String(rawId || '').trim().toLowerCase()
+      const sk = byId.get(sid)
+      if (sk && !seenIds.has(sk.id)) {
+        active.push(sk)
+        seenIds.add(sk.id)
+      }
+    }
+    const coveredCats = new Set(active.map(s => s.category))
+    for (const sk of mockSkills) {
+      if (sk.default && !coveredCats.has(sk.category) && !seenIds.has(sk.id)) {
+        active.push(sk)
+        coveredCats.add(sk.category)
+        seenIds.add(sk.id)
+      }
+    }
+    return active.map(s => s.id)
+  }
   respond = async (method, url, bodyStr) => {
     if (url.endsWith('/settings/workspace-layout')) {
       const patch = method === 'PUT' && bodyStr ? JSON.parse(bodyStr) : {}
@@ -378,14 +408,41 @@ async function run() {
     }
     if (url.endsWith('/finecut/skills') && method === 'GET') {
       return {
-        skills: [
-          { id: 'apparel-live-selling', name: '服装直播带货 · 五段式实拍', category: 'editing', category_label: '剪辑流程', description: '五段式带货节奏', body: '五段式说明', default: true, is_builtin: true, is_override: false, tags: [] },
-          { id: 'cover-editorial-studio', name: '极简画报棚拍封面', category: 'cover', category_label: '封面美学', description: '顶部留白画报', body: '封面说明', default: true, is_builtin: true, is_override: false, tags: [] },
-          { id: 'copy-douyin-natural', name: '抖音自然口语种草文案', category: 'copy', category_label: '发布文案', description: '口语化种草标题', body: '文案说明', default: true, is_builtin: true, is_override: false, tags: [] },
-        ],
-        active_default_ids: ['apparel-live-selling', 'cover-editorial-studio', 'copy-douyin-natural'],
+        skills: mockSkills.map(s => ({ ...s, tags: [...(s.tags || [])] })),
+        active_default_ids: computeMockActiveDefaults(),
         categories: [{ id: 'editing', label: '剪辑流程' }, { id: 'cover', label: '封面美学' }, { id: 'copy', label: '发布文案' }],
       }
+    }
+    if (url.includes('/finecut/skills/') && method === 'PUT') {
+      const sid = decodeURIComponent(url.split('/finecut/skills/')[1])
+      const patch = JSON.parse(bodyStr)
+      const existing = mockSkills.find(s => s.id === sid)
+      const next = {
+        id: sid,
+        name: patch.name,
+        category: patch.category || 'editing',
+        category_label: patch.category === 'cover' ? '封面美学' : patch.category === 'copy' ? '发布文案' : '剪辑流程',
+        description: patch.description || patch.name,
+        body: patch.body,
+        default: patch.default === undefined ? Boolean(existing?.default) : Boolean(patch.default),
+        ai_cover_prompt: patch.ai_cover_prompt || '',
+        is_builtin: Boolean(existing?.is_builtin),
+        is_override: Boolean(existing?.is_builtin),
+        tags: Array.isArray(patch.tags) ? patch.tags : [],
+      }
+      mockSkills = existing ? mockSkills.map(s => (s.id === sid ? next : s)) : [...mockSkills, next]
+      return next
+    }
+    if (url.includes('/finecut/skills/') && method === 'DELETE') {
+      const sid = decodeURIComponent(url.split('/finecut/skills/')[1])
+      const existing = mockSkills.find(s => s.id === sid)
+      if (existing?.is_builtin) {
+        existing.is_override = false
+        existing.default = ['product-seeding-flow', 'cover-editorial-studio', 'copy-douyin-natural'].includes(sid)
+        return { id: sid, deleted: false, reset_to_builtin: true }
+      }
+      mockSkills = mockSkills.filter(s => s.id !== sid)
+      return { id: sid, deleted: true, reset_to_builtin: false }
     }
     if (url.endsWith('/finecut/settings') && method === 'GET') {
       if (slowSettingsGate) {
@@ -401,8 +458,9 @@ async function run() {
     if (url.endsWith('/finecut/settings') && method === 'PUT') {
       const patch = JSON.parse(bodyStr)
       savedSettings = {
-        music_dir: patch.music_dir ?? savedSettings.music_dir ?? '',
+        music_dir: patch.music_dir !== undefined ? patch.music_dir : (savedSettings.music_dir ?? ''),
         export_dir: patch.export_dir !== undefined ? (patch.export_dir || '') : (savedSettings.export_dir || ''),
+        default_skills: patch.default_skills !== undefined ? [...patch.default_skills] : (savedSettings.default_skills || []),
         review_base_url: patch.review_base_url || '',
         review_model_id: patch.review_model_id || '',
         review_api_key_slot: patch.review_api_key_slot || (patch.review_api_key ? 'finecut_review_api_key' : ''),
@@ -630,6 +688,15 @@ async function run() {
   await click(all(root, e => e.type === 'button' && text(e).trim() === '2 条')[0])
   await click(all(root, e => e.type === 'button' && e.props.title === '成片配乐')[0])
   assert.ok(text(root).includes('成片配乐'))
+  // Upgraded Skills Popover: category tabs + inline rule preview + direct manager trigger
+  const skillsChip = all(root, e => e.type === 'button' && text(e).includes('技能'))[0]
+  assert.ok(skillsChip, 'Finecut toolbar must expose upgraded Skills chip')
+  await click(skillsChip)
+  assert.ok(text(root).includes('本次精剪 Skills') && text(root).includes('商品种草'), 'Skills popover must display categorized skills')
+  await click(all(root, e => e.type === 'button' && text(e).trim() === '预览')[0])
+  assert.ok(text(root).includes('吸睛开头'), 'Clicking 预览 in skills popover must expand inline rule preview')
+  await click(all(root, e => e.type === 'button' && text(e).includes('封面美学'))[0])
+  assert.ok(text(root).includes('极简画报棚拍封面'), 'Switching Skills popover tab must show cover skills')
   dispatchWindowKey('Escape')
   await settle()
 
@@ -667,7 +734,236 @@ async function run() {
   assert.ok(settingsPut, 'Saving settings must call PUT /finecut/settings')
   const settingsPutBody = JSON.parse(settingsPut.body)
   assert.equal(settingsPutBody.ai_cover_enabled, true)
+
+  // Plan A: Clicking 管理技能库 opens FinecutSkillsManagerModal, suspends settings modal, and restores it on close
+  await click(buttonsContaining(settingsRoot, '管理技能库')[0])
+  assert.equal(sessionStore.skillsManagerOpen, true, 'Clicking 管理技能库 must open dedicated Skills Manager modal')
+  const skillsModalRoot = node('skills-modal-root')
+  const FinecutSkillsManagerModal = load('components/finecut/FinecutSkillsManagerModal.vue').default
+  const skillsModalApp = renderer.createApp(FinecutSkillsManagerModal)
+  skillsModalApp.config.errorHandler = err => { vueErrors.push(err); console.error('VUE_ERROR:', err) }
+  skillsModalApp.use(pinia).mount(skillsModalRoot)
+  await settle()
+  assert.ok(text(skillsModalRoot).includes('技能库管理器') && text(skillsModalRoot).includes('商品种草'), 'Skills Manager modal must load catalog in Master-Detail layout')
+
+  // Regression #1: Editing built-in product-seeding-flow while default_skills is empty must preserve its file default=true
+  // and keep active_default_ids consistent between backend and manager (never flipping to apparel-live-selling).
+  savedSettings.default_skills = []
+  await click(buttonsContaining(skillsModalRoot, '商品种草')[0])
+  const modalBodyInput = () => all(skillsModalRoot, el => el.type === 'textarea' && el.props.id === 'fsm-skill-body')[0]
+  const modalNameInput = () => all(skillsModalRoot, el => el.type === 'input' && el.props.id === 'fsm-skill-name')[0]
+  modalBodyInput().props['onUpdate:modelValue']('- 吸睛开头\n- 商品种草（编辑保留文件默认）')
+  await settle()
+  await all(skillsModalRoot, el => el.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const seedingPut = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/finecut/skills/product-seeding-flow')).pop()
+  assert.ok(seedingPut, 'Saving built-in product-seeding-flow must call PUT /finecut/skills/product-seeding-flow')
+  assert.equal(JSON.parse(seedingPut.body).default, true, 'Saving built-in default skill must send its file default=true')
+  assert.ok(computeMockActiveDefaults().includes('product-seeding-flow'), 'active_default_ids must still include product-seeding-flow')
+  const seedingItemBtn = all(skillsModalRoot, el => el.type === 'button' && String(el.props.class || '').includes('fsm-skill-item') && text(el).includes('商品种草'))[0]
+  const apparelItemBtn = all(skillsModalRoot, el => el.type === 'button' && String(el.props.class || '').includes('fsm-skill-item') && text(el).includes('服装直播带货'))[0]
+  assert.ok(text(seedingItemBtn).includes('默认') && !text(apparelItemBtn).includes('默认'), 'Manager must keep product-seeding-flow as default and NOT mark apparel-live-selling')
+
+  // Also verify frontend-backend consistency when a category has no active default (e.g. file default explicitly false & default_skills empty)
+  {
+    const seedingSkill = mockSkills.find(s => s.id === 'product-seeding-flow')
+    seedingSkill.default = false
+    assert.deepEqual(computeMockActiveDefaults(), ['cover-editorial-studio', 'copy-douyin-natural'])
+    sessionStore.closeSkillsManager()
+    await settle()
+    sessionStore.openSkillsManager({ returnToSettings: false })
+    await settle()
+    const apparelNoDefaultBtn = all(skillsModalRoot, el => el.type === 'button' && String(el.props.class || '').includes('fsm-skill-item') && text(el).includes('服装直播带货'))[0]
+    assert.ok(!text(apparelNoDefaultBtn).includes('默认'), 'Manager must NOT fabricate apparel-live-selling as default when backend active_default_ids has no editing default')
+    seedingSkill.default = true
+    sessionStore.closeSkillsManager()
+    await settle()
+    sessionStore.openSkillsManager({ returnToSettings: false })
+    await settle()
+  }
+
+  // Select non-default editing skill and immediately set it as user default; editing it must still send file default=false!
+  await click(buttonsContaining(skillsModalRoot, '服装直播带货')[0])
+  await click(buttonsContaining(skillsModalRoot, '设为该分类默认')[0])
+  assert.ok(computeMockActiveDefaults().includes('apparel-live-selling'), 'Setting default in Skills Manager must persist immediately')
+  modalBodyInput().props['onUpdate:modelValue']('五段式说明（用户选中默认但文件默认仍为 false）')
+  await settle()
+  await all(skillsModalRoot, el => el.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await settle()
+  const apparelPut = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/finecut/skills/apparel-live-selling')).pop()
+  assert.equal(JSON.parse(apparelPut.body).default, false, 'Editing user-selected default skill must preserve its file default=false')
+
+  // Regression #3A: 取消新建 with unsaved edits must go through unsaved confirmation guard
+  await click(buttonsContaining(skillsModalRoot, '新建')[0])
+  modalNameInput().props['onUpdate:modelValue']('未保存的新技能')
+  modalBodyInput().props['onUpdate:modelValue']('这是尚未保存的新建正文')
+  await settle()
+  await click(buttonsContaining(skillsModalRoot, '取消新建')[0])
+  assert.ok(text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Clicking 取消新建 with dirty draft must show unsaved confirmation')
+  assert.equal(modalNameInput().value, '未保存的新技能', 'Draft must remain intact before confirming discard')
+  await click(buttonsContaining(skillsModalRoot, '继续编辑')[0])
+  assert.ok(!text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Clicking 继续编辑 must dismiss confirmation')
+  assert.equal(modalNameInput().value, '未保存的新技能', 'Cancelling discard must keep unsaved new skill name')
+  assert.equal(modalBodyInput().value, '这是尚未保存的新建正文', 'Cancelling discard must keep unsaved new skill body')
+  await click(buttonsContaining(skillsModalRoot, '取消新建')[0])
+  await click(buttonsContaining(skillsModalRoot, '放弃修改')[0])
+  assert.equal(buttonsContaining(skillsModalRoot, '取消新建').length, 0, 'Confirming discard on 取消新建 must exit create mode')
+
+  // Regression #3B & #3C: Importing .md with unsaved edits must preserve draft on read/parse failure and require confirmation before replacing
+  await click(buttonsContaining(skillsModalRoot, '商品种草')[0])
+  modalBodyInput().props['onUpdate:modelValue']('保留我手写但未保存的原稿内容')
+  await settle()
+  const importFileInput = all(skillsModalRoot, el => el.type === 'input' && el.props.type === 'file')[0]
+  assert.ok(importFileInput, 'Skills Manager must render hidden .md import file input')
+  // Failing read preserves dirty draft without opening discard dialog
+  await importFileInput.props.onChange({
+    target: {
+      value: 'C:\\fake\\broken.md',
+      files: [{ name: 'broken.md', text: async () => { throw new Error('磁盘读取失败') } }],
+    },
+  })
+  await settle()
+  assert.ok(!text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Failed file import must not open discard confirmation')
+  assert.equal(modalBodyInput().value, '保留我手写但未保存的原稿内容', 'Failed file import must preserve dirty draft')
+  // Empty file fails cleanly and preserves dirty draft
+  await importFileInput.props.onChange({
+    target: {
+      value: 'C:\\fake\\empty.md',
+      files: [{ name: 'empty.md', text: async () => '   \n  ' }],
+    },
+  })
+  await settle()
+  assert.ok(!text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Empty .md import must fail without opening discard confirmation')
+  assert.equal(modalBodyInput().value, '保留我手写但未保存的原稿内容', 'Empty .md import must preserve dirty draft')
+  // Valid .md import triggers unsaved confirmation; cancelling preserves original, confirming replaces
+  const validImportMd = '---\nid: imported-flow\nname: "导入的剪辑流程"\ncategory: editing\ndescription: "外部导入简介"\n---\n导入后的全新正文'
+  await importFileInput.props.onChange({
+    target: {
+      value: 'C:\\fake\\imported-flow.md',
+      files: [{ name: 'imported-flow.md', text: async () => validImportMd }],
+    },
+  })
+  await settle()
+  assert.ok(text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Importing .md over dirty draft must trigger unsaved confirmation')
+  assert.equal(modalBodyInput().value, '保留我手写但未保存的原稿内容', 'Original dirty draft must not be overwritten before confirmation')
+  await click(buttonsContaining(skillsModalRoot, '继续编辑')[0])
+  assert.equal(modalBodyInput().value, '保留我手写但未保存的原稿内容', 'Cancelling import confirmation must keep original dirty draft')
+  await importFileInput.props.onChange({
+    target: {
+      value: 'C:\\fake\\imported-flow.md',
+      files: [{ name: 'imported-flow.md', text: async () => validImportMd }],
+    },
+  })
+  await settle()
+  await click(buttonsContaining(skillsModalRoot, '放弃修改')[0])
+  assert.equal(modalNameInput().value, '导入的剪辑流程', 'Confirming discard must replace draft with imported skill name')
+  assert.equal(modalBodyInput().value, '导入后的全新正文', 'Confirming discard must replace draft with imported skill body')
+  // Discard imported draft to close cleanly
+  await click(buttonsContaining(skillsModalRoot, '关闭')[0])
+  assert.ok(text(skillsModalRoot).includes('有未保存的 Skill 修改'), 'Closing modal with unsaved imported draft must confirm')
+  await click(buttonsContaining(skillsModalRoot, '放弃修改')[0])
+  assert.equal(sessionStore.skillsManagerOpen, false, 'Closing Skills Manager modal must restore parent modal state')
+  skillsModalApp.unmount()
   settingsApp.unmount()
+
+  // Regression #2: Fresh FinecutView with initially EMPTY default_skills (and delayed GET /finecut/settings):
+  // 1) Switching default in Skills Manager without manual pick updates toolbar display & POST /finecut payload
+  // 2) User temporary manual selection in Finecut toolbar is preserved when global default changes
+  // 3) Historical session skills are preserved when global default changes
+  {
+    const prevSavedDefaultSkills = savedSettings.default_skills
+    savedSettings = { ...savedSettings, default_skills: [] }
+    const freshPinia = createPinia()
+    setActivePinia(freshPinia)
+    const freshSessionStore = load('stores/session.ts').useSessionStore(freshPinia)
+    freshSessionStore.connected = true
+    const freshRoot = node('fresh-finecut-root')
+    const freshSettingsGate = deferred()
+    slowSettingsGate = freshSettingsGate
+    const prevRouteQuery = { ...routeState.query }
+    routeState.query = {}
+    const freshApp = renderer.createApp(FinecutView)
+    freshApp.config.errorHandler = err => { vueErrors.push(err); console.error('VUE_ERROR:', err) }
+    freshApp.use(freshPinia).mount(freshRoot)
+    await settle()
+    // Release delayed GET /finecut/settings returning empty default_skills after listSkills already resolved
+    freshSettingsGate.resolve()
+    await settle()
+    const freshSkillsChip = () => all(freshRoot, e => e.type === 'button' && text(e).includes('技能'))[0]
+    assert.ok(text(freshSkillsChip()).includes('商品种草'), 'Fresh FinecutView with empty default_skills must initially display product-seeding-flow')
+
+    // Open Skills Manager directly from FinecutView and set apparel-live-selling as default
+    const freshModalRoot = node('fresh-skills-modal')
+    const freshModalApp = renderer.createApp(FinecutSkillsManagerModal)
+    freshModalApp.config.errorHandler = err => { vueErrors.push(err); console.error('VUE_ERROR:', err) }
+    freshModalApp.use(freshPinia).mount(freshModalRoot)
+    freshSessionStore.openSkillsManager({ returnToSettings: false })
+    await settle()
+    await click(buttonsContaining(freshModalRoot, '服装直播带货')[0])
+    await click(buttonsContaining(freshModalRoot, '设为该分类默认')[0])
+    await click(buttonsContaining(freshModalRoot, '关闭')[0])
+    await settle()
+
+    // Toolbar must immediately reflect 服装直播带货 and POST /finecut must send apparel-live-selling
+    assert.ok(text(freshSkillsChip()).includes('服装直播带货'), 'Returning from Skills Manager must sync FinecutView chip to apparel-live-selling even when initial default_skills was empty')
+    const dropA = all(freshRoot, e => e.props.onDrop)[0]
+    await dropA.props.onDrop({ preventDefault() {}, dataTransfer: { files: [{ name: '样片.mp4', type: 'video/mp4' }] } })
+    await settle()
+    await all(freshRoot, e => e.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await settle()
+    const postAfterSwitch = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+    assert.ok(postAfterSwitch.skills.includes('apparel-live-selling'), 'POST /finecut must send newly selected default apparel-live-selling')
+    assert.ok(!postAfterSwitch.skills.includes('product-seeding-flow'), 'POST /finecut must not send stale product-seeding-flow')
+
+    // Start new session, manually pick a temporary skill (product-seeding-flow), then change global default to fast-hook-short -> temporary selection MUST be preserved!
+    await click(buttonsContaining(freshRoot, '新建会话')[0])
+    assert.ok(text(freshSkillsChip()).includes('服装直播带货'), 'New session must start with current default apparel-live-selling')
+    await click(freshSkillsChip())
+    const tempSeedingBtn = all(freshRoot, e => e.type === 'button' && text(e).includes('商品种草'))[0]
+    assert.ok(tempSeedingBtn, 'Skills popover must list 商品种草 for manual temporary selection')
+    await click(tempSeedingBtn)
+    dispatchWindowKey('Escape')
+    await settle()
+    assert.ok(text(freshSkillsChip()).includes('商品种草'), 'Manual temporary selection must update toolbar chip to 商品种草')
+
+    freshSessionStore.openSkillsManager({ returnToSettings: false })
+    await settle()
+    await click(buttonsContaining(freshModalRoot, '高能快剪')[0])
+    await click(buttonsContaining(freshModalRoot, '设为该分类默认')[0])
+    await click(buttonsContaining(freshModalRoot, '关闭')[0])
+    await settle()
+
+    assert.ok(text(freshSkillsChip()).includes('商品种草'), 'Changing global default must preserve user temporary selection on FinecutView')
+    const dropB = all(freshRoot, e => e.props.onDrop)[0]
+    await dropB.props.onDrop({ preventDefault() {}, dataTransfer: { files: [{ name: '样片.mp4', type: 'video/mp4' }] } })
+    await settle()
+    await all(freshRoot, e => e.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await settle()
+    const postTemp = JSON.parse(calls.filter(c => c.method === 'POST' && c.url.endsWith('/finecut')).pop().body)
+    assert.ok(postTemp.skills.includes('product-seeding-flow'), 'POST /finecut must submit preserved temporary selection product-seeding-flow')
+    assert.ok(!postTemp.skills.includes('fast-hook-short'), 'POST /finecut must not overwrite temporary selection with new global default')
+
+    // Opening a historical session preserves its skills when global default changes, while 新建会话 picks up new global default
+    baseDetail.jobs[0].request.skills = ['apparel-live-selling', 'cover-editorial-studio', 'copy-douyin-natural']
+    routeState.query = { session: 's1' }
+    await settle()
+    freshSessionStore.openSkillsManager({ returnToSettings: false })
+    await settle()
+    await click(buttonsContaining(freshModalRoot, '商品种草')[0])
+    await click(buttonsContaining(freshModalRoot, '设为该分类默认')[0])
+    await click(buttonsContaining(freshModalRoot, '关闭')[0])
+    await settle()
+    await click(buttonsContaining(freshRoot, '另做一条')[0])
+    assert.ok(text(freshSkillsChip()).includes('服装直播带货'), 'Historical session skills must remain preserved when global default changes')
+    await click(buttonsContaining(freshRoot, '新建会话')[0])
+    assert.ok(text(freshSkillsChip()).includes('商品种草'), 'New session after historical session must pick up latest global default')
+
+    freshModalApp.unmount()
+    freshApp.unmount()
+    routeState.query = prevRouteQuery
+    savedSettings = { ...savedSettings, default_skills: prevSavedDefaultSkills }
+    setActivePinia(pinia)
+  }
 
   // 【高 7】Race protection: slow openSession('s1') followed immediately by startNewSession() must not overwrite new state!
   const gate = deferred()

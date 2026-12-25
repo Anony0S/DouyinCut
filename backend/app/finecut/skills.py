@@ -242,7 +242,7 @@ def save_user_skill(
     category: str,
     description: str,
     body: str,
-    default: bool = False,
+    default: bool | None = None,
     ai_cover_prompt: str = "",
     tags: list[str] | tuple[str, ...] = (),
 ) -> Skill:
@@ -258,6 +258,12 @@ def save_user_skill(
     if not clean_body or len(clean_body) > 8000:
         raise ValueError("Skill 指导内容不能为空且不超过 8000 字")
 
+    if default is None:
+        existing = get_skill(clean_id, data_dir)
+        effective_default = existing.default if existing is not None else False
+    else:
+        effective_default = bool(default)
+
     udir = user_skills_dir(data_dir)
     assert udir is not None
     udir.mkdir(parents=True, exist_ok=True)
@@ -268,7 +274,7 @@ def save_user_skill(
         category=clean_cat,
         description=clean_desc,
         body=clean_body,
-        default=bool(default),
+        default=effective_default,
         ai_cover_prompt=(ai_cover_prompt or "").strip()[:3000],
         tags=tags,
     )

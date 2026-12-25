@@ -83,6 +83,7 @@ const api = async (url, method, body) => {
 const overrides = new Map([
   [path.join(src, 'components/ActivityIsland.vue'), { default: { render: () => null } }],
   [path.join(src, 'components/UnifiedSettingsModal.vue'), { default: { render: () => null } }],
+  [path.join(src, 'components/finecut/FinecutSkillsManagerModal.vue'), { default: { render: () => null } }],
   [path.join(src, 'api.ts'), { api, duration: n => `${n / 1e6} 秒`, seconds: n => n / 1e6 }],
   [path.join(src, 'workspace.ts'), {
     useWorkspace: () => ({ openProject: async () => {} }),

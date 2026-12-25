@@ -12,6 +12,7 @@ import LiveIcon from './components/live/LiveIcon.vue'
 import WindowTitlebar from './components/WindowTitlebar.vue'
 import ActivityIsland from './components/ActivityIsland.vue'
 import UnifiedSettingsModal from './components/UnifiedSettingsModal.vue'
+import FinecutSkillsManagerModal from './components/finecut/FinecutSkillsManagerModal.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
 import FinecutView from './views/FinecutView.vue'
 import { activityPreferences, appearanceReady } from './appearance'
@@ -33,6 +34,7 @@ watch(()=>route.name, name => {
 const {busy,connected,activeJobs,error,errorRevision,message}=storeToRefs(session)
 const {savedDraft,planDirty}=storeToRefs(project)
 const settingsModalRef=ref<InstanceType<typeof UnifiedSettingsModal> | null>(null)
+const skillsManagerRef=ref<InstanceType<typeof FinecutSkillsManagerModal> | null>(null)
 const exitPrompt=ref<'drafts'|'activity'|'update'|null>(null), exiting=ref(false)
 const exitIntent=ref<'exit'|'update'>('exit'), updateActiveJobs=ref(0)
 const exitRequestActive=ref(false), activeLocalJobs=ref(0), activeCloudJobs=ref(0)
@@ -69,6 +71,10 @@ const sidebarItems = [
   { route: 'publish', label: '抖音发布', icon: 'upload', open: () => workspace.go('publish') },
 ] as const
 function openUnifiedSettings() {
+  if (session.skillsManagerOpen) {
+    skillsManagerRef.value?.requestClose()
+    return
+  }
   if (session.settingsModalOpen) {
     settingsModalRef.value?.requestClose()
     return
@@ -380,6 +386,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
       </RouterView>
     </main>
     <UnifiedSettingsModal ref="settingsModalRef" />
+    <FinecutSkillsManagerModal ref="skillsManagerRef" />
     <div class="toast toast-top toast-end app-toast-stack" aria-live="polite" aria-relevant="additions text">
       <div v-for="toast in toasts" :key="toast.id" class="alert app-toast" :class="`alert-${toast.kind}`" :role="toast.kind==='error'?'alert':'status'">
         <LiveIcon :name="toast.kind==='error'?'alert':'check'" />

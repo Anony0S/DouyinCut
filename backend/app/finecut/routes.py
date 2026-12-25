@@ -47,7 +47,7 @@ class AutoFinecutConfigError(ValueError):
 
 
 class FinecutSettingsUpdate(Model):
-    music_dir: str = Field(default="", max_length=500)
+    music_dir: str | None = Field(default=None, max_length=500)
     export_dir: str | None = Field(default=None, max_length=500)
     default_target_duration: int | None = Field(default=None, ge=15, le=150)
     default_duration_tolerance: int | None = Field(default=None, ge=0, le=30)
@@ -62,7 +62,7 @@ class FinecutSettingsUpdate(Model):
     @classmethod
     def _validate_music_dir(cls, value):
         if value is None:
-            return ""
+            return None
         if not isinstance(value, str):
             return value
         cleaned = value.strip()
@@ -112,7 +112,7 @@ class SkillUpsertRequest(Model):
     category: Literal["editing", "cover", "copy"] = "editing"
     description: str = Field(default="", max_length=240)
     body: str = Field(min_length=1, max_length=8000)
-    default: bool = False
+    default: bool | None = None
     ai_cover_prompt: str = Field(default="", max_length=3000)
     tags: list[str] = Field(default_factory=list, max_length=8)
 
@@ -331,7 +331,7 @@ def register(app, settings, store, cloud_config):
         store.cache(
             FINECUT_SETTINGS_CACHE_KEY,
             {
-                "music_dir": body.music_dir,
+                "music_dir": body.music_dir if body.music_dir is not None else existing["music_dir"],
                 "export_dir": body.export_dir if body.export_dir is not None else existing["export_dir"],
                 "default_target_duration": (
                     body.default_target_duration

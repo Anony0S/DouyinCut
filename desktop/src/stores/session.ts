@@ -19,6 +19,12 @@ export type SettingsSectionId =
   | 'about'
 
 export type SettingsPlatformId = 'xingdou' | 'daduoduo' | 'xingdongli'
+export type SkillsManagerRequest = {
+  category?: 'editing' | 'cover' | 'copy'
+  skillId?: string
+  create?: boolean
+  returnToSettings?: boolean
+}
 
 export const useSessionStore = defineStore('session', () => {
   const connected = ref(false), busy = ref(false), navigating = ref(false)
@@ -30,6 +36,9 @@ export const useSessionStore = defineStore('session', () => {
   const settingsModalOpen = ref(false)
   const settingsSection = ref<SettingsSectionId>('appearance')
   const settingsPlatform = ref<SettingsPlatformId | null>(null)
+  const skillsManagerOpen = ref(false)
+  const skillsManagerRequest = ref<SkillsManagerRequest | null>(null)
+  const skillsRevision = ref(0)
   const hasUpdateAvailable = ref(false)
   const error = ref(''), errorRevision = ref(0), message = ref(''), pendingImportId = ref('')
   let connecting: Promise<void> | undefined
@@ -41,10 +50,24 @@ export const useSessionStore = defineStore('session', () => {
   function openSettings(section?: SettingsSectionId, platform?: SettingsPlatformId | null) {
     if (section) settingsSection.value = section
     if (platform !== undefined) settingsPlatform.value = platform
+    skillsManagerOpen.value = false
     settingsModalOpen.value = true
   }
   function closeSettings() {
     settingsModalOpen.value = false
+  }
+  function openSkillsManager(request?: SkillsManagerRequest) {
+    skillsManagerRequest.value = {
+      ...(request || {}),
+      returnToSettings: request?.returnToSettings ?? settingsModalOpen.value,
+    }
+    skillsManagerOpen.value = true
+  }
+  function closeSkillsManager() {
+    skillsManagerOpen.value = false
+  }
+  function notifySkillsUpdated() {
+    skillsRevision.value++
   }
   function report(cause: unknown) { error.value = errorMessage(cause); errorRevision.value++ }
   async function act(action: () => Promise<unknown>) {
@@ -70,7 +93,8 @@ export const useSessionStore = defineStore('session', () => {
     connected, busy, navigating, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention,
     activityRevision, recordingTarget, finecutHandoff, settingsTarget,
     settingsModalOpen, settingsSection, settingsPlatform, hasUpdateAvailable,
-    openSettings, closeSettings,
+    skillsManagerOpen, skillsManagerRequest, skillsRevision,
+    openSettings, closeSettings, openSkillsManager, closeSkillsManager, notifySkillsUpdated,
     error, errorRevision, message, pendingImportId, connect, report, act, refreshSummary, applySummary,
   }
 })

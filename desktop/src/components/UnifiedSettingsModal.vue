@@ -130,7 +130,7 @@ const GROUP_LABELS: { id: 'local' | 'cloud' | 'account'; title: string }[] = [
 ]
 
 const session = useSessionStore()
-const { connected, busy, settingsModalOpen, settingsSection, hasUpdateAvailable } = storeToRefs(session)
+const { connected, busy, settingsModalOpen, settingsSection, skillsManagerOpen, hasUpdateAvailable } = storeToRefs(session)
 
 const searchInput = ref<HTMLInputElement | null>(null)
 const contentBody = ref<HTMLElement | null>(null)
@@ -139,6 +139,7 @@ const localMounted = ref(false)
 const cloudMounted = ref(false)
 const confirmDiscard = ref(false)
 const reconnecting = ref(false)
+const wasSuspendedByChild = ref(false)
 
 type CloudMetaMap = Partial<Record<CloudSectionId, { status: 'ready' | 'partial' | 'empty'; dirty: boolean }>>
 const cloudMeta = ref<CloudMetaMap>({})
@@ -205,6 +206,7 @@ watch(
       searchQuery.value = ''
       localMounted.value = false
       cloudMounted.value = false
+      wasSuspendedByChild.value = false
       return
     }
     syncMountedPanels(section)
@@ -214,6 +216,12 @@ watch(
   },
   { immediate: true },
 )
+
+watch(skillsManagerOpen, (open) => {
+  if (open && settingsModalOpen.value) {
+    wasSuspendedByChild.value = true
+  }
+})
 
 function selectSection(id: SettingsSectionId) {
   settingsSection.value = id
@@ -291,7 +299,7 @@ function dotFor(id: SettingsSectionId): { cls: string; title: string } | null {
 }
 
 function onModalKeydown(event: KeyboardEvent) {
-  if (!settingsModalOpen.value) return
+  if (!settingsModalOpen.value || skillsManagerOpen.value) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     searchInput.value?.focus()
@@ -327,7 +335,16 @@ defineExpose({ requestClose })
 
 <template>
   <Transition name="app-modal">
-    <div v-if="settingsModalOpen" class="modal modal-open unified-settings-modal" role="presentation">
+    <div
+      v-if="settingsModalOpen"
+      class="modal modal-open unified-settings-modal"
+      :class="{
+        'is-suspended': skillsManagerOpen,
+        'is-resumed': !skillsManagerOpen && wasSuspendedByChild,
+      }"
+      :aria-hidden="skillsManagerOpen || undefined"
+      role="presentation"
+    >
       <section
         class="modal-box unified-settings-box"
         role="dialog"
@@ -575,6 +592,20 @@ defineExpose({ requestClose })
   z-index: 90;
 }
 
+.unified-settings-modal.is-suspended {
+  pointer-events: none;
+}
+
+.unified-settings-modal.is-suspended::before {
+  opacity: 0;
+  transition: opacity 150ms var(--overlay-ease);
+}
+
+.unified-settings-modal.is-resumed::before {
+  opacity: 1;
+  transition: opacity 180ms var(--overlay-ease);
+}
+
 .unified-settings-modal > .modal-box.unified-settings-box {
   width: min(1080px, calc(100vw - 48px));
   max-width: 1080px;
@@ -584,6 +615,31 @@ defineExpose({ requestClose })
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
   overflow: hidden;
+}
+
+.unified-settings-modal.is-suspended > .modal-box.unified-settings-box {
+  animation: none;
+  opacity: 0;
+  transform: translateY(8px) scale(.978);
+  pointer-events: none;
+  transition: opacity 140ms ease-in, transform 140ms var(--overlay-ease);
+}
+
+.unified-settings-modal.is-resumed > .modal-box.unified-settings-box {
+  animation: none;
+  opacity: 1;
+  transform: none;
+  transition: opacity 190ms ease-out 50ms, transform 210ms var(--overlay-ease) 50ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unified-settings-modal.is-suspended::before,
+  .unified-settings-modal.is-resumed::before,
+  .unified-settings-modal.is-suspended > .modal-box.unified-settings-box,
+  .unified-settings-modal.is-resumed > .modal-box.unified-settings-box {
+    transition: none;
+    transform: none;
+  }
 }
 
 .usm-sidebar {

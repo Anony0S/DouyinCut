@@ -17,12 +17,18 @@ import {
 
 type SectionStatus = 'ready' | 'partial' | 'empty'
 
+const SKILL_CATEGORIES: readonly { id: SkillCategory; label: string }[] = [
+  { id: 'editing', label: '剪辑流程' },
+  { id: 'cover', label: '封面美学' },
+  { id: 'copy', label: '发布文案' },
+]
+
 const emit = defineEmits<{
   'meta-change': [meta: { status: SectionStatus; dirty: boolean }]
 }>()
 
 const session = useSessionStore()
-const { busy, connected } = storeToRefs(session)
+const { busy, connected, skillsRevision } = storeToRefs(session)
 
 const saved = ref<FinecutSettings>({
   music_dir: '',
@@ -57,24 +63,6 @@ const form = ref<{
 })
 const skillsCatalog = ref<FinecutSkill[]>([])
 const activeDefaultSkillIds = ref<string[]>([])
-const editingSkillId = ref<string | null>(null)
-const creatingSkill = ref(false)
-const skillSaving = ref(false)
-const skillDraft = ref<{
-  id: string
-  name: string
-  category: SkillCategory
-  description: string
-  body: string
-  ai_cover_prompt: string
-}>({
-  id: '',
-  name: '',
-  category: 'editing',
-  description: '',
-  body: '',
-  ai_cover_prompt: '',
-})
 const DURATION_PRESETS = [30, 45, 60, 90] as const
 const saving = ref(false)
 const scanning = ref(false)
@@ -140,6 +128,23 @@ function resolveDefaultSkillIds(rawIds: string[] | undefined): string[] {
   return pickedOrder
 }
 
+const defaultSkillSlots = computed(() => {
+  const byId = new Map(skillsCatalog.value.map(s => [s.id, s]))
+  return SKILL_CATEGORIES.map((cat) => {
+    const activeId = form.value.default_skills.find(id => byId.get(id)?.category === cat.id)
+    const skill = (activeId && byId.get(activeId))
+      || skillsCatalog.value.find(s => s.category === cat.id && s.default)
+      || null
+    const count = skillsCatalog.value.filter(s => s.category === cat.id).length
+    return {
+      category: cat.id,
+      label: cat.label,
+      count,
+      skill,
+    }
+  })
+})
+
 function applyLoaded(data: FinecutSettings) {
   const resolvedSkills = resolveDefaultSkillIds(data.default_skills)
   saved.value = {
@@ -180,102 +185,31 @@ async function loadFinecutSettings() {
   }
 }
 
-async function loadSkillsCatalog() {
+async function loadSkillsCatalog(syncDefaultsFromServer = false) {
   try {
     const res = await finecut.listSkills()
     if (disposed) return
     skillsCatalog.value = Array.isArray(res?.skills) ? res.skills : []
-    activeDefaultSkillIds.value = Array.isArray(res?.active_default_ids) && res.active_default_ids.length
+    activeDefaultSkillIds.value = Array.isArray(res?.active_default_ids)
       ? [...res.active_default_ids]
       : skillsCatalog.value.filter(s => s.default).map(s => s.id)
-    saved.value.default_skills = resolveDefaultSkillIds(saved.value.default_skills)
-    form.value.default_skills = resolveDefaultSkillIds(form.value.default_skills)
+    const nextDefaults = syncDefaultsFromServer
+      ? resolveDefaultSkillIds(activeDefaultSkillIds.value)
+      : resolveDefaultSkillIds(saved.value.default_skills)
+    saved.value.default_skills = [...nextDefaults]
+    form.value.default_skills = [...nextDefaults]
   } catch {
     // Keep silent if skills endpoint is absent in lightweight contexts.
   }
 }
 
-function toggleDefaultSkill(skill: FinecutSkill) {
-  const next = new Set(form.value.default_skills)
-  for (const s of skillsCatalog.value) {
-    if (s.category === skill.category) next.delete(s.id)
-  }
-  next.add(skill.id)
-  form.value.default_skills = Array.from(next)
-}
-
-function startEditSkill(skill: FinecutSkill) {
-  creatingSkill.value = false
-  editingSkillId.value = skill.id
-  skillDraft.value = {
-    id: skill.id,
-    name: skill.name,
-    category: skill.category,
-    description: skill.description,
-    body: skill.body,
-    ai_cover_prompt: skill.ai_cover_prompt || '',
-  }
-}
-
-function startCreateSkill() {
-  creatingSkill.value = true
-  editingSkillId.value = '__new__'
-  skillDraft.value = {
-    id: '',
-    name: '',
-    category: 'editing',
-    description: '',
-    body: '',
-    ai_cover_prompt: '',
-  }
-}
-
-function cancelSkillEditor() {
-  creatingSkill.value = false
-  editingSkillId.value = null
-}
-
-async function saveSkillDraft() {
-  if (skillSaving.value) return
-  const sid = skillDraft.value.id.trim().toLowerCase()
-  if (!sid) return session.report('请填写 Skill ID（如 my-store-style）')
-  if (!skillDraft.value.name.trim() || !skillDraft.value.body.trim()) {
-    return session.report('请填写 Skill 名称和详细规范内容')
-  }
-  skillSaving.value = true
-  try {
-    await finecut.saveSkill(sid, {
-      name: skillDraft.value.name.trim(),
-      category: skillDraft.value.category,
-      description: skillDraft.value.description.trim() || skillDraft.value.name.trim(),
-      body: skillDraft.value.body.trim(),
-      ai_cover_prompt: skillDraft.value.category === 'cover' ? skillDraft.value.ai_cover_prompt.trim() : '',
-    })
-    if (disposed) return
-    await loadSkillsCatalog()
-    cancelSkillEditor()
-    session.message = 'Skill 已保存'
-  } catch (cause) {
-    if (!disposed) session.report(cause)
-  } finally {
-    if (!disposed) skillSaving.value = false
-  }
-}
-
-async function removeOrResetSkill(skill: FinecutSkill) {
-  if (skillSaving.value) return
-  skillSaving.value = true
-  try {
-    const res = await finecut.deleteSkill(skill.id)
-    if (disposed) return
-    await loadSkillsCatalog()
-    if (editingSkillId.value === skill.id) cancelSkillEditor()
-    session.message = res.reset_to_builtin ? '已恢复内置默认 Skill' : '自定义 Skill 已删除'
-  } catch (cause) {
-    if (!disposed) session.report(cause)
-  } finally {
-    if (!disposed) skillSaving.value = false
-  }
+function openSkillsManager(category?: SkillCategory, skillId?: string, create = false) {
+  session.openSkillsManager({
+    category,
+    skillId,
+    create,
+    returnToSettings: session.settingsModalOpen,
+  })
 }
 
 async function saveFinecutSettings() {
@@ -293,6 +227,7 @@ async function saveFinecutSettings() {
     })
     if (disposed) return
     applyLoaded(updated)
+    session.notifySkillsUpdated()
     session.message = '智能精剪设置已保存'
     if (updated.music_dir && updated.music_dir !== scannedDir.value) {
       void scanMusicLibrary(true)
@@ -337,6 +272,11 @@ watch(connected, (ok) => {
   if (!skillsCatalog.value.length) void loadSkillsCatalog()
 })
 
+watch(skillsRevision, () => {
+  if (disposed) return
+  void loadSkillsCatalog(true)
+})
+
 onMounted(() => {
   void loadFinecutSettings()
   void loadSkillsCatalog()
@@ -360,7 +300,7 @@ onUnmounted(() => {
         </div>
         <div class="min-w-0">
           <h2>智能精剪</h2>
-          <p>配置后台直剪默认参数、AI 封面开关、Skills 偏好与本地音乐素材目录。</p>
+          <p>配置后台直剪默认参数、AI 封面开关、默认技能组合与本地音乐素材目录。</p>
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
@@ -439,128 +379,67 @@ onUnmounted(() => {
               :disabled="busy || saving"
             />
             <span class="text-xs text-base-content/85">
-              自动挑最清晰实拍帧送 AI 去除杂乱背景并重构棚拍光影，再由本地精准叠加四层中文标题（底图风格与提示词在下方「封面美学 Skill」中统一管理）
+              自动挑最清晰实拍帧送 AI 去除杂乱背景并重构棚拍光影，再由本地精准叠加四层中文标题（底图风格与提示词在「封面美学 Skill」中统一管理）
             </span>
           </label>
         </div>
 
         <div class="finecut-settings-divider"></div>
 
+        <!-- Plan A: Slim Default Skills Combo Overview + Dedicated Skills Manager Modal Trigger -->
         <div class="settings-field">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
             <label class="m-0!">
-              <span>剪辑与封面 Skills（Agent 风格与流程偏好）</span>
-              <span class="settings-field-meta">Markdown 可扩展</span>
+              <span>默认技能组合（Skills）</span>
+              <span class="settings-field-meta">
+                {{ skillsCatalog.length ? `共 ${skillsCatalog.length} 个可用技能 · 点击任一项快速管理` : 'Markdown 可扩展' }}
+              </span>
             </label>
-            <button
-              type="button"
-              class="btn btn-xs btn-outline settings-btn-outline"
-              :disabled="busy || skillSaving"
-              @click="startCreateSkill"
-            >
-              + 新建 Skill
-            </button>
-          </div>
-          <p class="hint">
-            剪辑流程、封面美学与文案风格独立存为 Skill；每个分类选中一项作为默认启用（点击下方「保存精剪设置」生效），也可随时编辑或新增自定义 Skill。
-          </p>
-
-          <div v-if="skillsCatalog.length" class="finecut-skills-list">
-            <div
-              v-for="sk in skillsCatalog"
-              :key="sk.id"
-              class="finecut-skill-row"
-              :class="{ 'is-active': form.default_skills.includes(sk.id) }"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  <strong class="text-xs font-semibold">{{ sk.name }}</strong>
-                  <span class="badge badge-xs badge-ghost">{{ sk.category_label || sk.category }}</span>
-                  <span v-if="sk.is_override" class="badge badge-xs badge-warning badge-soft">已自定义</span>
-                  <span v-else-if="!sk.is_builtin" class="badge badge-xs badge-info badge-soft">自定义</span>
-                </div>
-                <p class="m-0 mt-0.5 text-[11.5px] opacity-70 truncate">{{ sk.description }}</p>
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  class="btn btn-xs h-6 min-h-0 px-2"
-                  :class="form.default_skills.includes(sk.id) ? 'btn-primary' : 'btn-ghost'"
-                  :disabled="busy"
-                  @click="toggleDefaultSkill(sk)"
-                >
-                  {{ form.default_skills.includes(sk.id) ? '默认启用' : '设为默认' }}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-xs btn-ghost h-6 min-h-0 px-2"
-                  :disabled="busy || skillSaving"
-                  @click="startEditSkill(sk)"
-                >
-                  编辑
-                </button>
-                <button
-                  v-if="!sk.is_builtin || sk.is_override"
-                  type="button"
-                  class="btn btn-xs btn-ghost text-error h-6 min-h-0 px-2"
-                  :disabled="busy || skillSaving"
-                  @click="removeOrResetSkill(sk)"
-                >
-                  {{ sk.is_override ? '还原' : '删除' }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="editingSkillId" class="finecut-skill-editor">
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                v-model.trim="skillDraft.id"
-                class="input input-xs input-bordered w-full font-mono"
-                :disabled="!creatingSkill"
-                placeholder="Skill ID（如 store-knit-style）"
-              />
-              <input
-                v-model.trim="skillDraft.name"
-                class="input input-xs input-bordered w-full"
-                placeholder="显示名称（如 针织衫温柔种草）"
-              />
-              <select v-model="skillDraft.category" class="select select-xs select-bordered w-full">
-                <option value="editing">剪辑流程 (editing)</option>
-                <option value="cover">封面美学 (cover)</option>
-                <option value="copy">发布文案 (copy)</option>
-              </select>
-            </div>
-            <input
-              v-model.trim="skillDraft.description"
-              class="input input-xs input-bordered w-full mt-2"
-              placeholder="一句话简介（用于 Agent 技能目录按需检索）"
-            />
-            <textarea
-              v-model="skillDraft.body"
-              class="textarea textarea-bordered w-full text-xs leading-relaxed mt-2"
-              rows="5"
-              placeholder="Markdown 规范内容：描述你期望的剪辑节奏、镜头搭配、封面文案或发布风格…"
-            ></textarea>
-            <textarea
-              v-if="skillDraft.category === 'cover'"
-              v-model="skillDraft.ai_cover_prompt"
-              class="textarea textarea-bordered w-full text-xs leading-relaxed mt-2"
-              rows="3"
-              placeholder="可选：该封面 Skill 专属的 AI 底图重绘提示词（留空沿用默认棚拍底图规则）"
-            ></textarea>
-            <div class="flex items-center justify-end gap-2 mt-2">
-              <button type="button" class="btn btn-xs btn-ghost" @click="cancelSkillEditor">取消</button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                class="btn btn-xs btn-outline settings-btn-outline"
+                :disabled="busy"
+                @click="openSkillsManager(undefined, undefined, true)"
+              >
+                + 新建 Skill
+              </button>
               <button
                 type="button"
                 class="btn btn-xs btn-primary"
-                :disabled="skillSaving"
-                @click="saveSkillDraft"
+                :disabled="busy"
+                @click="openSkillsManager()"
               >
-                {{ skillSaving ? '保存中…' : '保存 Skill' }}
+                管理技能库
               </button>
             </div>
           </div>
+
+          <div v-if="skillsCatalog.length" class="finecut-skill-combo-grid">
+            <button
+              v-for="slot in defaultSkillSlots"
+              :key="slot.category"
+              type="button"
+              class="finecut-skill-slot"
+              :disabled="busy"
+              @click="openSkillsManager(slot.category, slot.skill?.id)"
+            >
+              <span class="finecut-skill-slot-top">
+                <span class="finecut-skill-slot-cat">{{ slot.label }}</span>
+                <span v-if="slot.skill" class="badge badge-xs badge-primary badge-soft">默认启用</span>
+              </span>
+              <strong class="finecut-skill-slot-name">
+                {{ slot.skill ? slot.skill.name : '未选择' }}
+              </strong>
+              <span class="finecut-skill-slot-desc">
+                {{ slot.skill ? slot.skill.description : '点击进入技能库选择或新建' }}
+              </span>
+            </button>
+          </div>
+
+          <p class="hint">
+            剪辑流程、封面美学与发布文案独立存为 Markdown Skill；点击「管理技能库」在宽屏分栏管理器中搜索、对比、复制与编辑提示词，设为默认即时生效。
+          </p>
         </div>
 
         <div class="finecut-settings-divider"></div>
@@ -574,6 +453,7 @@ onUnmounted(() => {
             <input
               id="finecut-music-dir"
               v-model.trim="form.music_dir"
+              autocomplete="off"
               class="settings-input-mono flex-1 min-w-0"
               maxlength="500"
               placeholder="输入本地背景音乐文件夹路径，例如 D:\Music\BGM"
@@ -655,18 +535,66 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-.finecut-default-notes {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 8px;
-}
-
 .finecut-default-label {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--text-muted);
+}
+
+.finecut-skill-combo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.finecut-skill-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.finecut-skill-slot:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-tint);
+}
+
+.finecut-skill-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.finecut-skill-slot-cat {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.finecut-skill-slot-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finecut-skill-slot-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .finecut-track-preview {
@@ -704,33 +632,9 @@ onUnmounted(() => {
   gap: 10px;
 }
 
-.finecut-skills-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.finecut-skill-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--surface-soft);
-}
-
-.finecut-skill-row.is-active {
-  border-color: color-mix(in srgb, var(--color-primary, #4f46e5) 45%, transparent);
-}
-
-.finecut-skill-editor {
-  margin-top: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--surface-soft);
+@media (max-width: 680px) {
+  .finecut-skill-combo-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -1121,16 +1121,99 @@ function openCloudFinecutSettings() {
   session.openSettings('finecut')
 }
 
+function openFinecutSkillsManager() {
+  session.openSkillsManager({ returnToSettings: false })
+}
+
 function openFinecutHistory() {
   void router.push({ name: 'projects', query: { kind: 'finecut' } })
 }
 
 const availableSkills = ref<FinecutSkill[]>([])
+const activeDefaultSkillIds = ref<string[]>([])
+let lastSyncedSkillDefaults: string[] = []
+let skillsReqSeq = 0
+let settingsReqSeq = 0
+let skillsDefaultsEpoch = 0
 
-function applySavedSettingsToBrief(target: Brief, saved: FinecutSettings) {
+function normalizeSkillIds(ids: string[] | undefined): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of ids || []) {
+    const id = String(raw || '').trim()
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+function sameSkillSet(a: string[] | undefined, b: string[] | undefined): boolean {
+  const left = normalizeSkillIds(a).sort()
+  const right = normalizeSkillIds(b).sort()
+  return left.length === right.length && left.every((id, idx) => id === right[idx])
+}
+
+function resolveEffectiveDefaultSkillIds(
+  rawIds: string[] | undefined,
+  catalog: FinecutSkill[],
+): string[] {
+  const cleaned = normalizeSkillIds(rawIds)
+  if (!catalog.length) return cleaned
+  const byId = new Map(catalog.map((s) => [s.id, s]))
+  const picked = new Map<string, string>()
+  const order: string[] = []
+  const add = (id: string) => {
+    const sk = byId.get(id)
+    if (!sk || picked.has(sk.category)) return
+    picked.set(sk.category, sk.id)
+    order.push(sk.id)
+  }
+  for (const id of cleaned) add(id)
+  for (const sk of catalog) {
+    if (sk.default) add(sk.id)
+  }
+  return order
+}
+
+function fillMissingSkillCategories(
+  selectedIds: string[],
+  fallbackDefaults: string[],
+  catalog: FinecutSkill[],
+): string[] {
+  const byId = new Map(catalog.map((s) => [s.id, s]))
+  const picked = new Map<string, string>()
+  const order: string[] = []
+  const add = (id: string) => {
+    const sk = byId.get(id)
+    if (!sk || picked.has(sk.category)) return
+    picked.set(sk.category, sk.id)
+    order.push(sk.id)
+  }
+  for (const id of selectedIds) add(id)
+  for (const id of fallbackDefaults) add(id)
+  return order
+}
+
+function applySavedSettingsToBrief(
+  target: Brief,
+  saved: FinecutSettings,
+  opts: { applySkills?: boolean } = {},
+) {
   if (!target.music_dir && saved.music_dir) target.music_dir = saved.music_dir
-  if ((!target.skills || !target.skills.length) && saved.default_skills?.length) {
-    target.skills = [...saved.default_skills]
+  if (!target.session && opts.applySkills !== false) {
+    const effectiveDefaults = activeDefaultSkillIds.value.length
+      ? activeDefaultSkillIds.value
+      : resolveEffectiveDefaultSkillIds(saved.default_skills, availableSkills.value)
+    const curSkills = normalizeSkillIds(target.skills)
+    if (
+      effectiveDefaults.length
+      && (!curSkills.length || (lastSyncedSkillDefaults.length && sameSkillSet(curSkills, lastSyncedSkillDefaults)))
+    ) {
+      target.skills = [...effectiveDefaults]
+      lastSyncedSkillDefaults = [...effectiveDefaults]
+    }
   }
   if (!target.session && !target.sources.length) {
     if (saved.default_target_duration && target.target_duration === 60) {
@@ -1148,24 +1231,78 @@ function applySavedSettingsToBrief(target: Brief, saved: FinecutSettings) {
   }
 }
 
-async function loadSkills() {
+async function loadSkills(syncDefaults = false) {
+  const reqSeq = ++skillsReqSeq
   try {
     const res = await finecut.listSkills()
-    availableSkills.value = Array.isArray(res?.skills) ? res.skills : []
-    if ((!brief.value.skills || !brief.value.skills.length) && res?.active_default_ids?.length) {
-      brief.value.skills = [...res.active_default_ids]
+    if (reqSeq !== skillsReqSeq) return
+    const list = Array.isArray(res?.skills) ? res.skills : []
+    availableSkills.value = list
+    const prevEffective = [...activeDefaultSkillIds.value]
+    const activeDefaults = Array.isArray(res?.active_default_ids)
+      ? resolveEffectiveDefaultSkillIds(res.active_default_ids, list)
+      : resolveEffectiveDefaultSkillIds(settingsState.value.default_skills, list)
+    activeDefaultSkillIds.value = [...activeDefaults]
+    skillsDefaultsEpoch++
+    settingsState.value = {
+      ...settingsState.value,
+      default_skills: [...activeDefaults],
+    }
+    if (brief.value.session) return
+
+    const validIds = new Set(list.map((s) => s.id))
+    const curSkills = normalizeSkillIds(brief.value.skills)
+    const currentValid = curSkills.filter((id) => validIds.has(id))
+    const hadInvalid = currentValid.length !== curSkills.length
+    const matchesPrevDefault = Boolean(
+      (prevEffective.length && sameSkillSet(curSkills, prevEffective))
+      || (lastSyncedSkillDefaults.length && sameSkillSet(curSkills, lastSyncedSkillDefaults)),
+    )
+
+    if (!curSkills.length) {
+      brief.value.skills = [...activeDefaults]
+      lastSyncedSkillDefaults = [...activeDefaults]
+    } else if (syncDefaults && matchesPrevDefault) {
+      brief.value.skills = [...activeDefaults]
+      lastSyncedSkillDefaults = [...activeDefaults]
+    } else if (!syncDefaults && lastSyncedSkillDefaults.length && sameSkillSet(curSkills, lastSyncedSkillDefaults)) {
+      brief.value.skills = [...activeDefaults]
+      lastSyncedSkillDefaults = [...activeDefaults]
+    } else if (hadInvalid) {
+      brief.value.skills = fillMissingSkillCategories(currentValid, activeDefaults, list)
     }
   } catch {
     // Keep empty skills list silently when endpoint is unavailable in minimal mocks.
   }
 }
 
+watch(
+  () => session.skillsRevision,
+  () => {
+    void loadSkills(true)
+  },
+)
+
 async function loadSettings() {
-  void loadSkills()
+  const reqSeq = ++settingsReqSeq
+  const capturedSkillsEpoch = skillsDefaultsEpoch
+  void loadSkills(true)
   try {
     const loaded = await finecut.getSettings()
-    settingsState.value = loaded
-    applySavedSettingsToBrief(brief.value, loaded)
+    if (reqSeq !== settingsReqSeq) return
+    const skillsUpdatedDuringFetch = capturedSkillsEpoch !== skillsDefaultsEpoch
+    const nextDefaults = skillsUpdatedDuringFetch
+      ? [...activeDefaultSkillIds.value]
+      : loaded.default_skills?.length
+        ? resolveEffectiveDefaultSkillIds(loaded.default_skills, availableSkills.value)
+        : [...activeDefaultSkillIds.value]
+    settingsState.value = {
+      ...loaded,
+      default_skills: nextDefaults,
+    }
+    applySavedSettingsToBrief(brief.value, settingsState.value, {
+      applySkills: !skillsUpdatedDuringFetch,
+    })
     if (loaded.music_dir && !libraryTracks.value.length) {
       void scanMusicLibrary(true)
     }
@@ -1269,6 +1406,7 @@ async function openSession(id: string, preferredVersion?: string) {
         session: latest.request.session,
         music: latest.request.music === 'keep' ? 'auto' : latest.request.music,
         track: latest.request.music === 'library' ? latest.request.track || '' : '',
+        skills: Array.isArray(latest.request.skills) ? [...latest.request.skills] : [],
       }
     }
     if (runningJob.value) {
@@ -1332,6 +1470,7 @@ function startNewSession() {
   activeVersion.value = ''
   knownVersionIds.value = new Set()
   brief.value = blank()
+  lastSyncedSkillDefaults = []
   applySavedSettingsToBrief(brief.value, settingsState.value)
   checks.value = {}
   at.value = 0
@@ -1364,6 +1503,9 @@ function startExtraWork() {
     duration_tolerance: req.duration_tolerance ?? 15,
     music: continuing && req.music !== 'keep' ? req.music : 'auto',
     track: continuing && req.music === 'library' ? req.track || '' : '',
+    skills: Array.isArray(req.skills) && req.skills.length
+      ? [...req.skills]
+      : [...activeDefaultSkillIds.value],
   }
 }
 
@@ -1485,6 +1627,7 @@ function buildCreateBrief(): Brief | null {
     target: 'all',
     position: 0,
     track: brief.value.music === 'library' ? brief.value.track.trim() : '',
+    skills: [...(brief.value.skills || [])],
   }
 }
 
@@ -1857,7 +2000,12 @@ async function saveExportDir(dir: string) {
     default_music: settingsState.value.default_music,
     ai_cover_enabled: settingsState.value.ai_cover_enabled,
   })
-  settingsState.value = updated
+  settingsState.value = {
+    ...updated,
+    default_skills: activeDefaultSkillIds.value.length
+      ? [...activeDefaultSkillIds.value]
+      : resolveEffectiveDefaultSkillIds(updated.default_skills, availableSkills.value),
+  }
   return updated.export_dir || cleaned
 }
 
@@ -2032,13 +2180,6 @@ async function confirmHandoff() {
 }
 
 // Lifecycle & Route Query Handling
-
-watch(
-  () => session.settingsModalOpen,
-  (open, prev) => {
-    if (prev && !open) void loadSettings()
-  },
-)
 
 async function consumeFinecutHandoff() {
   const handoff = session.finecutHandoff
@@ -2810,6 +2951,7 @@ onUnmounted(() => {
                   :selected-library-track="selectedLibraryTrack"
                   :available-skills="availableSkills"
                   @open-cloud-settings="openCloudFinecutSettings"
+                  @open-skills-manager="openFinecutSkillsManager"
                   @open-model-providers="session.openSettings('model-providers')"
                   @select-track="selectLibraryTrack"
                   @rescan-library="scanMusicLibrary(false)"

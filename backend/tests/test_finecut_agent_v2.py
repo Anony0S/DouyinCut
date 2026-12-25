@@ -1337,8 +1337,20 @@ def test_agent_orchestrator_tools_and_skills_architecture_unit(tmp_path, monkeyp
 
     skills_resp = client.get("/api/v1/finecut/skills")
     assert skills_resp.status_code == 200
-    builtin_ids = {s["id"] for s in skills_resp.json()["skills"]}
-    assert {"apparel-live-selling", "fast-hook-short", "cover-editorial-studio", "copy-douyin-natural"} <= builtin_ids
+    skills_payload = skills_resp.json()
+    builtin_ids = {s["id"] for s in skills_payload["skills"]}
+    assert {
+        "product-seeding-flow",
+        "apparel-live-selling",
+        "fast-hook-short",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    } <= builtin_ids
+    assert skills_payload["active_default_ids"] == [
+        "product-seeding-flow",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
 
     put_skill = client.put("/api/v1/finecut/skills/my-custom-cover", json={
         "name": "暖灰棚拍封面",
@@ -1350,13 +1362,21 @@ def test_agent_orchestrator_tools_and_skills_architecture_unit(tmp_path, monkeyp
     assert put_skill.status_code == 200, put_skill.text
     assert put_skill.json()["is_builtin"] is False
 
-    # Persist custom cover skill as default
+    # Persist custom cover skill as default, and verify partial default_skills update preserves music_dir
+    seed_music = client.put("/api/v1/finecut/settings", json={"music_dir": str(tmp_path)})
+    assert seed_music.status_code == 200
+    assert seed_music.json()["music_dir"] == str(tmp_path)
+
     put_settings = client.put("/api/v1/finecut/settings", json={
-        "music_dir": "",
         "default_skills": ["apparel-live-selling", "my-custom-cover", "copy-douyin-natural"],
     })
     assert put_settings.status_code == 200
     assert "my-custom-cover" in put_settings.json()["default_skills"]
+    assert put_settings.json()["music_dir"] == str(tmp_path)
+
+    clear_music = client.put("/api/v1/finecut/settings", json={"music_dir": ""})
+    assert clear_music.status_code == 200
+    assert clear_music.json()["music_dir"] == ""
 
     # 2. Seed V1 and verify custom cover skill's ai_cover_prompt & body were injected
     image_prompts: list[str] = []
@@ -1530,6 +1550,130 @@ def test_agent_orchestrator_tools_and_skills_architecture_unit(tmp_path, monkeyp
     # 6. Delete custom skill cleanly
     del_resp = client.delete("/api/v1/finecut/skills/my-custom-cover")
     assert del_resp.status_code == 200 and del_resp.json()["deleted"] is True
+
+
+def test_finecut_skill_upsert_preserves_file_default_distinct_from_user_default(tmp_path):
+    """Editing a built-in default skill without explicit default_skills must preserve its file default,
+    and file default must stay distinct from user-selected default_skills."""
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.core.config import Settings
+
+    settings = Settings(tmp_path, "ffmpeg", "ffprobe")
+    app = create_app(settings, token="local")
+    client = TestClient(app, headers={"X-Session-Token": "local"})
+
+    # 1. Initially default_skills is empty; built-in defaults drive active_default_ids
+    init_settings = client.get("/api/v1/finecut/settings")
+    assert init_settings.status_code == 200
+    assert init_settings.json()["default_skills"] == []
+
+    init_skills = client.get("/api/v1/finecut/skills")
+    assert init_skills.status_code == 200
+    assert init_skills.json()["active_default_ids"] == [
+        "product-seeding-flow",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
+    by_id = {s["id"]: s for s in init_skills.json()["skills"]}
+    assert by_id["product-seeding-flow"]["default"] is True
+    assert by_id["apparel-live-selling"]["default"] is False
+
+    # 2. Override built-in product-seeding-flow omitting `default` -> must keep file default=True & active_default_ids
+    override_resp = client.put("/api/v1/finecut/skills/product-seeding-flow", json={
+        "name": "商品种草 · 自定义版",
+        "category": "editing",
+        "description": "修改后的种草流程",
+        "body": "- 吸睛开头\n- 商品种草（已编辑）",
+        "tags": ["种草", "自定义"],
+    })
+    assert override_resp.status_code == 200, override_resp.text
+    ov = override_resp.json()
+    assert ov["is_builtin"] is True
+    assert ov["is_override"] is True
+    assert ov["default"] is True
+
+    after_override = client.get("/api/v1/finecut/skills").json()
+    assert after_override["active_default_ids"] == [
+        "product-seeding-flow",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
+
+    # 3. User selects apparel-live-selling as default_skills -> file defaults remain distinct from user default
+    set_user_default = client.put("/api/v1/finecut/settings", json={
+        "default_skills": ["apparel-live-selling", "cover-editorial-studio", "copy-douyin-natural"],
+    })
+    assert set_user_default.status_code == 200
+    assert client.get("/api/v1/finecut/skills").json()["active_default_ids"] == [
+        "apparel-live-selling",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
+
+    # Editing user-selected apparel-live-selling (omitting default) keeps its file default=False
+    edit_apparel = client.put("/api/v1/finecut/skills/apparel-live-selling", json={
+        "name": "服装直播带货 · 微调",
+        "category": "editing",
+        "description": "微调后的服装带货",
+        "body": "- 开场钩子\n- 显瘦版型",
+    })
+    assert edit_apparel.status_code == 200
+    assert edit_apparel.json()["default"] is False
+
+    # Editing product-seeding-flow while apparel-live-selling is user default keeps product-seeding-flow file default=True
+    edit_seeding_again = client.put("/api/v1/finecut/skills/product-seeding-flow", json={
+        "name": "商品种草 · 再次微调",
+        "category": "editing",
+        "description": "再次微调",
+        "body": "- 吸睛开头\n- 再次微调",
+    })
+    assert edit_seeding_again.status_code == 200
+    assert edit_seeding_again.json()["default"] is True
+
+    # Clearing user-selected default_skills falls back to file default product-seeding-flow (not apparel-live-selling)
+    clear_user_default = client.put("/api/v1/finecut/settings", json={"default_skills": []})
+    assert clear_user_default.status_code == 200
+    assert client.get("/api/v1/finecut/skills").json()["active_default_ids"] == [
+        "product-seeding-flow",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
+
+    # 4. Explicit default=False overrides file default (and active_default_ids does NOT fabricate apparel-live-selling);
+    #    creating a new custom skill omitting default sets default=False; DELETE resets built-in override.
+    explicit_false = client.put("/api/v1/finecut/skills/product-seeding-flow", json={
+        "name": "商品种草 · 取消文件默认",
+        "category": "editing",
+        "description": "显式关闭文件默认",
+        "body": "- 显式关闭文件默认",
+        "default": False,
+    })
+    assert explicit_false.status_code == 200
+    assert explicit_false.json()["default"] is False
+    assert client.get("/api/v1/finecut/skills").json()["active_default_ids"] == [
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
+
+    new_custom = client.put("/api/v1/finecut/skills/my-brand-new-flow", json={
+        "name": "自定义新流程",
+        "category": "editing",
+        "description": "新建无默认标记",
+        "body": "- 自定义流程正文",
+    })
+    assert new_custom.status_code == 200
+    assert new_custom.json()["is_builtin"] is False
+    assert new_custom.json()["default"] is False
+
+    reset_resp = client.delete("/api/v1/finecut/skills/product-seeding-flow")
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["reset_to_builtin"] is True
+    assert client.get("/api/v1/finecut/skills").json()["active_default_ids"] == [
+        "product-seeding-flow",
+        "cover-editorial-studio",
+        "copy-douyin-natural",
+    ]
 
 
 def test_messages_and_tool_loop_enforce_json_contract_and_log_raw_preview(tmp_path, monkeypatch, caplog):

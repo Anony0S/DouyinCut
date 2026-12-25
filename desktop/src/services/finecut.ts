@@ -81,7 +81,7 @@ export type FinecutSettings = {
 }
 
 export type FinecutSettingsUpdate = {
-  music_dir: string
+  music_dir?: string
   export_dir?: string
   default_target_duration?: number
   default_duration_tolerance?: number

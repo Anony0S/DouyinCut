@@ -9,6 +9,7 @@ import {
   type FinecutSettings,
   type FinecutSkill,
   type LibraryTrack,
+  type SkillCategory,
 } from '../../services/finecut'
 import LiveIcon from '../live/LiveIcon.vue'
 import ModelSelectMenu from '../models/ModelSelectMenu.vue'
@@ -34,6 +35,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-cloud-settings': []
+  'open-skills-manager': []
   'open-model-providers': []
   'select-track': [track: LibraryTrack]
   'rescan-library': []
@@ -97,17 +99,103 @@ const chipMusicRef = ref<HTMLElement | null>(null)
 const chipSkillsRef = ref<HTMLElement | null>(null)
 const popoverRef = ref<HTMLElement | null>(null)
 
+const SKILL_CATEGORIES: readonly { id: SkillCategory; label: string }[] = [
+  { id: 'editing', label: '剪辑流程' },
+  { id: 'cover', label: '封面美学' },
+  { id: 'copy', label: '发布文案' },
+]
+
 const skillsList = computed(() => props.availableSkills || [])
+const skillPopoverCategory = ref<SkillCategory>('editing')
+const skillSearchQuery = ref('')
+const peekingSkillId = ref('')
+
+const defaultSkillIds = computed(() => {
+  const fromSettings = (props.settingsState.default_skills || []).filter(Boolean)
+  const byId = new Map(skillsList.value.map((s) => [s.id, s]))
+  const picked = new Map<SkillCategory, string>()
+  const order: string[] = []
+  const add = (id: string) => {
+    const sk = byId.get(id)
+    if (!sk || picked.has(sk.category)) return
+    picked.set(sk.category, sk.id)
+    order.push(sk.id)
+  }
+  for (const id of fromSettings) add(id)
+  for (const sk of skillsList.value) {
+    if (sk.default) add(sk.id)
+  }
+  return order
+})
+
 const selectedSkillIds = computed(() => {
   const explicit = (props.brief.skills || []).filter(Boolean)
   if (explicit.length) return explicit
-  return skillsList.value.filter((s) => s.default).map((s) => s.id)
+  return defaultSkillIds.value
 })
+
+function shortSkillName(name: string | undefined): string {
+  return String(name || '').split('·')[0].trim().slice(0, 8)
+}
+
+const activeSkillByCategory = computed<Record<SkillCategory, FinecutSkill | null>>(() => {
+  const byId = new Map(skillsList.value.map((s) => [s.id, s]))
+  const findFor = (cat: SkillCategory) => {
+    const id = selectedSkillIds.value.find((sid) => byId.get(sid)?.category === cat)
+    return (id && byId.get(id)) || skillsList.value.find((s) => s.category === cat && s.default) || null
+  }
+  return {
+    editing: findFor('editing'),
+    cover: findFor('cover'),
+    copy: findFor('copy'),
+  }
+})
+
 const skillsSummary = computed(() => {
-  const active = skillsList.value.filter((s) => selectedSkillIds.value.includes(s.id))
-  const editing = active.find((s) => s.category === 'editing')
-  if (editing) return editing.name.split('·')[0].trim().slice(0, 8)
-  return active.length ? `${active.length} 项技能` : '默认技能'
+  const editing = activeSkillByCategory.value.editing
+  if (editing) return shortSkillName(editing.name)
+  return selectedSkillIds.value.length ? `${selectedSkillIds.value.length} 项技能` : '默认技能'
+})
+
+const skillsChipTooltip = computed(() => {
+  const { editing, cover, copy } = activeSkillByCategory.value
+  const parts = [
+    editing ? `剪辑：${editing.name}` : '',
+    cover ? `封面：${cover.name}` : '',
+    copy ? `文案：${copy.name}` : '',
+  ].filter(Boolean)
+  return parts.length ? parts.join(' ｜ ') : '选择本次精剪采用的剪辑流程、封面美学与文案风格 Skills'
+})
+
+const skillsComboSummary = computed(() => {
+  const { editing, cover, copy } = activeSkillByCategory.value
+  return [
+    editing ? shortSkillName(editing.name) : '-',
+    cover ? shortSkillName(cover.name) : '-',
+    copy ? shortSkillName(copy.name) : '-',
+  ].join(' / ')
+})
+
+const isSkillsCustomized = computed(() => {
+  const a = [...selectedSkillIds.value].sort().join(',')
+  const b = [...defaultSkillIds.value].sort().join(',')
+  return Boolean(b && a !== b)
+})
+
+const skillsInPopoverCategory = computed(() =>
+  skillsList.value.filter((s) => s.category === skillPopoverCategory.value),
+)
+
+const filteredPopoverSkills = computed(() => {
+  const q = skillSearchQuery.value.trim().toLowerCase()
+  const list = skillsInPopoverCategory.value.filter((sk) => {
+    if (!q) return true
+    const hay = `${sk.name} ${sk.description} ${(sk.tags || []).join(' ')}`.toLowerCase()
+    return q.split(/\s+/).every((part) => hay.includes(part))
+  })
+  return [...list].sort(
+    (a, b) => Number(selectedSkillIds.value.includes(b.id)) - Number(selectedSkillIds.value.includes(a.id)),
+  )
 })
 
 function selectSkillInCategory(skill: FinecutSkill) {
@@ -117,6 +205,32 @@ function selectSkillInCategory(skill: FinecutSkill) {
   }
   current.add(skill.id)
   props.brief.skills = Array.from(current)
+}
+
+function resetSkillsToDefault() {
+  if (defaultSkillIds.value.length) {
+    props.brief.skills = [...defaultSkillIds.value]
+  }
+}
+
+function toggleSkillPeek(skillId: string) {
+  peekingSkillId.value = peekingSkillId.value === skillId ? '' : skillId
+  void nextTick(() => positionPopover())
+}
+
+function switchSkillCategory(cat: SkillCategory) {
+  skillPopoverCategory.value = cat
+  skillSearchQuery.value = ''
+  peekingSkillId.value = ''
+  void nextTick(() => positionPopover())
+}
+
+function skillPreviewLines(body: string | undefined): string[] {
+  return String(body || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^[-*]\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1'))
+    .filter(Boolean)
+    .slice(0, 6)
 }
 
 const musicSummary = computed(() => {
@@ -145,9 +259,9 @@ function positionPopover() {
   const rect = anchor.getBoundingClientRect()
   const vw = window.innerWidth || 1280
   const vh = window.innerHeight || 800
-  const width = Math.min(kind === 'skills' ? 340 : kind === 'music' ? 320 : kind === 'target' ? 304 : 276, vw - 24)
+  const width = Math.min(kind === 'skills' ? 404 : kind === 'music' ? 320 : kind === 'target' ? 304 : 276, vw - 24)
   const left = Math.max(12, Math.min(rect.left, vw - width - 12))
-  const measuredH = popoverRef.value?.offsetHeight || (kind === 'skills' ? 310 : kind === 'music' || kind === 'target' ? 276 : 168)
+  const measuredH = popoverRef.value?.offsetHeight || (kind === 'skills' ? 380 : kind === 'music' || kind === 'target' ? 276 : 168)
   const preferUp = rect.top - measuredH - 10 >= 12 || rect.bottom + measuredH + 10 > vh - 12
   popoverUp.value = preferUp
   const top = preferUp
@@ -162,6 +276,8 @@ function positionPopover() {
 
 function closePopover() {
   activePopover.value = null
+  skillSearchQuery.value = ''
+  peekingSkillId.value = ''
 }
 
 async function togglePopover(kind: PopoverKind) {
@@ -270,12 +386,12 @@ onUnmounted(() => {
       ref="chipSkillsRef"
       type="button"
       class="param-chip fc-chip-compact"
-      :class="{ 'is-open': activePopover === 'skills' }"
+      :class="{ 'is-open': activePopover === 'skills', 'is-active': isSkillsCustomized }"
       aria-haspopup="dialog"
       :aria-expanded="activePopover === 'skills'"
       aria-controls="finecut-param-popover"
       :disabled="busy"
-      title="选择本次精剪采用的剪辑流程、封面美学与文案风格 Skills"
+      :title="skillsChipTooltip"
       @click="togglePopover('skills')"
     >
       <LiveIcon name="sparkles" />
@@ -356,41 +472,117 @@ onUnmounted(() => {
 
       <div class="param-popover-body" :class="{ hidden: activePopover !== 'skills' }">
         <div class="flex items-center justify-between gap-2 mb-2">
-          <span class="text-xs font-semibold text-base-content">剪辑与封面 Skills</span>
+          <span class="text-xs font-semibold text-base-content">本次精剪 Skills（每类选 1 项）</span>
           <button
             type="button"
             class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]!"
-            @click="closePopover(); emit('open-cloud-settings')"
+            @click="closePopover(); emit('open-skills-manager')"
           >
-            管理全部
+            管理全部 →
           </button>
         </div>
-        <div class="flex flex-col gap-2.5 max-h-[260px] overflow-y-auto pr-0.5">
-          <div
-            v-for="cat in ([{ id: 'editing', label: '剪辑流程' }, { id: 'cover', label: '封面美学' }, { id: 'copy', label: '发布文案' }] as const)"
+
+        <div class="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-base-200 border border-base-300 mb-2" role="tablist" aria-label="技能分类">
+          <button
+            v-for="cat in SKILL_CATEGORIES"
             :key="cat.id"
+            type="button"
+            role="tab"
+            class="btn btn-xs h-6 min-h-0 px-1 border-0 text-[11.5px]! font-medium"
+            :class="skillPopoverCategory === cat.id ? 'bg-base-100 text-primary shadow-xs font-semibold' : 'btn-ghost text-base-content/70'"
+            :aria-selected="skillPopoverCategory === cat.id"
+            @click="switchSkillCategory(cat.id)"
           >
-            <div class="text-[11px] font-medium text-base-content/60 mb-1">{{ cat.label }}</div>
-            <div class="flex flex-col gap-1">
+            <span>{{ cat.label }}</span>
+            <span class="text-[10px] opacity-65 tabular-nums">{{ skillsList.filter(s => s.category === cat.id).length }}</span>
+          </button>
+        </div>
+
+        <div v-if="skillsInPopoverCategory.length >= 4" class="relative mb-2">
+          <input
+            v-model="skillSearchQuery"
+            type="search"
+            autocomplete="off"
+            aria-label="筛选当前分类技能"
+            placeholder="按名称、简介或标签筛选…"
+            class="input input-xs input-bordered w-full pr-6"
+          />
+          <button
+            v-if="skillSearchQuery"
+            type="button"
+            class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0 absolute right-1 top-1/2 -translate-y-1/2"
+            aria-label="清空筛选"
+            @click="skillSearchQuery = ''"
+          >
+            <LiveIcon name="close" />
+          </button>
+        </div>
+
+        <div class="flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+          <div
+            v-for="sk in filteredPopoverSkills"
+            :key="sk.id"
+            class="rounded-lg border transition text-xs"
+            :class="selectedSkillIds.includes(sk.id)
+              ? 'border-primary/50 bg-primary/8 text-base-content'
+              : 'border-base-content/10 hover:border-base-content/25 text-base-content/80'"
+          >
+            <div class="flex items-start justify-between gap-2 px-2.5 py-2">
               <button
-                v-for="sk in skillsList.filter(s => s.category === cat.id)"
-                :key="sk.id"
                 type="button"
-                class="text-left rounded-lg border px-2 py-1.5 transition text-xs"
-                :class="selectedSkillIds.includes(sk.id)
-                  ? 'border-primary/50 bg-primary/8 text-base-content'
-                  : 'border-base-content/10 hover:border-base-content/25 text-base-content/80'"
+                class="min-w-0 flex-1 text-left cursor-pointer"
                 :disabled="busy"
                 @click="selectSkillInCategory(sk)"
               >
-                <div class="flex items-center justify-between gap-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <strong class="font-medium truncate">{{ sk.name }}</strong>
                   <span v-if="selectedSkillIds.includes(sk.id)" class="badge badge-xs badge-primary shrink-0">启用</span>
                 </div>
                 <p class="m-0 mt-0.5 text-[11px] leading-snug text-base-content/60 line-clamp-2">{{ sk.description }}</p>
+                <div v-if="sk.tags?.length" class="flex items-center gap-1 flex-wrap mt-1">
+                  <span
+                    v-for="tag in sk.tags.slice(0, 3)"
+                    :key="tag"
+                    class="badge badge-xs badge-ghost text-[10px]! h-4 px-1.5"
+                  >
+                    {{ tag }}
+                  </span>
+                </div>
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs h-5 min-h-0 px-1.5 shrink-0 text-[11px]!"
+                :class="peekingSkillId === sk.id ? 'btn-primary btn-soft' : 'btn-ghost'"
+                @click.stop="toggleSkillPeek(sk.id)"
+              >
+                {{ peekingSkillId === sk.id ? '收起' : '预览' }}
               </button>
             </div>
+            <div
+              v-if="peekingSkillId === sk.id"
+              class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-base-200/75 border border-base-300/80 text-[11px] leading-relaxed text-base-content/80"
+            >
+              <p v-for="(line, lIdx) in skillPreviewLines(sk.body)" :key="lIdx" class="m-0 not-first:mt-1">
+                {{ line }}
+              </p>
+            </div>
           </div>
+          <p v-if="!filteredPopoverSkills.length" class="m-0 py-6 text-center text-xs text-base-content/55">
+            没有匹配的 Skill
+          </p>
+        </div>
+
+        <div class="mt-2 pt-2 border-t border-base-300/70 flex items-center justify-between gap-2 text-[11px] text-base-content/65">
+          <span class="truncate" :title="skillsChipTooltip">组合：{{ skillsComboSummary }}</span>
+          <button
+            v-if="isSkillsCustomized"
+            type="button"
+            class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]! shrink-0"
+            :disabled="busy"
+            @click="resetSkillsToDefault"
+          >
+            恢复默认
+          </button>
         </div>
       </div>
 

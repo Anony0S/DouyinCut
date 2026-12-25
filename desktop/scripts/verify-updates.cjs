@@ -170,6 +170,7 @@ async function verifyExitCoordination() {
     './components/WindowTitlebar.vue': { default: empty },
     './components/ActivityIsland.vue': { default: empty },
     './components/UnifiedSettingsModal.vue': { default: empty },
+    './components/finecut/FinecutSkillsManagerModal.vue': { default: empty },
     './appearance': { activityPreferences: vue.ref({ enabled: true }), appearanceReady: vue.ref(true) },
     './exit-guards': { hasUnsavedChanges: () => false },
     './services/jobs': { jobsApi: { summary: async () => { if (summaryError) throw new Error('summary unavailable'); return { active: 125 } }, list: async () => [] } },

@@ -3,7 +3,7 @@ id: apparel-live-selling
 name: "服装直播带货 · 五段式实拍"
 category: editing
 description: "标准服装带货短片结构：痛点开场钩子 → 正侧背显瘦版型 → 工艺面料细节 → 叠穿配色场景 → 身高尺码参考收尾。"
-default: true
+default: false
 tags: 服装, 带货, 直播切片, 五段式
 ---
 - 叙事结构（按目标时长等比分配篇幅）：

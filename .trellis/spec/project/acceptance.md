@@ -123,3 +123,8 @@
 - 完成 `-SignedRelease -SkipTests:$false` 构建，通过冻结会话、随包媒体与 OSS 子进程验证。沿用 v0.32.0 的 Ed25519 公钥，验证更新清单与安装包校验文件签名、安装包 SHA-256，逐项比对正式安装包解包内容与 `.pack` 内 236 个文件。相对 v0.32.0 更新 13 项（32,430,603 字节，约 30.9 MiB），清理 6 项旧文件。
 - 使用独立应用 ID 和相同签名文件，在含中文和空格的临时目录验证全新安装、从 v0.32.0 和 v0.31.0 覆盖升级。核对安装后文件、旧文件清理和用户测试文件保留。以标记验证自动启动分支，未运行真实客户端在线安装与重启。
 - 相关后端回归通过 218 项，17 项因测试环境 PATH 缺少 FFmpeg 或 FFprobe 跳过，20 项未选入。通过前端精剪与发布助手脚本、`vue-tsc`、`vite build` 和 19 项原生更新测试。浏览器使用模拟数据检查新旧作品核验与人工确认流程，未验证真实云端模型效果。
+
+#### 2026-12-25 v0.34.0 签名构建与附件核验
+
+- 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.33.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.34.0.json.sig`、`DouyinCut-0.34.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 237 个程序文件（含 `runtime/_internal/app/finecut/skills/` 下 6 个内置精剪 Skills，新增 `product-seeding-flow.md`）的逐段字节哈希；对照 v0.33.0 清单需更新 49 项（33,963,034 字节，约 32.4 MiB）、清理 32 项旧前端哈希产物。
+- 构建前通过 34 项精剪相关后端自动化测试（`test_finecut_agent_v2`、`test_finecut`、`test_finecut_review_fixes`，7 项依赖本地样本或环境跳过）、前端 `vue-tsc` + `vite build` 及 7 项前端验证脚本（`verify-finecut`、`verify-live-recording-timeline`、`verify-updates`、`verify-routing`、`verify-roughcut`、`verify-publish-assistant`、`verify-secret-input`）。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启及真实云端模型按新种草技能的出片效果。

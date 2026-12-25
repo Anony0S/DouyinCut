@@ -369,6 +369,7 @@ async function run() {
   })
 
   let freshSession = null
+  let runningJobState = 'running'
   let slowSessionGate = null
   let slowSettingsGate = null
   let mockSkills = [
@@ -524,7 +525,7 @@ async function run() {
     }
     if (url.endsWith('/finecut/s_running')) return {
       jobs: [{
-        id: 'j_run', state: 'running', error: '', has_error_detail: false,
+        id: 'j_run', state: runningJobState, error: '', has_error_detail: false,
         request: {
           product: '高领拉链针织开衫', facts: '', instructions: '开头突出上身效果', count: 1, target_duration: 60,
           music: 'auto', track: '', session: 's_running', base: '', target: 'all', position: 0,
@@ -540,6 +541,14 @@ async function run() {
       }],
       source_info: { p1: { name: '07号马甲.mp4', duration_us: 12_000_000, available: true } },
       versions: [],
+    }
+    if (url.endsWith('/jobs/j_run/pause') && method === 'POST') {
+      runningJobState = 'paused'
+      return { id: 'j_run', state: 'paused' }
+    }
+    if (url.endsWith('/jobs/j_run/resume') && method === 'POST') {
+      runningJobState = 'running'
+      return { id: 'j_run', state: 'running' }
     }
     if (url.endsWith('/finecut/s_uploaded')) return freshSession
     if (url.endsWith('/finecut/s1')) {
@@ -1086,18 +1095,32 @@ async function run() {
   assert.ok(calls.some(c => c.method === 'POST' && c.url.endsWith('/finecut/v3/handoff')))
   await click(buttonsContaining(root, '关闭')[0])
 
-  // Running session: stays in single-column left conversation with inline progress steps, controls & next-version idea staging (no progress-only right panel)
+  // Running session: stays in single-column left conversation without bulky stepper card, docked pause/cancel controls above composer & next-version idea staging
   await openSessionRoute('s_running')
   assert.equal(splitHandles().length, 0, 'Running session without results must stay single-column on the left')
   assert.equal(singleEdges().length, 2, 'Running single-card session retains symmetric content width resize edges')
-  assert.ok(text(root).includes('第 2 / 3 步'), 'Inline left progress card must show 3-step ratio')
+  assert.ok(text(root).includes('第 2 / 3 步'), 'Inline left progress header must show 3-step ratio')
+  assert.equal(all(root, e => String(e.props.class || '').includes('fc-inline-steps-card')).length, 0, 'Redundant horizontal 3-step stepper card must be removed')
+  assert.equal(all(root, e => e.props['aria-label'] === '剪辑阶段进度').length, 0, 'Horizontal 3-step list must be removed')
   assert.equal(buttonsContaining(root, '展开详情').length, 0, 'Progress-only state must not offer redundant right-panel expand button')
-  assert.ok(buttonsContaining(root, '暂停').length > 0 && buttonsContaining(root, '取消').length > 0, 'Left conversation progress card must provide inline pause/cancel controls')
+  const runDock = all(root, e => String(e.props.class || '').includes('fc-run-dock') && e.props['aria-label'] === '当前任务控制')[0]
+  assert.ok(runDock, 'Running session must render docked task control bar above composer')
+  assert.ok(buttonsContaining(runDock, '暂停').length === 1 && buttonsContaining(runDock, '取消').length === 1, 'Docked task control bar must contain Pause and Cancel buttons')
+  const jobHead = all(root, e => String(e.props.class || '').includes('fc-job-head'))[0]
+  assert.equal(buttonsContaining(jobHead, '暂停').length, 0, 'Message header must no longer host floating Pause button')
+  assert.equal(buttonsContaining(jobHead, '取消').length, 0, 'Message header must no longer host floating Cancel button')
   const stageTextarea = all(root, el => el.type === 'textarea' && el.props['aria-label'] === '暂存下一版想法')[0]
   assert.ok(stageTextarea && !stageTextarea.props.disabled, 'Running session must allow staging next-version ideas')
   stageTextarea.props['onUpdate:modelValue']('下一版开头换成拉链特写')
   await settle()
   await click(buttonsContaining(root, '暂存想法')[0])
+  // Clicking Pause in docked control bar transitions it into paused state with Resume + Cancel controls
+  await click(buttonsContaining(runDock, '暂停')[0])
+  const pausedDock = all(root, e => String(e.props.class || '').includes('fc-run-dock') && String(e.props.class || '').includes('is-paused'))[0]
+  assert.ok(pausedDock, 'Paused job must keep docked task control bar visible in paused state')
+  assert.ok(buttonsContaining(pausedDock, '恢复').length === 1 && buttonsContaining(pausedDock, '取消').length === 1, 'Paused docked bar must expose Resume and Cancel buttons')
+  await click(buttonsContaining(pausedDock, '恢复')[0])
+  assert.equal(runningJobState, 'running', 'Clicking Resume in docked bar must call POST /jobs/j_run/resume')
 
   // 【高 6】Cancelled/Failed/Question sessions all stay single-column on the left with inline Codex-style feedback cards
   await openSessionRoute('s_cancel')

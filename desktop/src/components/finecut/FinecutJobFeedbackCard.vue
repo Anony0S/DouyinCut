@@ -5,11 +5,6 @@ import JobErrorDetails from '../JobErrorDetails.vue'
 import LiveIcon from '../live/LiveIcon.vue'
 import FinecutProcessMessage from './FinecutProcessMessage.vue'
 
-export type ProgressStepItem = {
-  label: string
-  status: 'done' | 'active' | 'warning' | 'error' | 'pending'
-}
-
 const props = withDefaults(defineProps<{
   job: Run
   activeState: string
@@ -20,8 +15,6 @@ const props = withDefaults(defineProps<{
   summary?: string
   progressTitle: string
   progressStepDisplay: number
-  progressSteps: ProgressStepItem[]
-  progressStoppedEarly: boolean
   totalSteps: number
   questionIsToolFailure: boolean
   failedToolSummary?: string
@@ -46,15 +39,8 @@ const emit = defineEmits<{
   'focus-prompt': []
 }>()
 
-const showPause = computed(() => ['queued', 'running'].includes(props.job.state))
-const showResume = computed(() => props.job.state === 'paused')
-const showCancel = computed(() => ['queued', 'running', 'paused', 'pause_requested'].includes(props.job.state))
 const showRetry = computed(() => props.job.state === 'failed')
 const showRecreate = computed(() => props.job.state === 'cancelled')
-
-const hasTopControls = computed(() =>
-  showPause.value || showResume.value || showCancel.value || showRecreate.value,
-)
 
 const stepStageHeading = computed(() =>
   `${props.progressTitle}${props.activeState === 'needs_confirmation' ? '待确认' : ''}`,
@@ -63,7 +49,7 @@ const stepStageHeading = computed(() =>
 
 <template>
   <div class="fc-job-feedback">
-    <!-- 状态标题与进度控制行（统一留在左侧对话流） -->
+    <!-- 状态标题与当前阶段（统一留在左侧对话流） -->
     <div class="fc-job-head">
       <div class="flex items-center gap-2 min-w-0 flex-wrap">
         <span v-if="running" class="loading loading-spinner loading-xs text-primary shrink-0" aria-hidden="true"></span>
@@ -72,69 +58,9 @@ const stepStageHeading = computed(() =>
           {{ statusBadge.label }}
         </span>
         <span v-if="showSteps" class="text-[11px] fc-muted tabular-nums shrink-0">
-          第 {{ progressStepDisplay }} / {{ totalSteps }} 步
+          第 {{ progressStepDisplay }} / {{ totalSteps }} 步 · {{ stepStageHeading }}
         </span>
       </div>
-
-      <div v-if="hasTopControls" class="fc-job-actions">
-        <button
-          v-if="showPause"
-          type="button"
-          class="btn btn-xs btn-warning btn-soft"
-          @click="emit('control', 'pause')"
-        >
-          <LiveIcon name="pause" />暂停
-        </button>
-        <button
-          v-if="showResume"
-          type="button"
-          class="btn btn-xs btn-primary"
-          @click="emit('control', 'resume')"
-        >
-          <LiveIcon name="play" />恢复
-        </button>
-        <button
-          v-if="showCancel"
-          type="button"
-          class="btn btn-xs btn-error btn-soft"
-          @click="emit('control', 'cancel')"
-        >
-          <LiveIcon name="stop" />取消
-        </button>
-        <button
-          v-if="showRecreate"
-          type="button"
-          class="btn btn-xs btn-primary"
-          @click="emit('recreate')"
-        >
-          <LiveIcon name="plus" />重新创作
-        </button>
-      </div>
-    </div>
-
-    <!-- 首次精剪阶段进度条（内嵌左侧对话卡片） -->
-    <div v-if="showSteps" class="fc-inline-steps-card">
-      <div class="fc-inline-steps-top">
-        <span class="text-xs font-semibold">{{ stepStageHeading }}</span>
-        <span v-if="progressStoppedEarly && progressSteps.length < totalSteps" class="text-[11px] fc-muted">
-          已在当前阶段停止
-        </span>
-      </div>
-      <ul class="steps steps-horizontal w-full fc-steps" aria-label="剪辑阶段进度">
-        <li
-          v-for="(step, idx) in progressSteps"
-          :key="step.label"
-          class="step"
-          :class="{
-            'step-primary': step.status === 'done' || step.status === 'active',
-            'step-warning': step.status === 'warning',
-            'step-error': step.status === 'error',
-          }"
-          :data-content="step.status === 'done' ? '✓' : step.status === 'error' ? '!' : step.status === 'warning' ? '?' : String(idx + 1)"
-        >
-          {{ step.label }}
-        </li>
-      </ul>
     </div>
 
     <p
@@ -152,6 +78,16 @@ const stepStageHeading = computed(() =>
       :status-label="title"
       :hide-lead-spinner="running"
     />
+
+    <div v-if="showRecreate" class="fc-job-foot-actions">
+      <button
+        type="button"
+        class="btn btn-xs btn-primary"
+        @click="emit('recreate')"
+      >
+        <LiveIcon name="plus" />重新创作
+      </button>
+    </div>
 
     <!-- Codex 风格内联询问 / 待确认 / 工具未生效卡片 -->
     <div

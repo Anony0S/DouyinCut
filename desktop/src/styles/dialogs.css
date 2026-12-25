@@ -1,6 +1,6 @@
 /* Native dialogs and conditionally mounted Vue overlays use the same surface. */
 :root {
-  --overlay-scrim: rgb(15 23 42 / 34%);
+  --overlay-scrim: rgb(15 23 42 / 38%);
   --overlay-ease: cubic-bezier(.2, .8, .2, 1);
   --overlay-enter: 210ms;
   --overlay-leave: 150ms;
@@ -9,7 +9,7 @@
   --overlay-shadow: 0 10px 32px -6px rgb(12 22 48 / 18%), 0 2px 6px rgb(12 22 48 / 6%);
 }
 :root[data-theme="dark"] {
-  --overlay-scrim: rgb(3 6 16 / 58%);
+  --overlay-scrim: rgb(3 6 16 / 62%);
   --overlay-shadow: 0 12px 40px rgb(0 0 0 / 38%);
 }
 
@@ -34,7 +34,6 @@
   inset: 0;
   z-index: -2;
   background: var(--overlay-scrim);
-  backdrop-filter: blur(3px);
   pointer-events: none;
 }
 .modal > .modal-backdrop {
@@ -119,15 +118,15 @@
 .modal-box .prompt-markdown { border-radius: 10px; }
 
 /* Explicitly reset daisyUI's initial opacity, scale and independent translate.
-   Keep the backdrop blur immediate on its own ::before layer (no opacity/backdrop
-   transition on .modal), and animate only the dialog panel (.modal-box) from frame 1. */
+   Avoid full-viewport backdrop-filter blur so WebView2 composites modal and
+   popover motion purely on the GPU compositor thread without readback passes. */
 .modal:is([open], .modal-open), .modal > .modal-box { opacity: 1; }
 .modal:not([open], .modal-open) { opacity: 0; }
 .modal.app-modal-leave-active, .app-popover-leave-active { pointer-events: none; }
 @keyframes app-modal-box-enter {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(.985);
+    transform: translate3d(0, 6px, 0) scale(.985);
   }
   to {
     opacity: 1;
@@ -138,15 +137,19 @@
   .modal:is([open], .modal-open) > .modal-box {
     animation: app-modal-box-enter 160ms var(--overlay-ease) both;
   }
+  .modal.app-modal-enter-active > .modal-box,
+  .modal.app-modal-leave-active > .modal-box {
+    will-change: transform, opacity;
+  }
   @starting-style {
     .modal:is([open], .modal-open) { opacity: 1; }
   }
-  .app-popover-enter-active { transition: opacity 150ms ease-out, transform 150ms var(--overlay-ease); }
-  .app-popover-leave-active { transition: opacity 110ms ease-in, transform 110ms ease-in; }
+  .app-popover-enter-active { will-change: transform, opacity; transition: opacity 150ms ease-out, transform 150ms var(--overlay-ease); }
+  .app-popover-leave-active { will-change: transform, opacity; transition: opacity 110ms ease-in, transform 110ms ease-in; }
   .app-popover-enter-from, .app-popover-leave-to { opacity: 0; }
   :is(.app-popover-enter-from, .app-popover-leave-to):not(.menu-shade) { transform: scale(.975); }
-  .menu-shade.app-popover-enter-active .file-menu { transition: transform 150ms var(--overlay-ease); }
-  .menu-shade.app-popover-leave-active .file-menu { transition: transform 110ms ease-in; }
+  .menu-shade.app-popover-enter-active .file-menu { will-change: transform; transition: transform 150ms var(--overlay-ease); }
+  .menu-shade.app-popover-leave-active .file-menu { will-change: transform; transition: transform 110ms ease-in; }
   :is(.app-popover-enter-from, .app-popover-leave-to) .file-menu { transform: scale(.975); }
 }
 

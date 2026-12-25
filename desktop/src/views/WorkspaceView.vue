@@ -351,6 +351,24 @@ const stageFrameStyle = computed<Record<string, string>>(() => {
 })
 
 let layoutObserver: ResizeObserver | undefined
+let layoutFrame = 0
+function cancelScheduledLayout() {
+  if (layoutFrame && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(layoutFrame)
+    layoutFrame = 0
+  }
+}
+function scheduleMeasureLayout() {
+  if (typeof requestAnimationFrame !== 'function') {
+    measureLayout()
+    return
+  }
+  if (layoutFrame) return
+  layoutFrame = requestAnimationFrame(() => {
+    layoutFrame = 0
+    measureLayout()
+  })
+}
 function measureLayout() {
   if (!props.active) return
   if (roughcutGridRef.value) {
@@ -384,8 +402,9 @@ function measureLayout() {
 }
 function attachLayoutObservers() {
   layoutObserver?.disconnect()
+  cancelScheduledLayout()
   if (typeof ResizeObserver === 'undefined') return
-  layoutObserver = new ResizeObserver(measureLayout)
+  layoutObserver = new ResizeObserver(scheduleMeasureLayout)
   if (roughcutGridRef.value) layoutObserver.observe(roughcutGridRef.value)
   if (stagePanelRef.value) layoutObserver.observe(stagePanelRef.value)
   if (controlsPanelRef.value) layoutObserver.observe(controlsPanelRef.value)
@@ -1019,7 +1038,7 @@ function clipTransformStyle(index: number): Record<string, string> | undefined {
   }
   return undefined
 }
-const asrInsertSlotStyle = computed<Record<string, string> | null>(() => {
+const asrInsertSlotTop = computed<number | null>(() => {
   const drag = activeDrag.value
   if (!drag || drag.kind !== 'asr' || !drag.overList || drag.insertSlot < 0) return null
   let top = 6
@@ -1031,8 +1050,13 @@ const asrInsertSlotStyle = computed<Record<string, string> | null>(() => {
       top = last.top + last.height + drag.gap
     }
   }
+  return top
+})
+const asrInsertSlotStyle = computed<Record<string, string> | null>(() => {
+  const top = asrInsertSlotTop.value
+  if (top === null) return null
   return {
-    top: `${top}px`,
+    transform: `translate3d(0, ${top}px, 0)`,
     height: `${INSERT_SLOT_HEIGHT}px`,
   }
 })
@@ -1277,19 +1301,19 @@ function onWindowDragEnd(event: PointerEvent) {
   }
   const list = clipList.value
   const listRect = list?.getBoundingClientRect()
-  const slotStyle = asrInsertSlotStyle.value
+  const slotTop = asrInsertSlotTop.value
   const finalizeInsert = () => {
     commitWithSuppressedTransition(() => {
       addTranscriptSentence(drag.sentence, drag.insertSlot)
     })
   }
-  if (!settleMs || !list || !listRect || !slotStyle) {
+  if (!settleMs || !list || !listRect || slotTop === null) {
     finalizeInsert()
     return
   }
   drag.settling = true
   drag.settleX = listRect.left + 4
-  drag.settleY = listRect.top + parseFloat(slotStyle.top) - list.scrollTop
+  drag.settleY = listRect.top + slotTop - list.scrollTop
   settleTimer = setTimeout(finalizeInsert, settleMs)
 }
 function onClipCardKeyDown(index: number, event: KeyboardEvent) {
@@ -1346,7 +1370,7 @@ watch(() => props.active, (isActive, wasActive) => {
   }
 })
 onUnmounted(()=>{
-  coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);clearLinkedAsrHighlight();stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();layoutObserver?.disconnect()
+  coverDialogVersion++;clearDraftAutoSaveTimer();clearTimeout(insertHighlightTimer);clearLinkedAsrHighlight();stopSourcePlayback();cancelActiveDrag();closeClipContextMenu();finishTaskListResize();closeParamPopover();cancelScheduledLayout();layoutObserver?.disconnect()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', onParamGlobalPointerDown, true)
     window.removeEventListener('keydown', onParamGlobalKeyDown)

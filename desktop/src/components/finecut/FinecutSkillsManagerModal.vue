@@ -1221,7 +1221,8 @@ defineExpose({ requestClose })
   .skills-manager-modal.app-modal-leave-active > .modal-box.skills-manager-box {
     animation: none;
     opacity: 0;
-    transform: translateY(6px) scale(.984);
+    transform: translate3d(0, 6px, 0) scale(.984);
+    will-change: transform, opacity;
     transition: opacity 130ms ease-in, transform 130ms var(--overlay-ease);
   }
 }
@@ -1740,8 +1741,7 @@ defineExpose({ requestClose })
   display: grid;
   place-items: center;
   padding: 20px;
-  background: color-mix(in srgb, var(--color-base-100) 68%, transparent);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--color-base-100) 86%, transparent);
 }
 
 .fsm-discard-card {

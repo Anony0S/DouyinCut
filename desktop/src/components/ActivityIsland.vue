@@ -445,7 +445,7 @@ defineExpose({ close, leave, measureHitRegions })
                         <span class="row-copy">
                           <strong>{{ taskName(job) }}</strong>
                           <small v-if="job.title">{{ job.title }}</small>
-                          <span class="mini-progress"><i :style="{ width: percent(job) + '%' }"></i></span>
+                          <span class="mini-progress"><i :style="{ transform: `scaleX(${percent(job) / 100})` }"></i></span>
                         </span>
                         <b :class="{ queued: job.state !== 'running' }">
                           {{ job.state === 'running' ? percent(job) + '%' : stateLabels[job.state] }}
@@ -536,17 +536,18 @@ defineExpose({ close, leave, measureHitRegions })
   color: var(--text);
   font-size: 12px;
   line-height: 1.4;
+  contain: layout style;
   transition: width var(--resize), gap var(--resize);
 }
 .activity-island.split { --secondary-width: 132px; --pill-gap: 6px; }
 .island-shell { flex: 1; min-width: 0; }
-/* Avoid sampling the titlebar boundary on every frame as the two pills resize. */
+/* Avoid sampling the titlebar boundary or re-rasterizing blur shadows on every frame as the pills resize. */
 .island-shell, .recording-pill {
   border-radius: 16px;
   background: linear-gradient(120deg, color-mix(in srgb, var(--island-ink) 7%, transparent), transparent 65%), var(--glass);
   box-shadow: inset 0 0 0 1px var(--glass-border), inset 0 2px 0 var(--glass-edge), 0 2px 7px #152c5a14;
   overflow: hidden;
-  transition: border-radius 210ms ease, box-shadow 210ms ease;
+  transition: border-radius 210ms ease;
 }
 .recording-pill {
   --island-ink: var(--island-danger);
@@ -736,8 +737,8 @@ h3 span { font-variant-numeric: tabular-nums; color: var(--accent-ink); }
 .row-copy strong, .row-copy small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-copy strong { font-weight: 560; }
 .row-copy small { margin: 0; color: var(--text-muted); font-size: 11px; }
-.mini-progress { height: 3px; margin-top: 5px; background: var(--accent-soft); border-radius: 5px; }
-.mini-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent-ink); transition: width 250ms ease; }
+.mini-progress { height: 3px; margin-top: 5px; background: var(--accent-soft); border-radius: 5px; overflow: hidden; }
+.mini-progress i { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent-ink); transform-origin: left center; transition: transform 250ms ease; }
 .island-footer { border-top: 1px solid var(--glass-border); display: flex; gap: 6px; padding: 6px 8px; }
 .island-footer button, .draft-link {
   display: flex; justify-content: center; align-items: center; gap: 6px; color: var(--text-secondary);
@@ -746,9 +747,9 @@ h3 span { font-variant-numeric: tabular-nums; color: var(--accent-ink); }
 .island-footer button { flex: 1; }
 .draft-link { color: var(--accent-ink); }
 .draft-link .live-icon { width: 12px; height: 12px; }
-.island-shift-enter-active, .island-shift-leave-active { transition: transform 155ms ease, opacity 125ms ease; }
-.island-shift-enter-from { transform: translateY(7px); opacity: 0; }
-.island-shift-leave-to { transform: translateY(-7px); opacity: 0; }
+.island-shift-enter-active, .island-shift-leave-active { will-change: transform, opacity; transition: transform 155ms ease, opacity 125ms ease; }
+.island-shift-enter-from { transform: translate3d(0, 7px, 0); opacity: 0; }
+.island-shift-leave-to { transform: translate3d(0, -7px, 0); opacity: 0; }
 .island-detail-enter-active { transition: opacity 150ms ease 65ms; }
 .island-detail-leave-active { transition: opacity 160ms ease; }
 .island-detail-enter-from, .island-detail-leave-to { opacity: 0; }

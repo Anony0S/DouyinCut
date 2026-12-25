@@ -113,7 +113,8 @@
 }
 
 body {
-  margin:0
+  margin:0;
+  background:transparent;
 }
 
 /* Narrow, light, arrowless global scrollbars for Chromium/WebView2; standard fallback for non-WebKit engines. */
@@ -666,8 +667,9 @@ small {
 }
 @media (prefers-reduced-motion: no-preference) {
   .selection-slider.is-sliding {
+    will-change: transform;
     transition: transform 235ms cubic-bezier(.22,.72,.24,1), width 210ms ease, height 210ms ease,
-      background-color 180ms ease, box-shadow 180ms ease;
+      background-color 180ms ease;
   }
 }
 .sidebar-navigation {
@@ -695,7 +697,7 @@ small {
 }
 .sidebar-collapsed :is(.sidebar-caption, .brand > div) {
   opacity: 0;
-  transform: translateX(-8px);
+  transform: translate3d(-8px, 0, 0);
 }
 .sidebar-link {
   overflow: hidden;
@@ -885,11 +887,11 @@ small {
 }
 
 main {
+  flex:1;
   margin-left:var(--sidebar-width);
   padding:14px 16px 14px 0;
-  width:calc(100% - var(--sidebar-width));
   min-width:0;
-  transition:margin-left var(--sidebar-transition), width var(--sidebar-transition);
+  transition:margin-left var(--sidebar-transition);
 }
 
 header {
@@ -1165,10 +1167,25 @@ progress {
 .card.card-border.bg-base-100:not(.is-drawer) { background-color: var(--card-bg); }
 
 /* Shared by the workbench and the standalone desktop windows. */
-/* Align both layers to the viewport so scrolling content stays behind the titlebar. */
-.app-shell, .app-canvas, .app-titlebar {
+/* Paint the stationary viewport gradient on a dedicated GPU-composited fixed layer
+   instead of background-attachment: fixed (which forces main-thread repaints in Chromium/WebView2). */
+.app-shell, .app-canvas {
+  background: transparent;
+}
+.app-shell::before, .app-canvas::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background: var(--canvas);
-  background-attachment: fixed;
+  transform: translateZ(0);
+}
+.app-titlebar {
+  background: var(--canvas);
+  background-size: 100vw 100dvh;
+  background-position: 0 0;
+  background-repeat: no-repeat;
 }
 /* Keep the stationary gradient separate from the expanding titlebar panel.
    Cover scrolled content and blend the edge into the same viewport gradient. */
@@ -1523,7 +1540,10 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 .editor-count { padding: 0 7px; font-size: 12px; line-height: 20px; border-radius: 8px; }
 .clip-list-heading-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .clip-list-heading-hint { color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.roughcut-asr-item { border-radius: 9px; }
+.roughcut-asr-item {
+  position: relative;
+  border-radius: 9px;
+}
 .roughcut-asr-item.is-selected {
   background: color-mix(in oklab, var(--mint-tint) 30%, var(--color-base-100));
   border-color: color-mix(in oklab, var(--mint-ink) 14%, var(--color-base-100));
@@ -1535,13 +1555,19 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   background: color-mix(in oklab, var(--accent) 16%, var(--color-base-100));
   box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
 }
-.roughcut-asr-item.is-linked-pulse {
-  animation: asr-locate-pulse 680ms cubic-bezier(0.22, 1, 0.36, 1);
+.roughcut-asr-item.is-linked-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  pointer-events: none;
+  animation: asr-locate-pulse 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 @keyframes asr-locate-pulse {
-  0% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 0 color-mix(in oklab, var(--accent) 44%, transparent); }
-  45% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 4px color-mix(in oklab, var(--accent) 28%, transparent); }
-  100% { box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent); }
+  0% { opacity: 0.95; transform: scale(0.99); }
+  45% { opacity: 0.7; transform: scale(1.012); }
+  100% { opacity: 0; transform: scale(1.02); }
 }
 .roughcut-asr-item.is-draggable { cursor: grab; user-select: none; touch-action: none; }
 .roughcut-asr-item.is-draggable:active { cursor: grabbing; }
@@ -1586,13 +1612,15 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   cursor: pointer;
   user-select: none;
   touch-action: none;
-  will-change: transform;
+  contain: layout style;
   transition:
     transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 160ms ease,
     border-color 160ms ease,
-    box-shadow 160ms ease,
     opacity 160ms ease;
+}
+.roughcut-clip-list:is(.is-reordering, .is-asr-drop-active) .roughcut-clip {
+  will-change: transform;
 }
 /* Keep the drag ghost compact. Only the script list carries the numbered rail. */
 .roughcut-clip .clip-script-meta { margin: 0; }
@@ -1717,6 +1745,7 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
 
 .roughcut-insert-slot {
   position: absolute;
+  top: 0;
   left: 2px;
   right: 4px;
   display: flex;
@@ -1730,7 +1759,8 @@ main.workspace-main { display: flex; flex-direction: column; height: calc(100dvh
   font-weight: 600;
   pointer-events: none;
   z-index: 2;
-  transition: top 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  will-change: transform;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
 }
 
 .roughcut-drag-ghost {
@@ -2669,7 +2699,7 @@ h1 {
 .project-grid-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 20px; display: flex; flex-direction: column; }
 .project-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(286px, 1fr)); gap: 12px; align-items: stretch; }
 
-.project-card { background: var(--card-bg); border: 1px solid var(--app-border); border-radius: 12px; box-shadow: var(--card-shadow); display: flex; flex-direction: column; overflow: hidden; transition: border-color 0.15s, box-shadow 0.15s; }
+.project-card { background: var(--card-bg); border: 1px solid var(--app-border); border-radius: 12px; box-shadow: var(--card-shadow); display: flex; flex-direction: column; overflow: hidden; contain: layout style; transition: border-color 0.15s; }
 .project-card:hover { border-color: var(--accent-border); box-shadow: var(--panel-shadow); }
 .project-card.is-running { border-color: color-mix(in oklab, var(--color-info) 38%, var(--color-base-100)); }
 .project-card.is-failed { border-color: color-mix(in oklab, var(--color-error) 42%, var(--color-base-100)); }
@@ -2753,21 +2783,21 @@ h1 {
 .project-pagination { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 14px; padding: 13px 20px; border-top: 1px solid var(--app-border); font-size: 12.5px; color: var(--text-muted); }
 
 /* Right Task Dock (Dual mode: Pinned side column OR Slide-over drawer) */
-.task-dock-backdrop { position: fixed; inset: var(--titlebar-height) 0 0 0; background: var(--overlay-scrim); backdrop-filter: blur(3px); z-index: 40; }
+.task-dock-backdrop { position: fixed; inset: var(--titlebar-height) 0 0 0; background: var(--overlay-scrim); z-index: 40; }
 .task-dock { flex: none; display: flex; flex-direction: column; overflow: hidden; }
 .task-dock.is-pinned { width: 344px; min-height: 0; }
 .task-dock .badge-neutral.badge-soft { color: var(--text-secondary); background: var(--color-base-200); border: 1px solid var(--app-border); }
-.task-dock.is-drawer { position: fixed; top: calc(var(--titlebar-height) + 12px); right: 14px; bottom: 14px; width: min(420px, calc(100vw - 28px)); z-index: 50; box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22); will-change: transform, opacity; }
+.task-dock.is-drawer { position: fixed; top: calc(var(--titlebar-height) + 12px); right: 14px; bottom: 14px; width: min(420px, calc(100vw - 28px)); z-index: 50; box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22); }
 
-.task-dock-fade-enter-active { transition: opacity 220ms ease; }
-.task-dock-fade-leave-active { transition: opacity 180ms ease; }
+.task-dock-fade-enter-active { will-change: opacity; transition: opacity 200ms ease; }
+.task-dock-fade-leave-active { will-change: opacity; transition: opacity 160ms ease; }
 .task-dock-fade-enter-from,
 .task-dock-fade-leave-to { opacity: 0; }
 
-.task-dock-slide-enter-active { transition: transform 240ms var(--overlay-ease), opacity 210ms ease; }
-.task-dock-slide-leave-active { transition: transform 180ms ease-in, opacity 170ms ease; }
+.task-dock-slide-enter-active { will-change: transform, opacity; transition: transform 240ms var(--overlay-ease), opacity 210ms ease; }
+.task-dock-slide-leave-active { will-change: transform, opacity; transition: transform 180ms ease-in, opacity 170ms ease; }
 .task-dock-slide-enter-from,
-.task-dock-slide-leave-to { transform: translateX(calc(100% + 20px)); opacity: 0.35; }
+.task-dock-slide-leave-to { transform: translate3d(calc(100% + 20px), 0, 0); opacity: 0.35; }
 
 @media (prefers-reduced-motion: reduce) {
   .task-dock-fade-enter-active,
@@ -2807,7 +2837,7 @@ h1 {
 .task-dock-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; overflow-anchor: none; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .task-dock-empty { flex: 1; min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-muted); font-size: 12.5px; }
 
-.task-dock-item { padding: 10px 11px; border-radius: 10px; border: 1px solid var(--app-border); background: var(--surface-soft); display: flex; flex-direction: column; gap: 6px; transition: border-color 0.14s, background 0.14s; }
+.task-dock-item { padding: 10px 11px; border-radius: 10px; border: 1px solid var(--app-border); background: var(--surface-soft); display: flex; flex-direction: column; gap: 6px; contain: layout style; transition: border-color 0.14s, background-color 0.14s; }
 .task-dock-item:hover { border-color: var(--accent-border); }
 .task-dock-item.is-linked { border-color: var(--accent); background: var(--accent-soft); }
 .task-dock-item.is-failed { border-color: color-mix(in oklab, var(--color-error) 35%, var(--color-base-100)); background: color-mix(in oklab, var(--color-error) 8%, var(--color-base-100)); }

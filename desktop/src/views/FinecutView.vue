@@ -800,28 +800,6 @@ const progressStageIndex = computed(() => {
 
 const progressTitle = computed(() => PROGRESS_STAGE_NAMES[progressStageIndex.value] || '准备剪辑')
 
-const progressStoppedEarly = computed(() =>
-  ['failed', 'cancelled', 'needs_confirmation'].includes(activeState.value),
-)
-
-const progressSteps = computed(() => {
-  const idx = progressStageIndex.value
-  const stopped = progressStoppedEarly.value
-  const limit = stopped ? Math.max(0, idx) + 1 : PROGRESS_STAGE_NAMES.length
-  return PROGRESS_STAGE_NAMES.slice(0, limit).map((label, i) => {
-    let status: 'done' | 'active' | 'warning' | 'error' | 'pending' = 'pending'
-    if (i < idx) {
-      status = 'done'
-    } else if (i === idx || (idx < 0 && i === 0)) {
-      if (activeState.value === 'failed') status = 'error'
-      else if (activeState.value === 'needs_confirmation' || activeState.value === 'paused' || activeState.value === 'cancelled') status = 'warning'
-      else if (activeState.value === 'succeeded' || activeState.value === 'completed') status = 'done'
-      else status = 'active'
-    }
-    return { label, status }
-  })
-})
-
 const selectedSourceIndex = computed(() => {
   const list = brief.value.sources
   if (!list.length) return -1
@@ -922,6 +900,40 @@ const agentReplySummary = computed(() => {
 const activeSessionSources = computed<Source[]>(() =>
   brief.value.sources.length ? brief.value.sources : (activeJob.value?.request.sources || []),
 )
+
+const activeControllableJob = computed<Run | null>(() => {
+  if (creating.value) return null
+  const job = stageMode.value === 'progress'
+    ? activeJob.value
+    : revising.value
+      ? trailingRevisionJob.value
+      : null
+  if (!job) return null
+  return ['queued', 'running', 'pause_requested', 'paused', 'cancel_requested'].includes(job.state)
+    ? job
+    : null
+})
+
+const runDockStatusText = computed(() => {
+  const job = activeControllableJob.value
+  if (!job) return ''
+  if (job.state === 'pause_requested') return '正在暂停，等待当前步骤完成…'
+  if (job.state === 'cancel_requested') return '正在取消本次任务…'
+  const isInitial = stageMode.value === 'progress'
+  if (job.state === 'paused') {
+    return isInitial
+      ? `已暂停 · 第 ${progressStepDisplay.value} / ${PROGRESS_STAGE_NAMES.length} 步 · ${progressTitle.value}`
+      : '修订已暂停，可随时恢复'
+  }
+  if (job.state === 'queued') {
+    return isInitial
+      ? `排队中 · 第 ${progressStepDisplay.value} / ${PROGRESS_STAGE_NAMES.length} 步`
+      : '修订排队中…'
+  }
+  return isInitial
+    ? `${progressTitle.value} · 第 ${progressStepDisplay.value} / ${PROGRESS_STAGE_NAMES.length} 步`
+    : '正在调整成片…'
+})
 
 watch(
   [stageMode, () => activeJob.value?.id, activeState, () => current.value?.id],
@@ -2696,8 +2708,6 @@ onUnmounted(() => {
                     :summary="agentReplySummary"
                     :progress-title="progressTitle"
                     :progress-step-display="progressStepDisplay"
-                    :progress-steps="progressSteps"
-                    :progress-stopped-early="progressStoppedEarly"
                     :total-steps="PROGRESS_STAGE_NAMES.length"
                     :question-is-tool-failure="activeQuestionIsToolFailure"
                     :failed-tool-summary="activeFailedToolTrace?.summary || ''"
@@ -2741,8 +2751,6 @@ onUnmounted(() => {
                 :summary="agentReplySummary"
                 :progress-title="progressTitle"
                 :progress-step-display="progressStepDisplay"
-                :progress-steps="progressSteps"
-                :progress-stopped-early="progressStoppedEarly"
                 :total-steps="PROGRESS_STAGE_NAMES.length"
                 :question-is-tool-failure="activeQuestionIsToolFailure"
                 :failed-tool-summary="activeFailedToolTrace?.summary || ''"
@@ -2875,6 +2883,49 @@ onUnmounted(() => {
 
       <div class="fc-composer-dock" :class="{ 'is-centered': !isSplit }">
         <div class="fc-composer-inner fc-single-col">
+        <div
+          v-if="activeControllableJob"
+          class="fc-run-dock"
+          :class="{ 'is-paused': activeControllableJob.state === 'paused' }"
+          role="region"
+          aria-label="当前任务控制"
+        >
+          <div class="fc-run-dock-status">
+            <span
+              v-if="activeControllableJob.state !== 'paused'"
+              class="loading loading-spinner loading-xs text-primary shrink-0"
+              aria-hidden="true"
+            ></span>
+            <LiveIcon v-else name="pause" class="fc-run-dock-icon is-paused shrink-0" />
+            <span class="truncate">{{ runDockStatusText }}</span>
+          </div>
+          <div class="fc-run-dock-actions">
+            <button
+              v-if="['queued', 'running'].includes(activeControllableJob.state)"
+              type="button"
+              class="btn btn-xs fc-run-dock-btn is-pause"
+              @click="controlJob(activeControllableJob, 'pause')"
+            >
+              <LiveIcon name="pause" />暂停
+            </button>
+            <button
+              v-if="activeControllableJob.state === 'paused'"
+              type="button"
+              class="btn btn-xs btn-primary fc-run-dock-btn"
+              @click="controlJob(activeControllableJob, 'resume')"
+            >
+              <LiveIcon name="play" />恢复
+            </button>
+            <button
+              v-if="['queued', 'running', 'paused', 'pause_requested'].includes(activeControllableJob.state)"
+              type="button"
+              class="btn btn-xs btn-error btn-soft fc-run-dock-btn is-cancel"
+              @click="controlJob(activeControllableJob, 'cancel')"
+            >
+              <LiveIcon name="stop" />取消
+            </button>
+          </div>
+        </div>
         <form
           class="fc-compose-capsule"
           :class="{ 'is-resizing': resizingComposer, 'is-highlighted': composerFlash }"

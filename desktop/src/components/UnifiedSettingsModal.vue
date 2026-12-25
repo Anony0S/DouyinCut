@@ -620,8 +620,9 @@ defineExpose({ requestClose })
 .unified-settings-modal.is-suspended > .modal-box.unified-settings-box {
   animation: none;
   opacity: 0;
-  transform: translateY(8px) scale(.978);
+  transform: translate3d(0, 8px, 0) scale(.978);
   pointer-events: none;
+  will-change: transform, opacity;
   transition: opacity 140ms ease-in, transform 140ms var(--overlay-ease);
 }
 
@@ -1004,8 +1005,7 @@ defineExpose({ requestClose })
   display: grid;
   place-items: center;
   padding: 20px;
-  background: color-mix(in oklab, var(--color-base-100) 72%, transparent);
-  backdrop-filter: blur(4px);
+  background: color-mix(in oklab, var(--color-base-100) 86%, transparent);
 }
 
 .usm-discard-card {

@@ -9,6 +9,7 @@ const props = defineProps<{
 }>()
 const slider = ref<HTMLElement>()
 let observer: ResizeObserver | undefined
+let resizeFrame = 0
 let previousRow: number | undefined
 
 function position(animate = false) {
@@ -36,7 +37,7 @@ function position(animate = false) {
       y += node.clientTop
     }
   }
-  const transform = `translate(${x}px, ${y}px)`
+  const transform = `translate3d(${x}px, ${y}px, 0)`
   const width = props.fullWidth ? '100%' : `${button.offsetWidth}px`
   const height = `${button.offsetHeight}px`
   const style = mark.style
@@ -48,11 +49,29 @@ function position(animate = false) {
   previousRow = y
 }
 
+function schedulePosition() {
+  if (typeof requestAnimationFrame !== 'function') {
+    position()
+    return
+  }
+  if (resizeFrame) return
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0
+    position()
+  })
+}
+
+function onTransitionEnd(event: TransitionEvent) {
+  if (event.propertyName === 'transform') {
+    slider.value?.classList.remove('is-sliding')
+  }
+}
+
 onMounted(() => {
   const group = slider.value?.parentElement
   if (!group) return
   position()
-  observer = new ResizeObserver(() => position())
+  observer = new ResizeObserver(schedulePosition)
   observer.observe(group)
   // Dynamic lists signal changes through layout instead of observing every row.
   if (props.layout === undefined) {
@@ -64,9 +83,15 @@ watch([() => props.selection, () => props.layout], ([selection], [previous]) => 
   // Only a change of selection should animate, never a layout update alone.
   position(selection !== previous)
 }, { flush: 'post' })
-onUnmounted(() => observer?.disconnect())
+onUnmounted(() => {
+  if (resizeFrame && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(resizeFrame)
+    resizeFrame = 0
+  }
+  observer?.disconnect()
+})
 </script>
 
 <template>
-  <span ref="slider" class="selection-slider" aria-hidden="true" />
+  <span ref="slider" class="selection-slider" aria-hidden="true" @transitionend="onTransitionEnd" />
 </template>

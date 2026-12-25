@@ -465,10 +465,19 @@ async function removeFolder(folder: PublishFolder) {
   inset: var(--titlebar-height) 0 0;
   display: flex;
   justify-content: flex-end;
-  background: var(--overlay-scrim);
+  background: transparent;
   z-index: 50;
 }
+.settings-shade::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--overlay-scrim);
+  pointer-events: none;
+}
 .settings-panel {
+  position: relative;
+  z-index: 1;
   width: min(495px, 100%);
   display: flex;
   flex-direction: column;
@@ -479,17 +488,20 @@ async function removeFolder(folder: PublishFolder) {
 @media (prefers-reduced-motion: no-preference) {
   .publish-drawer-enter-active { --drawer-time: 240ms; }
   .publish-drawer-leave-active { --drawer-time: 180ms; pointer-events: none; }
-  .publish-drawer-enter-active, .publish-drawer-leave-active {
-    transition: background-color var(--drawer-time) ease;
+  .publish-drawer-enter-active::before, .publish-drawer-leave-active::before {
+    will-change: opacity;
+    transition: opacity var(--drawer-time) ease;
   }
   .publish-drawer-enter-active .settings-panel {
+    will-change: transform;
     transition: transform var(--drawer-time) var(--overlay-ease);
   }
   .publish-drawer-leave-active .settings-panel {
+    will-change: transform;
     transition: transform var(--drawer-time) ease-in;
   }
-  .publish-drawer-enter-from, .publish-drawer-leave-to { background-color: transparent; }
-  .publish-drawer-enter-from .settings-panel, .publish-drawer-leave-to .settings-panel { transform: translateX(100%); }
+  .publish-drawer-enter-from::before, .publish-drawer-leave-to::before { opacity: 0; }
+  .publish-drawer-enter-from .settings-panel, .publish-drawer-leave-to .settings-panel { transform: translate3d(100%, 0, 0); }
 }
 .drawer-head { padding: 22px 22px 11px; border-bottom: 1px solid var(--sidebar-border); }
 .publish-tabs { margin-top: 16px; }

@@ -154,6 +154,7 @@ const rightPaneStyle = computed(() =>
     : {},
 )
 let observer: ResizeObserver | undefined
+let measureFrame = 0
 let pointer: number | null = null, startX = 0, startWidth = 0
 let handle: HTMLElement | null = null
 let mounted = false, adjusted = false
@@ -169,6 +170,17 @@ function syncRatioFromWidth() {
     ratio.value = next
     rememberedRatioByKey[props.storageKey] = next
   }
+}
+function scheduleMeasure() {
+  if (typeof requestAnimationFrame !== 'function') {
+    measure()
+    return
+  }
+  if (measureFrame) return
+  measureFrame = requestAnimationFrame(() => {
+    measureFrame = 0
+    measure()
+  })
 }
 function measure() {
   available.value = root.value?.clientWidth ?? 0
@@ -276,17 +288,21 @@ onMounted(() => {
   }
   measure()
   if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(measure)
+    observer = new ResizeObserver(scheduleMeasure)
     if (root.value) observer.observe(root.value)
   }
-  if (typeof window !== 'undefined') window.addEventListener('resize', measure)
+  if (typeof window !== 'undefined') window.addEventListener('resize', scheduleMeasure)
 })
 onUnmounted(() => {
   mounted = false
   cancelSplitAnim()
   finishDrag()
+  if (measureFrame && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(measureFrame)
+    measureFrame = 0
+  }
   observer?.disconnect()
-  if (typeof window !== 'undefined') window.removeEventListener('resize', measure)
+  if (typeof window !== 'undefined') window.removeEventListener('resize', scheduleMeasure)
 })
 </script>
 

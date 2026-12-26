@@ -18,6 +18,8 @@ import FinecutSessionCard from '../components/projects/FinecutSessionCard.vue'
 import ProjectTaskDock from '../components/projects/ProjectTaskDock.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import LiveIcon from '../components/live/LiveIcon.vue'
+import AppButton from '../components/ui/AppButton.vue'
+import AppBadge from '../components/ui/AppBadge.vue'
 
 const session = useSessionStore()
 const project = useProjectStore()
@@ -292,8 +294,8 @@ onUnmounted(() => {
 
 <template>
   <div class="projects-workspace" :class="{ 'has-pinned-dock': isPinnedEffective }">
-    <section class="card card-border bg-base-100 projects-panel">
-      <div class="card-body">
+    <section class="ui-panel projects-panel">
+      <div class="projects-panel-body">
         <div class="projects-header">
           <div class="projects-toolbar-top">
             <h1 class="page-title"><LiveIcon name="folder" />视频项目</h1>
@@ -305,7 +307,7 @@ onUnmounted(() => {
                   ref="searchInput"
                   v-model="projectSearch"
                   @keydown.esc="!$event.isComposing && clearSearch()"
-                  class="input input-sm"
+                  class="ui-input ui-input-sm"
                   aria-label="搜索视频、商品名称或直播间"
                   placeholder="搜索商品、视频或直播间"
                   maxlength="200"
@@ -320,29 +322,28 @@ onUnmounted(() => {
                   <LiveIcon name="close" />
                 </button>
               </div>
-              <button class="btn btn-sm btn-soft btn-primary" type="submit" :disabled="busy || projectLoading">搜索</button>
-              <button
-                type="button"
-                class="btn btn-sm projects-dock-toggle-btn"
+              <AppButton variant="soft" size="sm" type="submit" :disabled="busy || projectLoading">搜索</AppButton>
+              <AppButton
+                variant="secondary"
+                size="sm"
+                class="projects-dock-toggle-btn"
+                :active="isPinnedEffective || dockDrawerOpen"
                 :aria-expanded="isPinnedEffective || dockDrawerOpen"
                 @click="toggleTaskDockButton"
               >
                 <LiveIcon :name="isPinnedEffective ? 'pin' : 'clock'" />
                 <span>{{ isPinnedEffective ? '已固定任务栏' : '任务流水' }}</span>
-                <span
-                  v-if="activeJobs > 0"
-                  class="badge badge-info badge-xs"
-                >{{ activeJobs }}</span>
-              </button>
-              <button
-                class="btn btn-sm btn-primary"
-                type="button"
+                <AppBadge v-if="activeJobs > 0" tone="info" size="xs" pill>{{ activeJobs }}</AppBadge>
+              </AppButton>
+              <AppButton
+                variant="primary"
+                size="sm"
                 :disabled="importDisabled"
                 @click="chooseNewVideo"
               >
                 <LiveIcon name="plus" />
                 {{ pendingImportId ? '正在导入…' : '新建视频项目' }}
-              </button>
+              </AppButton>
             </form>
           </div>
 
@@ -365,14 +366,14 @@ onUnmounted(() => {
               </button>
             </div>
             <div class="projects-filter-end">
-              <button v-if="hasFilters" class="btn btn-ghost btn-xs" @click="resetFilters">
+              <AppButton v-if="hasFilters" variant="ghost" size="xs" @click="resetFilters">
                 <LiveIcon name="close" />清除筛选
-              </button>
+              </AppButton>
               <div class="projects-sort-toggle" role="group" aria-label="项目类型筛选">
                 <SelectionSlider :selection="projectKind" />
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="projects-segment-btn"
                   :aria-pressed="projectKind === 'all'"
                   @click="selectKind('all')"
                 >
@@ -380,7 +381,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="projects-segment-btn"
                   :aria-pressed="projectKind === 'roughcut'"
                   @click="selectKind('roughcut')"
                 >
@@ -388,7 +389,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="projects-segment-btn"
                   :aria-pressed="projectKind === 'finecut'"
                   @click="selectKind('finecut')"
                 >
@@ -399,7 +400,7 @@ onUnmounted(() => {
                 <SelectionSlider :selection="projectSort" />
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="projects-segment-btn"
                   :aria-pressed="projectSort === 'created'"
                   title="按项目添加时间倒序（最新添加在前）"
                   @click="selectSort('created')"
@@ -408,7 +409,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="projects-segment-btn"
                   :aria-pressed="projectSort === 'updated'"
                   title="按最近活动时间倒序（最近更新在前）"
                   @click="selectSort('updated')"
@@ -432,12 +433,12 @@ onUnmounted(() => {
           role="status"
         >
           <div class="system-strip-main">
-            <span
-              class="badge badge-sm"
-              :class="primaryLiveClipJob.state === 'failed' ? 'badge-error' : primaryLiveClipJob.state === 'paused' ? 'badge-warning' : 'badge-info'"
+            <AppBadge
+              :tone="primaryLiveClipJob.state === 'failed' ? 'error' : primaryLiveClipJob.state === 'paused' ? 'warning' : 'info'"
+              size="sm"
             >
               直播切分
-            </span>
+            </AppBadge>
             <strong class="system-strip-title" :title="primaryLiveClipJob.display_title || '商品片段切分任务'">
               {{ primaryLiveClipJob.display_title || '商品片段切分任务' }}
             </strong>
@@ -449,38 +450,38 @@ onUnmounted(() => {
           <div class="system-strip-controls">
             <div v-if="['queued', 'running', 'pause_requested'].includes(primaryLiveClipJob.state)" class="system-strip-progress">
               <span>{{ progressPercent(primaryLiveClipJob.progress) }}%</span>
-              <progress class="progress progress-primary" :value="progressPercent(primaryLiveClipJob.progress)" max="100"></progress>
+              <progress class="ui-progress" :value="progressPercent(primaryLiveClipJob.progress)" max="100"></progress>
             </div>
-            <button
+            <AppButton
               v-if="['queued', 'running'].includes(primaryLiveClipJob.state)"
-              type="button"
-              class="btn btn-xs"
+              variant="secondary"
+              size="xs"
               :disabled="busy"
               @click="handleControlJob(primaryLiveClipJob, 'pause')"
-            >暂停</button>
-            <button
+            >暂停</AppButton>
+            <AppButton
               v-else-if="primaryLiveClipJob.state === 'paused'"
-              type="button"
-              class="btn btn-xs btn-soft btn-primary"
+              variant="soft"
+              size="xs"
               :disabled="busy"
               @click="handleControlJob(primaryLiveClipJob, 'resume')"
-            >恢复</button>
-            <button
+            >恢复</AppButton>
+            <AppButton
               v-else-if="primaryLiveClipJob.state === 'failed'"
-              type="button"
-              class="btn btn-xs btn-primary"
+              variant="primary"
+              size="xs"
               :disabled="busy"
               @click="handleControlJob(primaryLiveClipJob, 'retry')"
-            >重试</button>
-            <button type="button" class="btn btn-xs btn-soft btn-primary" @click="openLiveClipTasks">
+            >重试</AppButton>
+            <AppButton variant="soft" size="xs" @click="openLiveClipTasks">
               查看全部
-            </button>
+            </AppButton>
           </div>
         </div>
 
-        <div v-if="projectError" class="alert alert-soft alert-error project-load-error" role="alert">
+        <div v-if="projectError" class="ui-alert ui-alert-error project-load-error" role="alert">
           <span>{{ projectError }}</span>
-          <button class="btn btn-sm" type="button" :disabled="projectLoading" @click="retryProjects">重试</button>
+          <AppButton variant="secondary" size="sm" :disabled="projectLoading" @click="retryProjects">重试</AppButton>
         </div>
 
         <div class="project-grid-scroll" :aria-busy="projectLoading">
@@ -493,13 +494,13 @@ onUnmounted(() => {
             <article
               v-for="imp in visiblePendingImports"
               :key="imp.id"
-              class="project-card is-importing"
+              class="ui-card project-card is-importing"
               :class="{ 'is-failed': imp.state === 'failed', 'is-paused': imp.state === 'paused' }"
             >
               <div class="project-card-top">
                 <div class="project-card-thumb is-import-thumb">
                   <span class="project-card-thumb-fallback" aria-hidden="true">
-                    <span v-if="['queued', 'running'].includes(imp.state)" class="loading loading-spinner loading-sm text-primary"></span>
+                    <span v-if="['queued', 'running'].includes(imp.state)" class="ui-spinner ui-spinner-sm"></span>
                     <LiveIcon v-else name="upload" />
                   </span>
                   <span class="project-card-thumb-tag">{{ imp.state === 'failed' ? '导入失败' : '导入中' }}</span>
@@ -511,12 +512,13 @@ onUnmounted(() => {
                     <h3 class="project-card-title" :title="imp.product_name || imp.filename || '正在导入视频'">
                       {{ imp.product_name || imp.filename || '正在导入视频' }}
                     </h3>
-                    <span
-                      class="badge badge-sm project-card-status"
-                      :class="imp.state === 'failed' ? 'badge-error' : imp.state === 'paused' ? 'badge-warning' : 'badge-info'"
+                    <AppBadge
+                      class="project-card-status"
+                      :tone="imp.state === 'failed' ? 'error' : imp.state === 'paused' ? 'warning' : 'info'"
+                      size="sm"
                     >
                       {{ stateLabels[imp.state] || imp.state }}
-                    </span>
+                    </AppBadge>
                   </div>
                   <div class="project-card-filename" :title="imp.filename">{{ imp.filename || `任务 ${imp.id.slice(-8)}` }}</div>
                   <div class="project-card-metrics">
@@ -527,7 +529,7 @@ onUnmounted(() => {
               </div>
 
               <div
-                class="project-task-slot"
+                class="ui-surface-subtle project-task-slot"
                 :class="{
                   'slot-running': ['queued', 'running', 'pause_requested', 'cancel_requested'].includes(imp.state),
                   'slot-paused': imp.state === 'paused',
@@ -541,7 +543,7 @@ onUnmounted(() => {
                       <span class="task-slot-kind">{{ kindLabels[imp.kind] || imp.kind }}失败</span>
                     </span>
                     <div class="task-slot-ctrls">
-                      <button type="button" class="btn btn-xs btn-primary" :disabled="busy" @click="handleControlJob(imp, 'retry')">重试</button>
+                      <AppButton variant="primary" size="xs" :disabled="busy" @click="handleControlJob(imp, 'retry')">重试</AppButton>
                     </div>
                   </div>
                   <p class="task-slot-error-text" :title="imp.error || '导入失败'">{{ imp.error || '视频导入失败' }}</p>
@@ -555,17 +557,17 @@ onUnmounted(() => {
                     <span class="task-slot-pct" :class="{ 'is-warning': imp.state === 'paused' }">{{ progressPercent(imp.progress) }}%</span>
                   </div>
                   <progress
-                    class="progress project-slot-progress"
-                    :class="imp.state === 'paused' ? 'progress-warning' : 'progress-primary'"
+                    class="ui-progress project-slot-progress"
+                    :class="{ 'ui-progress-warning': imp.state === 'paused' }"
                     :value="progressPercent(imp.progress)"
                     max="100"
                   ></progress>
                   <div class="task-slot-sub">
                     <span>{{ imp.state === 'paused' ? '导入已暂停' : '完成后自动建档' }}</span>
                     <div class="task-slot-ctrls">
-                      <button v-if="['queued', 'running'].includes(imp.state)" type="button" class="btn btn-xs" :disabled="busy" @click="handleControlJob(imp, 'pause')">暂停</button>
-                      <button v-if="imp.state === 'paused'" type="button" class="btn btn-xs btn-soft btn-primary" :disabled="busy" @click="handleControlJob(imp, 'resume')">恢复</button>
-                      <button v-if="['queued', 'running', 'paused', 'pause_requested'].includes(imp.state)" type="button" class="btn btn-ghost btn-xs" :disabled="busy" @click="handleControlJob(imp, 'cancel')">取消</button>
+                      <AppButton v-if="['queued', 'running'].includes(imp.state)" variant="secondary" size="xs" :disabled="busy" @click="handleControlJob(imp, 'pause')">暂停</AppButton>
+                      <AppButton v-if="imp.state === 'paused'" variant="soft" size="xs" :disabled="busy" @click="handleControlJob(imp, 'resume')">恢复</AppButton>
+                      <AppButton v-if="['queued', 'running', 'paused', 'pause_requested'].includes(imp.state)" variant="ghost" size="xs" :disabled="busy" @click="handleControlJob(imp, 'cancel')">取消</AppButton>
                     </div>
                   </div>
                 </template>
@@ -576,7 +578,7 @@ onUnmounted(() => {
                   <time :datetime="new Date(imp.created * 1000).toISOString()">{{ updatedTime(imp.created) }}</time>
                 </div>
                 <div class="project-card-foot-actions">
-                  <button type="button" class="btn btn-xs" disabled>等待导入完成</button>
+                  <AppButton variant="secondary" size="xs" disabled>等待导入完成</AppButton>
                 </div>
               </div>
             </article>
@@ -611,7 +613,7 @@ onUnmounted(() => {
           </div>
 
           <div v-else class="project-empty-state">
-            <span v-if="projectLoading" class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
+            <span v-if="projectLoading" class="ui-spinner ui-spinner-md" aria-hidden="true"></span>
             <span v-if="projectLoading" role="status">正在加载视频项目…</span>
             <template v-else-if="!projectError">
               <span class="workspace-empty-icon" aria-hidden="true">
@@ -620,18 +622,18 @@ onUnmounted(() => {
               <template v-if="hasFilters">
                 <strong>没有符合条件的视频项目</strong>
                 <span>换个关键词，或清除筛选查看全部项目。</span>
-                <button class="btn btn-sm project-reset" @click="resetFilters">清除筛选</button>
+                <AppButton variant="secondary" size="sm" class="project-reset" @click="resetFilters">清除筛选</AppButton>
               </template>
               <template v-else>
                 <strong>创建第一个视频项目</strong>
                 <span>导入本地视频，或从直播监控中选择商品片段进行粗剪。</span>
                 <div class="project-empty-actions">
-                  <button class="btn btn-primary" :disabled="importDisabled" @click="chooseNewVideo">
+                  <AppButton variant="primary" size="md" :disabled="importDisabled" @click="chooseNewVideo">
                     <LiveIcon name="upload" />{{ pendingImportId ? '正在导入…' : '导入本地视频' }}
-                  </button>
-                  <button class="btn" @click="workspace.go('live-monitoring')">
+                  </AppButton>
+                  <AppButton variant="secondary" size="md" @click="workspace.go('live-monitoring')">
                     <LiveIcon name="radio" />前往直播监控
-                  </button>
+                  </AppButton>
                 </div>
               </template>
             </template>
@@ -640,10 +642,10 @@ onUnmounted(() => {
 
         <div v-if="projectKind !== 'finecut' && (projectPage.total || projectPage.pages > 1)" class="project-pagination">
           <span>共 {{ projectPage.total }} 个项目 · 每页 {{ PROJECT_PAGE_SIZE }} 条</span>
-          <div class="join">
-            <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</button>
-            <button class="btn btn-sm btn-active join-item" aria-current="page" disabled>第 {{ projectPage.page }} / {{ projectPage.pages }} 页</button>
-            <button class="btn btn-sm join-item" :disabled="busy || projectLoading || projectPage.page >= projectPage.pages" @click="changeProjectPage(projectPage.page + 1)">下一页</button>
+          <div class="ui-btn-group">
+            <AppButton variant="secondary" size="sm" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</AppButton>
+            <AppButton variant="secondary" size="sm" class="is-current" aria-current="page" disabled>第 {{ projectPage.page }} / {{ projectPage.pages }} 页</AppButton>
+            <AppButton variant="secondary" size="sm" :disabled="busy || projectLoading || projectPage.page >= projectPage.pages" @click="changeProjectPage(projectPage.page + 1)">下一页</AppButton>
           </div>
         </div>
       </div>

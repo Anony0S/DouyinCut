@@ -77,7 +77,7 @@ async function verifyLogin() {
     assert.equal(tab.props['aria-selected'], true, 'Deep link selects the product platform tab')
     assert.ok(button(mounted.root, '点击登录'))
     await click(button(mounted.root, '点击登录'))
-    assert.ok(all(body, el => el.type === 'dialog')[0].open)
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 1)
     input(body, '-mobile', '13800000000'); input(body, '-code', '123456')
     const agreement = all(body, el => el.type === 'input' && el.props.type === 'checkbox')[0]
     assert.equal(button(body, '获取验证码').props.disabled, true)
@@ -96,7 +96,7 @@ async function verifyLogin() {
     pendingLogin.resolve(loggedIn); await inFlight; await settle()
     assert.ok(text(mounted.root).includes('138****0000'))
     assert.ok(text(mounted.root).includes('店铺 A'))
-    assert.equal(all(body, el => el.type === 'dialog').length, 0, 'Successful login closes the modal')
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 0, 'Successful login closes the modal')
     assert.ok(mounted.session.message.includes('登录成功'))
   } finally { mounted.app.unmount() }
 }
@@ -123,7 +123,7 @@ async function verifyLectureButton() {
     assert.equal(requests.at(-1).body.keyword, '完整商品名称')
     assert.equal(requests.at(-1).body.monitor_id, 'monitor')
     await click(button(body, '关闭商品查询'))
-    assert.equal(all(body, el => el.type === 'dialog').length, 0)
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 0)
   } finally { mounted.app.unmount() }
 }
 
@@ -159,25 +159,25 @@ async function verifyDaduoduoControls() {
   try {
     await click(button(mounted.root, '直播间 B设置'))
     await click(button(body, '绑定平台'))
-    const [dialog] = all(body, el => el.type === 'dialog')
-    assert.ok(dialog.open)
-    assert.ok(text(dialog).includes('直播间 B'))
-    const [select] = all(dialog, el => el.type === 'select')
+    const dialog = () => all(body, el => el.props.role === 'dialog')[0]
+    assert.ok(dialog())
+    assert.ok(text(dialog()).includes('直播间 B'))
+    const [select] = all(dialog(), el => el.type === 'select')
     select.props.onChange({ target: { value: 'daduoduo' } }); await settle()
-    assert.ok(button(dialog, '保存绑定').props.disabled)
-    const fields = all(dialog, el => el.type === 'input')
+    assert.ok(button(dialog(), '保存绑定').props.disabled)
+    const fields = all(dialog(), el => el.type === 'input')
     assert.equal(fields.length, 1)
     fields[0].props['onUpdate:modelValue']('test-ip')
     await settle()
-    assert.ok(!button(dialog, '保存绑定').props.disabled)
-    const [form] = all(dialog, el => el.type === 'form')
+    assert.ok(!button(dialog(), '保存绑定').props.disabled)
+    const [form] = all(dialog(), el => el.type === 'form')
     await form.props.onSubmit({ currentTarget: { checkValidity: () => false, elements: [] }, preventDefault() {} }); await settle()
     assert.equal(saved, 0)
-    assert.ok(dialog.open)
+    assert.ok(dialog())
     await form.props.onSubmit({ currentTarget: { checkValidity: () => true }, preventDefault() {} }); await settle()
     assert.deepEqual(calls.find(call => call.url.endsWith('/monitor-b/product-platform')).body,
       { binding: { platform: 'daduoduo', ip_id: 'test-ip' } })
-    assert.equal(dialog.open, false)
+    assert.equal(dialog(), undefined)
     assert.equal(saved, 1)
   } finally { mounted.app.unmount() }
 
@@ -326,7 +326,7 @@ async function verifyXingdongli() {
   try {
     assert.ok(button(mounted.root, '点击登录'))
     await click(button(mounted.root, '点击登录'))
-    assert.ok(all(body, el => el.type === 'dialog')[0].open)
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 1)
     assert.equal(button(body, '获取验证码').props.disabled, true)
     input(body, '-mobile', '13800001234')
     input(body, '-code', '337429')
@@ -345,7 +345,7 @@ async function verifyXingdongli() {
     assert.equal(calls.filter(call => call.url.endsWith('/xingdongli/login')).length, loginBefore + 1, 'Duplicate Xingdongli login submits are ignored')
     pendingLogin.resolve(account); await inFlight; await settle()
     assert.ok(text(mounted.root).includes('签约达人 A'))
-    assert.equal(all(body, el => el.type === 'dialog').length, 0, 'Successful Xingdongli login closes the modal')
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 0, 'Successful Xingdongli login closes the modal')
     assert.deepEqual(calls.findLast(call => call.url.endsWith('/xingdongli/login')).body, { mobile: '13800001234', sms_code: '337429' })
     assert.ok(button(mounted.root, '重新登录'))
     assert.ok(button(mounted.root, '刷新账号和达人'))
@@ -365,7 +365,7 @@ async function verifyXingdongli() {
   try {
     await click(button(mounted.root, '星动力直播间设置'))
     await click(button(body, '绑定平台'))
-    const [dialog] = all(body, el => el.type === 'dialog')
+    const [dialog] = all(body, el => el.props.role === 'dialog')
     const [platform] = all(dialog, el => el.type === 'select')
     platform.props.onChange({ target: { value: 'xingdongli' } }); await settle()
     const [, scope] = all(dialog, el => el.type === 'select')
@@ -403,7 +403,7 @@ async function verifyXingdongli() {
     await click(pin)
     assert.equal(pin.props['aria-pressed'], true)
     assert.deepEqual(pinRequests, [undefined, false, true])
-    assert.equal(all(body, el => el.type === 'dialog').length, 0)
+    assert.equal(all(body, el => el.props.role === 'dialog').length, 0)
     assert.equal(all(root, el => el.type === 'select').length, 0)
     const [list] = all(root, el => el.props['aria-label'] === '商品列表')
     const cards = all(list, el => el.type === 'article')

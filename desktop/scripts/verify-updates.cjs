@@ -39,7 +39,7 @@ global.window = Object.assign(new EventTarget(), {
   innerWidth: 1440, innerHeight: 810,
   setTimeout: setTimer, clearTimeout: clearTimer,
   matchMedia(query) {
-    assert.equal(query, '(max-width: 1100px)')
+    assert.equal(query, '(max-width: 1480px)')
     return sidebarViewport
   },
 })
@@ -171,6 +171,20 @@ async function verifyExitCoordination() {
     './components/ActivityIsland.vue': { default: empty },
     './components/UnifiedSettingsModal.vue': { default: empty },
     './components/finecut/FinecutSkillsManagerModal.vue': { default: empty },
+    './components/ui/AppModal.vue': {
+      default: {
+        props: ['open', 'title', 'description'],
+        render() {
+          if (!this.open) return null
+          return vue.h('section', { role: 'dialog' }, [
+            this.title ? vue.h('h2', this.title) : null,
+            this.description ? vue.h('p', this.description) : null,
+            this.$slots.default?.(),
+            this.$slots.footer?.(),
+          ])
+        },
+      },
+    },
     './views/WorkspaceView.vue': { default: empty },
     './views/FinecutView.vue': { default: empty },
     './appearance': { activityPreferences: vue.ref({ enabled: true }), appearanceReady: vue.ref(true) },
@@ -218,7 +232,7 @@ async function verifyExitCoordination() {
   const expanded = () => sidebarToggle().props['aria-expanded']
   const instant = () => all(mounted.root, el => el.props.class?.includes('sidebar-instant')).length > 0
   const resize = async width => {
-    const matches = width <= 1100
+    const matches = width <= 1480
     window.innerWidth = width
     if (matches !== sidebarViewport.matches) {
       sidebarViewport.matches = matches
@@ -241,7 +255,7 @@ async function verifyExitCoordination() {
   }
   await resize(950)
   assert.equal(expanded(), true, 'A transient narrow size must not start closing the sidebar')
-  await resize(1440)
+  await resize(1600)
   assert.equal(timers.size, 0)
   await resize(0)
   assert.equal(timers.size, 0, 'Ignore zero size even before the hidden event')
@@ -249,7 +263,7 @@ async function verifyExitCoordination() {
   await resize(960)
   assert.equal(expanded(), true)
   await setHidden(false)
-  await resize(1440)
+  await resize(1600)
   await settleSize()
   assert.equal(expanded(), true, 'Minimize and restore stays expanded')
 
@@ -258,7 +272,7 @@ async function verifyExitCoordination() {
   window.dispatchEvent(new Event('douyincut-window-restored'))
   await settleSize()
   assert.equal(expanded(), true, 'Do not collapse during the first native restore stage')
-  await resize(1440)
+  await resize(1600)
   await settleSize()
   assert.equal(expanded(), true)
 
@@ -267,20 +281,20 @@ async function verifyExitCoordination() {
   await setHidden(true)
   await resize(900)
   await setHidden(false)
-  await resize(1440)
+  await resize(1600)
   await settleSize()
   assert.equal(expanded(), false, 'Restoring from tray preserves manual collapse')
 
   await setHidden(true)
-  await resize(1100)
+  await resize(1480)
   await setHidden(false)
   await settleSize()
   assert.equal(instant(), true, 'Restore to a different breakpoint without a slide')
-  await resize(1101)
+  await resize(1481)
   await settleSize()
   assert.equal(expanded(), true)
   assert.equal(instant(), false, 'Normal breakpoint changes still animate')
-  await resize(1100)
+  await resize(1480)
   await settleSize()
   assert.equal(expanded(), false)
   sidebarToggle().props.onClick(); await settle()
@@ -288,7 +302,7 @@ async function verifyExitCoordination() {
   await resize(1024)
   await settleSize()
   assert.equal(expanded(), true, 'Manual expansion survives narrow viewport restoration')
-  await resize(1440)
+  await resize(1600)
   await settleSize()
   // WebView2 can remain visible and nonzero for longer than the debounce while minimized.
   sidebarToggle().props.onClick(); await settle()
@@ -302,7 +316,7 @@ async function verifyExitCoordination() {
     await settleSize()
     assert.equal(expanded(), false)
     sizeMatches = true
-    await resize(1440)
+    await resize(1600)
     await settleSize()
     assert.equal(expanded(), false, 'Restore preserves the manual collapse after a long intermediate size')
     assert.equal(instant(), true)
@@ -312,7 +326,7 @@ async function verifyExitCoordination() {
   window.dispatchEvent(new Event('douyincut-window-restored'))
   await settleSize()
   assert.equal(expanded(), false)
-  await resize(1440)
+  await resize(1600)
   await settleSize()
   assert.equal(expanded(), false, 'A two-stage native restore cannot expand a manually collapsed sidebar')
 
@@ -324,7 +338,7 @@ async function verifyExitCoordination() {
   pendingSize.resolve(true)
   await settle()
   sizeMatches = true
-  await resize(1440)
+  await resize(1600)
   window.dispatchEvent(new Event('focus'))
   await settleSize()
   assert.equal(expanded(), false, 'Stale native result cannot change the last accepted width')

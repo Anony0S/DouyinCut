@@ -15,6 +15,8 @@ import { getCachedWorkspaceLayout, preloadWorkspaceLayout, workspaceLayoutApi } 
 import { projectsApi } from '../services/projects'
 import { writeClipboard } from '../clipboard'
 import type { CloudConfig, VideoProject } from '../api'
+import { provideOverlayPortal, useOverlayEntry } from '../composables/useOverlayStack'
+import AppModal from '../components/ui/AppModal.vue'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import SelectionSlider from '../components/SelectionSlider.vue'
 import WorkspaceSplit from '../components/WorkspaceSplit.vue'
@@ -134,6 +136,7 @@ watch(() => session.settingsModalOpen, (open, wasOpen) => {
 const detail = ref<Detail | null>(null)
 const recentSessions = ref<Session[]>([])
 const recentPopoverOpen = ref(false)
+const recentTrigger = ref<HTMLButtonElement | null>(null)
 const recentCardRef = ref<HTMLElement | null>(null)
 
 function toggleRecentPopover() {
@@ -252,10 +255,12 @@ const settingsState = ref<FinecutSettings>({
   export_dir: '',
 })
 const exporting = ref(false)
+const overlayPortal = provideOverlayPortal()
 const exportModalOpen = ref(false)
 const exportTitleDraft = ref('')
 const exportDirDraft = ref('')
 const exportPickingDir = ref(false)
+const exportBusy = computed(() => exporting.value || exportPickingDir.value)
 const libraryTracks = ref<LibraryTrack[]>([])
 const libraryScannedDir = ref('')
 const libraryScanning = ref(false)
@@ -1123,10 +1128,10 @@ function formatTime(epoch: number) {
 }
 
 function stateBadgeClass(state: string) {
-  if (state === 'succeeded' || state === 'completed') return 'badge-success'
-  if (state === 'failed') return 'badge-error'
-  if (state === 'paused' || state === 'cancelled' || state === 'needs_confirmation') return 'badge-warning'
-  return 'badge-primary'
+  if (state === 'succeeded' || state === 'completed') return 'ui-badge-success'
+  if (state === 'failed') return 'ui-badge-error'
+  if (state === 'paused' || state === 'cancelled' || state === 'needs_confirmation') return 'ui-badge-warning'
+  return 'ui-badge-accent'
 }
 
 function openCloudFinecutSettings() {
@@ -2035,13 +2040,13 @@ function openExportModal() {
 }
 
 function closeExportModal() {
-  if (exporting.value) return
+  if (exportBusy.value) return
   exportModalOpen.value = false
 }
 
 async function pickExportDirForModal() {
   const invoke = desktopInvoke()
-  if (!invoke || exportPickingDir.value || exporting.value) return
+  if (!invoke || exportBusy.value) return
   exportPickingDir.value = true
   try {
     const initialDir = exportDirDraft.value.trim()
@@ -2057,7 +2062,7 @@ async function pickExportDirForModal() {
 }
 
 async function submitExportModal() {
-  if (!current.value || exporting.value) return
+  if (!current.value || exportBusy.value) return
   const title = exportTitleDraft.value.trim()
   const dir = exportDirDraft.value.trim()
   if (!title) return session.report('请填写导出标题')
@@ -2082,29 +2087,6 @@ async function submitExportModal() {
     session.report(cause)
   } finally {
     exporting.value = false
-  }
-}
-
-function onGlobalKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  if (exportModalOpen.value && !exporting.value) {
-    exportModalOpen.value = false
-    return
-  }
-  if (revisionMusicOpen.value) {
-    revisionMusicOpen.value = false
-    return
-  }
-  if (recentPopoverOpen.value) {
-    closeRecentPopover()
-    return
-  }
-  if (pending.value) return closeDialog()
-  if (confirming.value) return closeConfirmModal()
-  if (handing.value) return closeHandoff()
-  if (unlockJob.value) {
-    unlockJob.value = null
-    return
   }
 }
 
@@ -2277,14 +2259,54 @@ watch(
   },
 )
 
+// The detail pane keeps its player mounted and becomes a drawer only on narrow screens.
+const drawerQuery = window.matchMedia?.('(max-width: 900px)')
+const narrow = ref(false)
+function syncDrawerMode() {
+  narrow.value = !!drawerQuery?.matches
+}
+
+// Resizing while a dialog is open must not put the drawer above it in the Escape stack.
+const drawerActive = computed(() =>
+  props.active && narrow.value && isSplit.value &&
+  !session.settingsModalOpen && !session.skillsManagerOpen && !exportModalOpen.value &&
+  pending.value?.music !== 'import' && !handing.value && !confirming.value && !unlockJob.value,
+)
+useOverlayEntry(drawerActive, {
+  kind: 'drawer',
+  restoreFocus: false,
+  onEscape: collapseDetailPanel,
+})
+
+useOverlayEntry(() => props.active && revisionMusicOpen.value, {
+  kind: 'popover',
+  container: () => revisionMusicPopoverRef.value,
+  restoreFocus: false,
+  onEscape() {
+    revisionMusicOpen.value = false
+    revisionMusicChipRef.value?.focus()
+  },
+})
+
+useOverlayEntry(() => props.active && recentPopoverOpen.value, {
+  kind: 'popover',
+  container: () => recentCardRef.value,
+  restoreFocus: false,
+  onEscape() {
+    closeRecentPopover()
+    recentTrigger.value?.focus()
+  },
+})
+
 let listenersAttached = false
 
 function attachWindowListeners() {
   if (listenersAttached) return
   listenersAttached = true
+  syncDrawerMode()
+  drawerQuery?.addEventListener('change', syncDrawerMode)
   window.addEventListener('dragover', preventFileNavigation)
   window.addEventListener('drop', preventFileNavigation)
-  window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('pointerdown', onRevisionMusicPointerDown, true)
   window.addEventListener('pointerdown', onRecentPointerDown, true)
   window.addEventListener('resize', onRevisionMusicViewportChange)
@@ -2295,9 +2317,9 @@ function attachWindowListeners() {
 function detachWindowListeners() {
   if (!listenersAttached) return
   listenersAttached = false
+  drawerQuery?.removeEventListener('change', syncDrawerMode)
   window.removeEventListener('dragover', preventFileNavigation)
   window.removeEventListener('drop', preventFileNavigation)
-  window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('pointerdown', onRevisionMusicPointerDown, true)
   window.removeEventListener('pointerdown', onRecentPointerDown, true)
   window.removeEventListener('resize', onRevisionMusicViewportChange)
@@ -2420,7 +2442,7 @@ onUnmounted(() => {
   >
     <template #left>
     <section
-      class="fc-column fc-card fc-left"
+      class="fc-column ui-panel fc-left"
       aria-label="精剪助手"
       :class="{ 'is-dragging': dragging, 'is-single': !isSplit }"
       @dragover.prevent="dragging = !busy && !revising"
@@ -2437,7 +2459,7 @@ onUnmounted(() => {
         <div v-if="stageMode !== 'empty'" class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            class="btn btn-sm fc-header-btn"
+            class="ui-btn ui-btn-secondary ui-btn-sm"
             :disabled="!!importing || submitting"
             @click="startNewSession"
           >
@@ -2475,7 +2497,7 @@ onUnmounted(() => {
         <button
           v-if="!isSplit && stageMode === 'review'"
           type="button"
-          class="fc-expand-pill ml-auto shrink-0"
+          class="ui-btn ui-btn-soft ui-btn-sm ml-auto"
           @click="openDetailPanel"
         >
           <LiveIcon name="expand" /><span>展开作品</span>
@@ -2530,6 +2552,7 @@ onUnmounted(() => {
           <div class="fc-recent-head" @click="toggleRecentPopover()">
             <button
               type="button"
+              ref="recentTrigger"
               class="fc-recent-title-btn"
               :aria-expanded="recentPopoverOpen"
               @click.stop="toggleRecentPopover()"
@@ -2655,10 +2678,10 @@ onUnmounted(() => {
                         <small class="fc-version-desc">{{ ver.cut.changes || ver.cut.title }}</small>
                       </span>
                       <span class="fc-version-foot">
-                        <span v-if="versionManualConfirmed(ver)" class="badge badge-xs badge-success badge-soft">已人工核实</span>
-                        <span v-else-if="versionNeedsManualConfirm(ver)" class="badge badge-xs badge-warning badge-soft">待人工核实</span>
-                        <span v-else-if="versionEvidenceInvalid(ver)" class="badge badge-xs badge-ghost">需生成新版</span>
-                        <span v-if="!isSplit" class="badge badge-xs badge-primary badge-soft">查看成片</span>
+                        <span v-if="versionManualConfirmed(ver)" class="ui-badge ui-badge-success ui-badge-xs">已人工核实</span>
+                        <span v-else-if="versionNeedsManualConfirm(ver)" class="ui-badge ui-badge-warning ui-badge-xs">待人工核实</span>
+                        <span v-else-if="versionEvidenceInvalid(ver)" class="ui-badge ui-badge-neutral ui-badge-xs">需生成新版</span>
+                        <span v-if="!isSplit" class="ui-badge ui-badge-accent ui-badge-xs">查看成片</span>
                         <span v-else-if="current.id === ver.id" class="fc-version-state">当前预览</span>
                         <span v-else class="fc-version-state">切换查看</span>
                       </span>
@@ -2666,14 +2689,14 @@ onUnmounted(() => {
                   </button>
                   <div
                     v-if="versionNeedsManualConfirm(ver)"
-                    class="fc-notice is-warning flex items-center justify-between gap-2 mt-2"
+                    class="ui-alert ui-alert-warning mt-2"
                   >
                     <span class="min-w-0">
                       <strong>本机核验待确认：</strong>{{ versionConfirmReason(ver) }}
                     </span>
                     <button
                       type="button"
-                      class="btn btn-xs btn-warning shrink-0"
+                      class="ui-btn ui-btn-soft ui-btn-xs shrink-0"
                       :disabled="confirmingBusy"
                       @click="openConfirmModal(ver)"
                     >
@@ -2682,9 +2705,9 @@ onUnmounted(() => {
                   </div>
                   <div
                     v-else-if="versionEvidenceInvalid(ver)"
-                    class="fc-notice mt-2"
+                    class="ui-alert ui-alert-info mt-2"
                   >
-                    <strong>历史核验记录已失效：</strong>该版本需基于当前规则重新生成新版本后方可确认或交给发布助手；仍可预览、在下方提出修改生成新版，或在文件完整时导出。
+                    <span><strong>历史核验记录已失效：</strong>该版本需基于当前规则重新生成新版本后方可确认或交给发布助手；仍可预览、在下方提出修改生成新版，或在文件完整时导出。</span>
                   </div>
                 </div>
               </div>
@@ -2790,7 +2813,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-1">
               <button
                 type="button"
-                class="btn btn-xs btn-ghost"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
                 :disabled="busy || brief.sources.length >= 8"
                 @click="filePicker?.click()"
               >
@@ -2816,7 +2839,7 @@ onUnmounted(() => {
                 />
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5">
-                    <span class="badge badge-xs shrink-0" :class="idx ? 'badge-ghost' : 'badge-primary badge-soft'">
+                    <span class="ui-badge ui-badge-xs shrink-0" :class="idx ? 'ui-badge-neutral' : 'ui-badge-accent'">
                       {{ idx ? `补充 ${idx}` : '主视频' }}
                     </span>
                     <span class="truncate font-medium" :title="sourceName(src.id)">{{ sourceName(src.id) }}</span>
@@ -2829,7 +2852,7 @@ onUnmounted(() => {
                 </div>
                 <button
                   type="button"
-                  class="btn btn-xs btn-soft btn-primary shrink-0"
+                  class="ui-btn ui-btn-soft ui-btn-xs shrink-0"
                   :disabled="!sourceAvailable(src.id)"
                   @click.stop="openSourceTrim(idx)"
                 >
@@ -2838,7 +2861,7 @@ onUnmounted(() => {
                 <button
                   v-if="idx || !sessionLocked"
                   type="button"
-                  class="btn btn-ghost btn-xs btn-square shrink-0"
+                  class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon shrink-0"
                   :disabled="busy"
                   :aria-label="'移除' + sourceName(src.id)"
                   @click.stop="removeSource(idx)"
@@ -2851,12 +2874,12 @@ onUnmounted(() => {
                 原文件不可用，请恢复原件
               </div>
               <template v-else-if="checks[scopeKey(src)]">
-                <div v-if="checks[scopeKey(src)].boundary != null" class="fc-notice is-warning flex items-center justify-between gap-2">
+                <div v-if="checks[scopeKey(src)].boundary != null" class="ui-alert ui-alert-warning">
                   <span>{{ formatSec(checks[scopeKey(src)].boundary!) }}s 附近提及换款词（仅供参考，可直接开剪）</span>
                   <button
                     v-if="checks[scopeKey(src)].boundary! >= src.start + 300"
                     type="button"
-                    class="btn btn-xs btn-warning btn-soft shrink-0"
+                    class="ui-btn ui-btn-soft ui-btn-xs shrink-0"
                     @click.stop="setRange(idx, 'end', formatSec(checks[scopeKey(src)].boundary!))"
                   >
                     截到此处
@@ -2866,7 +2889,7 @@ onUnmounted(() => {
                   <LiveIcon name="check" />{{ checks[scopeKey(src)].has_speech ? '已有本地转写，可直接开剪' : '可直接开剪' }}
                 </div>
               </template>
-              <button v-else-if="checkErrors[scopeKey(src)]" type="button" class="btn btn-xs" @click.stop="checkSource(src)">
+              <button v-else-if="checkErrors[scopeKey(src)]" type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click.stop="checkSource(src)">
                 重新核对本地转写
               </button>
               <div v-else class="fc-file-status fc-muted">正在检查所选范围…</div>
@@ -2893,7 +2916,7 @@ onUnmounted(() => {
           <div class="fc-run-dock-status">
             <span
               v-if="activeControllableJob.state !== 'paused'"
-              class="loading loading-spinner loading-xs text-primary shrink-0"
+              class="ui-spinner ui-spinner-xs shrink-0"
               aria-hidden="true"
             ></span>
             <LiveIcon v-else name="pause" class="fc-run-dock-icon is-paused shrink-0" />
@@ -2903,7 +2926,7 @@ onUnmounted(() => {
             <button
               v-if="['queued', 'running'].includes(activeControllableJob.state)"
               type="button"
-              class="btn btn-xs fc-run-dock-btn is-pause"
+              class="ui-btn ui-btn-xs ui-btn-secondary"
               @click="controlJob(activeControllableJob, 'pause')"
             >
               <LiveIcon name="pause" />暂停
@@ -2911,7 +2934,7 @@ onUnmounted(() => {
             <button
               v-if="activeControllableJob.state === 'paused'"
               type="button"
-              class="btn btn-xs btn-primary fc-run-dock-btn"
+              class="ui-btn ui-btn-primary ui-btn-xs"
               @click="controlJob(activeControllableJob, 'resume')"
             >
               <LiveIcon name="play" />恢复
@@ -2919,7 +2942,7 @@ onUnmounted(() => {
             <button
               v-if="['queued', 'running', 'paused', 'pause_requested'].includes(activeControllableJob.state)"
               type="button"
-              class="btn btn-xs btn-error btn-soft fc-run-dock-btn is-cancel"
+              class="ui-btn ui-btn-xs ui-btn-ghost-danger"
               @click="controlJob(activeControllableJob, 'cancel')"
             >
               <LiveIcon name="stop" />取消
@@ -2958,7 +2981,7 @@ onUnmounted(() => {
               id="fc-product-name"
               v-model="brief.product"
               autocomplete="off"
-              class="fc-product-input"
+              class="ui-input fc-product-input"
               maxlength="200"
               placeholder="必填：商品名称，添加视频后自动识别"
               :disabled="busy || sessionLocked"
@@ -2991,6 +3014,7 @@ onUnmounted(() => {
             <div class="fc-composer-tools">
               <template v-if="composerMode === 'create'">
                 <FinecutBriefParams
+                  :active="props.active"
                   :brief="brief"
                   :busy="busy"
                   :cloud="cloud"
@@ -3035,7 +3059,7 @@ onUnmounted(() => {
                   ref="revisionMusicPopoverRef"
                   role="dialog"
                   aria-label="选择本版配乐"
-                  class="workspace-popover param-popover fc-param-popover"
+                  class="workspace-popover param-popover ui-panel-overlay fc-param-popover"
                   :class="{ 'is-open': revisionMusicOpen, 'is-up': revisionMusicUp }"
                   :style="revisionMusicStyle"
                   :aria-hidden="!revisionMusicOpen"
@@ -3045,7 +3069,7 @@ onUnmounted(() => {
                       <span class="text-xs font-semibold text-base-content">本版配乐</span>
                       <button
                         type="button"
-                        class="link link-primary text-[11px]"
+                        class="ui-btn ui-btn-ghost ui-btn-xs"
                         @click="revisionMusicOpen = false; openCloudFinecutSettings()"
                       >
                         管理曲库 →
@@ -3056,8 +3080,9 @@ onUnmounted(() => {
                         v-for="opt in REVISION_MUSIC_CHOICES"
                         :key="opt.id"
                         type="button"
-                        class="btn btn-xs justify-start font-normal"
-                        :class="activeDraft.music === opt.id ? 'btn-primary' : 'btn-ghost'"
+                        class="ui-btn ui-btn-xs fc-music-choice"
+                        :aria-pressed="activeDraft.music === opt.id"
+                        :class="activeDraft.music === opt.id ? 'ui-btn-primary' : 'ui-btn-ghost'"
                         :disabled="busy"
                         @click="chooseRevisionMusic(opt.id)"
                       >
@@ -3067,14 +3092,14 @@ onUnmounted(() => {
                     <div v-if="activeDraft.music === 'library'" class="mt-2.5 pt-2 border-t border-base-300/70">
                       <div v-if="!settingsState.music_dir" class="text-[11px] text-base-content/70 flex items-center justify-between gap-2">
                         <span>尚未配置本地音乐目录</span>
-                        <button type="button" class="link link-primary text-[11px]" @click="revisionMusicOpen = false; openCloudFinecutSettings()">
+                        <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="revisionMusicOpen = false; openCloudFinecutSettings()">
                           前往配置 →
                         </button>
                       </div>
                       <template v-else>
                         <div class="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-base-content/65">
                           <span class="truncate">{{ settingsState.music_dir }}</span>
-                          <button type="button" class="btn btn-xs btn-ghost h-5 min-h-0 px-1.5" :disabled="libraryScanning" @click="scanMusicLibrary(false)">
+                          <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="libraryScanning" @click="scanMusicLibrary(false)">
                             {{ libraryScanning ? '扫描中…' : '刷新' }}
                           </button>
                         </div>
@@ -3118,7 +3143,7 @@ onUnmounted(() => {
             <button
               v-if="composerMode === 'stage-idea'"
               type="submit"
-              class="btn btn-sm btn-primary btn-soft fc-send-btn"
+              class="ui-btn ui-btn-soft ui-btn-sm"
               :disabled="!stagedIdea.trim()"
             >
               <LiveIcon name="plus" />
@@ -3127,7 +3152,7 @@ onUnmounted(() => {
             <button
               v-else
               type="submit"
-              class="btn btn-sm btn-primary fc-send-btn"
+              class="ui-btn ui-btn-primary ui-btn-sm"
               title="按 Ctrl+Enter 快速提交"
               :disabled="busy || (composerMode === 'revise' ? (!prompt.trim() && activeDraft.music === 'keep') : !canStartCreate)"
             >
@@ -3149,7 +3174,7 @@ onUnmounted(() => {
 
     <template #right>
     <section
-      class="fc-column fc-card fc-right"
+      class="fc-column ui-panel fc-right"
       aria-label="剪辑结果"
     >
       <!-- 右侧仅展示结果标题栏（素材预览或成片预览，不显示进度、提示与任务控制） -->
@@ -3166,7 +3191,7 @@ onUnmounted(() => {
               </template>
             </span>
           </h2>
-          <span v-if="rightStageMode === 'review' && current" class="badge badge-xs badge-ghost shrink-0">
+          <span v-if="rightStageMode === 'review' && current" class="ui-badge ui-badge-neutral ui-badge-xs shrink-0">
             作品 {{ currentWork?.index }} · V{{ current.revision }}
           </span>
         </div>
@@ -3175,7 +3200,7 @@ onUnmounted(() => {
           <button
             v-if="rightStageMode === 'prepare'"
             type="button"
-            class="btn btn-sm fc-header-btn"
+            class="ui-btn ui-btn-secondary ui-btn-sm"
             title="收起右侧预览卡片"
             @click="collapseDetailPanel"
           >
@@ -3240,13 +3265,13 @@ onUnmounted(() => {
             <div class="fc-range-mark-actions">
               <span class="fc-muted tabular-nums text-xs">播放头 {{ formatMillis(sourceAtMs) }}</span>
               <div class="flex items-center gap-1.5 flex-wrap">
-                <button type="button" class="btn btn-xs btn-soft" @click="markSourcePoint('start')">
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="markSourcePoint('start')">
                   <LiveIcon name="pin" />设为入点
                 </button>
-                <button type="button" class="btn btn-xs btn-soft" @click="markSourcePoint('end')">
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="markSourcePoint('end')">
                   <LiveIcon name="pin" />设为出点
                 </button>
-                <button type="button" class="btn btn-xs btn-ghost" @click="resetSourceRange">
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="resetSourceRange">
                   重置整段
                 </button>
               </div>
@@ -3261,7 +3286,7 @@ onUnmounted(() => {
                 step="0.001"
                 min="0"
                 autocomplete="off"
-                class="input input-xs input-bordered"
+                class="ui-input ui-input-sm"
                 :value="formatSec(selectedSource.start)"
                 @change="setRange(selectedSourceIndex, 'start', ($event.target as HTMLInputElement).value)"
               />
@@ -3273,7 +3298,7 @@ onUnmounted(() => {
                 step="0.001"
                 min="0.3"
                 autocomplete="off"
-                class="input input-xs input-bordered"
+                class="ui-input ui-input-sm"
                 :value="formatSec(selectedSource.end)"
                 @change="setRange(selectedSourceIndex, 'end', ($event.target as HTMLInputElement).value)"
               />
@@ -3285,7 +3310,7 @@ onUnmounted(() => {
 
           <div
             v-if="checks[scopeKey(selectedSource)]?.boundary != null"
-            class="fc-notice is-warning flex items-center justify-between gap-2"
+            class="ui-alert ui-alert-warning"
           >
             <span>
               <LiveIcon name="alert" class="inline mr-1" />
@@ -3294,7 +3319,7 @@ onUnmounted(() => {
             <button
               v-if="checks[scopeKey(selectedSource)].boundary! >= selectedSource.start + 300"
               type="button"
-              class="btn btn-xs btn-warning shrink-0"
+              class="ui-btn ui-btn-soft ui-btn-xs shrink-0"
               @click="setRange(selectedSourceIndex, 'end', formatSec(checks[scopeKey(selectedSource)].boundary!))"
             >
               截到此处
@@ -3332,7 +3357,7 @@ onUnmounted(() => {
           <div class="ml-auto flex items-center gap-2 shrink-0">
             <button
               type="button"
-              class="btn btn-sm fc-header-btn is-compact"
+              class="ui-btn ui-btn-secondary ui-btn-xs"
               title="收起右侧详情卡片"
               @click="collapseDetailPanel"
             >
@@ -3385,10 +3410,10 @@ onUnmounted(() => {
                 <div class="fc-publish-head">
                   <span class="text-xs font-semibold">推荐标题与文案</span>
                   <div class="flex gap-1">
-                    <button type="button" class="btn btn-xs btn-ghost" @click="copyPublish('title')">
+                    <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="copyPublish('title')">
                       {{ copiedKind === 'title' ? '已复制' : '仅标题' }}
                     </button>
-                    <button type="button" class="btn btn-xs btn-primary btn-soft" @click="copyPublish('all')">
+                    <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="copyPublish('all')">
                       <LiveIcon name="copy" />{{ copiedKind === 'all' ? '已复制' : '全部复制' }}
                     </button>
                   </div>
@@ -3407,7 +3432,7 @@ onUnmounted(() => {
                     <button
                       v-if="canRedrawCoverBackdrop"
                       type="button"
-                      class="btn btn-xs btn-ghost"
+                      class="ui-btn ui-btn-ghost ui-btn-xs"
                       :disabled="busy || !!runningJob"
                       title="保留当前实拍帧与封面文案，跳过规划模型直接重绘 AI 棚拍底图"
                       @click="submitRevision('cover_redraw', '重绘 3:4 封面 AI 棚拍底图')"
@@ -3416,7 +3441,7 @@ onUnmounted(() => {
                     </button>
                     <button
                       type="button"
-                      class="btn btn-xs btn-primary btn-soft"
+                      class="ui-btn ui-btn-soft ui-btn-xs"
                       :disabled="busy || !!runningJob"
                       title="轻量重新挑选封面实拍帧与排版，不重剪视频"
                       @click="submitRevision('cover', '重新挑选清晰实拍帧并优化 3:4 封面排版')"
@@ -3439,7 +3464,7 @@ onUnmounted(() => {
                   <button
                     v-if="currentNeedsManualConfirm"
                     type="button"
-                    class="btn btn-sm btn-warning fc-delivery-btn"
+                    class="ui-btn ui-btn-primary ui-btn-md fc-delivery-btn"
                     :disabled="confirmingBusy"
                     @click="openConfirmModal(current)"
                   >
@@ -3449,7 +3474,7 @@ onUnmounted(() => {
                   <button
                     v-else-if="currentCanHandoff"
                     type="button"
-                    class="btn btn-sm btn-primary fc-delivery-btn"
+                    class="ui-btn ui-btn-primary ui-btn-md fc-delivery-btn"
                     @click="openHandoffModal"
                   >
                     <LiveIcon name="upload" />
@@ -3457,11 +3482,11 @@ onUnmounted(() => {
                   </button>
                   <button
                     type="button"
-                    class="btn btn-sm btn-primary btn-soft fc-delivery-btn"
+                    class="ui-btn ui-btn-soft ui-btn-md fc-delivery-btn"
                     :disabled="exporting"
                     @click="openExportModal()"
                   >
-                    <span v-if="exporting" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                    <span v-if="exporting" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
                     <LiveIcon v-else name="download" />
                     <span>{{ exporting ? '正在导出…' : '导出成片与封面' }}</span>
                   </button>
@@ -3503,7 +3528,10 @@ onUnmounted(() => {
     </template>
   </WorkspaceSplit>
     <div v-if="isSplit" class="fc-drawer-backdrop" aria-hidden="true" @click="collapseDetailPanel"></div>
+    <!-- Keep the portal outside the resizable panes and their clipping contexts. -->
+    <div ref="overlayPortal" class="ui-overlay-portal-host fc-overlay-host contents"></div>
     <FinecutActionModals
+      :active="props.active"
       :pending="pending"
       :pending-scene-index="pendingScene ? pendingScene.index : null"
       :cloud="cloud"
@@ -3542,79 +3570,68 @@ onUnmounted(() => {
       </div>
     </Transition>
 
-    <Transition name="app-modal">
-      <div v-if="exportModalOpen" class="modal modal-open" role="presentation">
-        <section class="modal-box fc-modal-box" role="dialog" aria-modal="true" aria-labelledby="fc-export-modal-title">
-          <div class="flex items-center justify-between gap-2">
-            <h2 id="fc-export-modal-title" class="dialog-title">
-              <LiveIcon name="download" />导出成片与封面
-            </h2>
-            <button
-              type="button"
-              class="btn btn-xs btn-ghost btn-square dialog-close"
-              aria-label="关闭"
-              :disabled="exporting"
-              @click="closeExportModal"
-            >
-              <LiveIcon name="close" />
-            </button>
-          </div>
-          <label class="fc-field">
-            <span>导出标题</span>
-            <input
-              v-model="exportTitleDraft"
-              type="text"
-              maxlength="120"
-              autocomplete="off"
-              class="input input-sm input-bordered w-full"
-              placeholder="输入导出子文件夹与文件标题"
-              :disabled="exporting"
-              @keydown.enter.prevent="submitExportModal"
-            />
-          </label>
-          <div class="fc-field">
-            <span>导出文件夹</span>
-            <div class="flex items-center gap-2">
-              <input
-                v-model="exportDirDraft"
-                type="text"
-                maxlength="500"
-                autocomplete="off"
-                class="input input-sm input-bordered flex-1 min-w-0"
-                placeholder="例如 D:\Exports\Finecut"
-                :disabled="exporting"
-                @keydown.enter.prevent="submitExportModal"
-              />
-              <button
-                v-if="hasDesktopPicker"
-                type="button"
-                class="btn btn-sm btn-soft shrink-0"
-                :disabled="exporting || exportPickingDir"
-                @click="pickExportDirForModal"
-              >
-                <LiveIcon name="folder" />选择文件夹
-              </button>
-            </div>
-          </div>
-          <p class="m-0 text-xs fc-muted">
-            将在所选目录下自动新建以标题命名的独立子文件夹，保存 9:16 成片与 3:4 封面；下次导出将默认记住该文件夹。
-          </p>
-          <div class="modal-action mt-0">
-            <button type="button" class="btn btn-sm" :disabled="exporting" @click="closeExportModal">
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              :disabled="exporting || !exportTitleDraft.trim() || !exportDirDraft.trim()"
-              @click="submitExportModal"
-            >
-              <span v-if="exporting" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-              {{ exporting ? '正在导出…' : '开始导出' }}
-            </button>
-          </div>
-        </section>
-        <div class="modal-backdrop" @click="closeExportModal"></div>
+    <AppModal
+      :open="props.active && exportModalOpen"
+      title="导出成片与封面"
+      aria-labelledby="fc-export-modal-title"
+      body-class="fc-modal-scroll"
+      :closable="!exportBusy"
+      @close="closeExportModal"
+    >
+      <template #icon><LiveIcon name="download" /></template>
+      <label class="fc-field">
+        <span>导出标题</span>
+        <input
+          v-model="exportTitleDraft"
+          type="text"
+          maxlength="120"
+          autocomplete="off"
+          class="ui-input ui-input-sm w-full"
+          placeholder="输入导出子文件夹与文件标题"
+          :disabled="exportBusy"
+          @keydown.enter.prevent="submitExportModal"
+        />
+      </label>
+      <div class="fc-field">
+        <span>导出文件夹</span>
+        <div class="flex items-center gap-2">
+          <input
+            v-model="exportDirDraft"
+            type="text"
+            maxlength="500"
+            autocomplete="off"
+            class="ui-input ui-input-sm flex-1 min-w-0"
+            placeholder="例如 D:\Exports\Finecut"
+            :disabled="exportBusy"
+            @keydown.enter.prevent="submitExportModal"
+          />
+          <button
+            v-if="hasDesktopPicker"
+            type="button"
+            class="ui-btn ui-btn-soft ui-btn-sm shrink-0"
+            :disabled="exportBusy"
+            @click="pickExportDirForModal"
+          >
+            <LiveIcon name="folder" />选择文件夹
+          </button>
+        </div>
       </div>
-    </Transition>
+      <p class="m-0 text-xs fc-muted">
+        将在所选目录下自动新建以标题命名的独立子文件夹，保存 9:16 成片与 3:4 封面；下次导出将默认记住该文件夹。
+      </p>
+      <template #footer>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="exportBusy" @click="closeExportModal">
+          取消
+        </button>
+        <button
+          type="button"
+          class="ui-btn ui-btn-primary ui-btn-sm"
+          :disabled="exportBusy || !exportTitleDraft.trim() || !exportDirDraft.trim()"
+          @click="submitExportModal"
+        >
+          <span v-if="exporting" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
+          {{ exporting ? '正在导出…' : '开始导出' }}
+        </button>
+      </template>
+    </AppModal>
 </template>

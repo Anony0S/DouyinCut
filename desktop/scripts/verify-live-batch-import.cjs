@@ -258,7 +258,7 @@ async function verifyPanelInteractions() {
 
     namedRowCaretBtn.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
     await settle()
-    const namedRowImportBtn = all(clipRows[0], el => el.type === 'button' && el.props['aria-label'] === '导入剪辑')[0]
+    const namedRowImportBtn = all(teleportBody, el => el.type === 'button' && el.props['aria-label'] === '导入剪辑')[0]
     assert.ok(namedRowImportBtn, 'split dropdown exposes 仅导入剪辑 action')
     namedRowImportBtn.props.onClick()
     await settle()

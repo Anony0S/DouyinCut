@@ -277,24 +277,24 @@ async function remove() {
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-1.5 min-w-0">
         <h4 id="editing-prompt-heading" class="field-section-title m-0">剪辑要求</h4>
-        <span v-if="prompts.length > 1" class="text-[11px] text-base-content/50">共 {{ prompts.length }} 套</span>
+        <span v-if="prompts.length > 1" class="text-[11px] text-[var(--text-muted)]">共 {{ prompts.length }} 套</span>
       </div>
     </div>
 
     <div class="editing-prompt-toolbar-wrap">
       <div class="editing-prompt-toolbar">
         <div ref="triggerRef" class="editing-prompt-main">
-          <p v-if="loading" class="m-0 flex w-full items-center text-xs text-base-content/60" role="status">正在读取剪辑要求模板…</p>
-          <div v-else-if="loadError" class="flex w-full flex-wrap items-center gap-2 text-xs text-error" role="alert">
+          <p v-if="loading" class="m-0 flex w-full items-center text-xs text-[var(--text-muted)]" role="status">正在读取剪辑要求模板…</p>
+          <div v-else-if="loadError" class="flex w-full flex-wrap items-center gap-2 text-xs text-[var(--ui-status-error-text)]" role="alert">
             <span>{{ loadError }}</span>
-            <button type="button" class="btn btn-xs text-xs! font-normal!" @click="load">重试</button>
+            <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click="load">重试</button>
           </div>
           <div v-else-if="hasDetachedSnapshot"
-            class="flex w-full items-center rounded-box border border-warning/40 bg-warning/8 px-2.5 py-1.5 text-xs">
+            class="flex w-full items-center rounded-[10px] border border-[var(--ui-status-warning-border)] bg-[var(--ui-status-warning-bg)] px-2.5 py-1.5 text-xs">
             <div class="flex w-full flex-wrap items-center justify-between gap-1.5">
               <button
                 type="button"
-                class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-xs! font-medium! shadow-none!"
+                class="ui-btn ui-btn-ghost ui-btn-xs min-w-0 flex-1 justify-start px-1 text-left font-medium text-[var(--text)]"
                 :aria-expanded="pickerOpen"
                 aria-controls="editing-prompt-popover"
                 title="点击切换其他剪辑要求模板"
@@ -304,8 +304,8 @@ async function remove() {
                 <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
               </button>
               <div class="flex flex-wrap gap-1">
-                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" @click.stop="openSnapshotView">查看</button>
-                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!" :disabled="disabled || !connected"
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click.stop="openSnapshotView">查看</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="disabled || !connected"
                   @click.stop="openSaveSnapshotAsTemplate">另存为模板</button>
               </div>
             </div>
@@ -313,7 +313,7 @@ async function remove() {
           <button
             v-else-if="!prompts.length"
             type="button"
-            class="flex w-full items-center justify-between gap-2 rounded-box border border-dashed border-base-300 bg-base-100/70 px-2.5 py-2 text-left text-xs text-base-content/65 transition-colors hover:border-primary/50 hover:text-base-content"
+            class="flex w-full items-center justify-between gap-2 rounded-[10px] border border-dashed border-[var(--app-border)] bg-[var(--color-base-100)]/70 px-2.5 py-2 text-left text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text)]"
             :aria-expanded="pickerOpen"
             aria-controls="editing-prompt-popover"
             :disabled="disabled"
@@ -323,29 +323,29 @@ async function remove() {
             <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
           </button>
           <div v-else
-            class="flex w-full items-center gap-1.5 rounded-box border bg-base-100 px-2 py-1.5 shadow-xs shadow-base-content/5 transition-colors hover:border-primary/60"
-            :class="pickerOpen ? 'border-primary' : 'border-primary/35'">
+            class="editing-prompt-bar flex w-full items-center gap-1.5 rounded-[10px] border bg-[var(--color-base-100)] px-2 py-1 shadow-xs transition-colors hover:border-[var(--accent-border)]"
+            :class="pickerOpen ? 'border-[var(--accent)]' : 'border-[var(--app-border)]'">
             <button
               type="button"
-              class="btn btn-ghost btn-xs h-auto min-h-6 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1 py-0.5 text-left text-sm! font-semibold! shadow-none!"
+              class="ui-btn ui-btn-ghost ui-btn-sm editing-prompt-trigger min-w-0 flex-1 px-1.5 font-semibold text-[var(--text)]"
               :aria-expanded="pickerOpen"
               aria-controls="editing-prompt-popover"
               title="点击切换剪辑要求模板"
               @click="togglePicker"
             >
               <span class="truncate">{{ activeDisplayName }}</span>
-              <span v-if="matchedPrompt?.is_default" class="badge badge-soft badge-primary badge-xs shrink-0 font-normal">默认</span>
+              <span v-if="matchedPrompt?.is_default" class="ui-badge ui-badge-accent ui-badge-xs shrink-0">默认</span>
               <span class="param-chip-caret shrink-0" :class="{ 'rotate-180': pickerOpen }" aria-hidden="true">▾</span>
             </button>
             <div v-if="matchedPrompt" class="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
                 @click.stop="open('view', matchedPrompt)"
               >查看</button>
               <button
                 type="button"
-                class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
                 :disabled="disabled || !connected"
                 @click.stop="open('edit', matchedPrompt)"
               >编辑</button>
@@ -366,11 +366,11 @@ async function remove() {
       :style="popoverStyle"
       :aria-hidden="!pickerOpen"
     >
-      <div class="flex items-center justify-between gap-2 border-b border-base-300 px-3 py-2">
-        <span class="text-xs font-semibold text-base-content">选择剪辑要求模板</span>
+      <div class="flex items-center justify-between gap-2 border-b border-[var(--app-border)] px-3 py-2">
+        <span class="text-xs font-semibold text-[var(--text)]">选择剪辑要求模板</span>
         <button
           type="button"
-          class="btn btn-outline btn-primary btn-xs h-6 min-h-0 px-2 text-xs! font-medium!"
+          class="ui-btn ui-btn-soft ui-btn-xs"
           :disabled="disabled || !connected || loading || Boolean(loadError)"
           @click="open('new')"
         >
@@ -378,30 +378,30 @@ async function remove() {
         </button>
       </div>
       <div class="overflow-y-auto p-2.5">
-        <p v-if="!prompts.length" class="m-0 py-3 text-center text-xs text-base-content/60">暂无可选模板</p>
-        <ul v-else class="grid gap-1.5">
+        <p v-if="!prompts.length" class="m-0 py-3 text-center text-xs text-[var(--text-muted)]">暂无可选模板</p>
+        <ul v-else class="m-0 grid list-none gap-1.5 p-0">
           <li v-for="item in prompts" :key="item.id"
-            class="rounded-box border shadow-xs shadow-base-content/5 transition-colors"
-            :class="promptId === item.id ? 'border-primary/45 bg-primary/10' : 'border-base-300 bg-base-100 hover:bg-base-200/70'">
+            class="rounded-[10px] border shadow-xs transition-colors"
+            :class="promptId === item.id ? 'border-[var(--accent-border)] bg-[var(--accent-tint)]' : 'border-[var(--app-border)] bg-[var(--color-base-100)] hover:bg-[var(--surface-soft)]'">
             <div class="flex flex-wrap items-center gap-1 px-2 py-1.5">
               <button type="button"
-                class="btn btn-ghost btn-sm h-auto min-h-7 min-w-0 flex-1 justify-start gap-1.5 border-transparent! bg-transparent! px-1.5 py-0.5 text-left text-sm! font-semibold! shadow-none!"
+                class="ui-btn ui-btn-ghost ui-btn-sm editing-prompt-trigger min-w-0 flex-1 px-1.5 font-semibold text-[var(--text)]"
                 :aria-pressed="promptId === item.id" :disabled="disabled" @click="selectItem(item)">
                 <span class="truncate">{{ item.name }}</span>
-                <span v-if="item.is_default" class="badge badge-soft badge-xs shrink-0 font-normal">默认</span>
+                <span v-if="item.is_default" class="ui-badge ui-badge-neutral ui-badge-xs shrink-0">默认</span>
               </button>
               <div class="flex shrink-0 flex-wrap items-center gap-0.5">
-                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs"
                   :aria-label="'查看剪辑要求 ' + item.name" @click="open('view', item)">查看</button>
-                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs"
                   :disabled="disabled || !connected" :aria-label="'编辑剪辑要求 ' + item.name"
                   @click="open('edit', item)">编辑</button>
-                <button v-if="!item.is_default" type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal!"
+                <button v-if="!item.is_default" type="button" class="ui-btn ui-btn-ghost ui-btn-xs"
                   :disabled="disabled || !connected || Boolean(defaultBusyId)"
                   :aria-label="'设为默认 ' + item.name" @click="setDefault(item)">
                   {{ defaultBusyId === item.id ? '设置中…' : '设为默认' }}
                 </button>
-                <button type="button" class="btn btn-ghost btn-xs h-6 min-h-0 px-1.5 text-xs! font-normal! text-error"
+                <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-xs"
                   :disabled="disabled || !connected" :aria-label="'删除剪辑要求 ' + item.name"
                   @click="open('delete', item)">删除</button>
               </div>

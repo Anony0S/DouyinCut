@@ -95,7 +95,7 @@ const statusLabel = computed(() =>
 )
 
 const statusBadgeClass = computed(() =>
-  status.value === 'ready' ? 'badge-success' : 'badge-ghost',
+  status.value === 'ready' ? 'ui-badge-success' : 'ui-badge-neutral',
 )
 
 watch([status, dirty], ([s, d]) => {
@@ -291,7 +291,7 @@ onUnmounted(() => {
     id="settings-panel-finecut"
     role="tabpanel"
     aria-labelledby="settings-tab-finecut"
-    class="settings-card"
+    class="ui-panel settings-card"
   >
     <div class="settings-card-header">
       <div class="settings-card-title-group">
@@ -304,8 +304,8 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
-        <span v-if="dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
-        <span class="badge badge-soft badge-sm" :class="statusBadgeClass">
+        <span v-if="dirty" class="ui-badge ui-badge-accent">未保存</span>
+        <span class="ui-badge" :class="statusBadgeClass">
           {{ statusLabel }}
         </span>
       </div>
@@ -318,17 +318,18 @@ onUnmounted(() => {
             <span>后台直剪默认参数</span>
             <span class="settings-field-meta">从直播监控点击「直接去智能精剪」时自动套用</span>
           </label>
-          <div class="finecut-defaults-grid">
+          <div class="ui-surface-subtle finecut-defaults-grid">
             <div class="finecut-default-item">
               <span class="finecut-default-label">建议时长（秒）</span>
               <div class="flex items-center gap-1.5">
-                <div class="join">
+                <div class="ui-btn-group">
                   <button
                     v-for="sec in DURATION_PRESETS"
                     :key="sec"
                     type="button"
-                    class="btn btn-xs join-item"
-                    :class="Number(form.default_target_duration) === sec ? 'btn-primary' : 'btn-ghost'"
+                    class="ui-btn ui-btn-xs"
+                    :aria-pressed="Number(form.default_target_duration) === sec"
+                    :class="Number(form.default_target_duration) === sec ? 'ui-btn-primary' : 'ui-btn-ghost'"
                     @click="form.default_target_duration = sec"
                   >{{ sec }}s</button>
                 </div>
@@ -339,19 +340,19 @@ onUnmounted(() => {
                   max="150"
                   step="5"
                   aria-label="默认建议时长（秒）"
-                  class="input input-xs w-16 tabular-nums"
+                  class="ui-input ui-input-sm fc-default-duration tabular-nums"
                 />
               </div>
             </div>
             <div class="finecut-default-item">
               <span class="finecut-default-label">生成条数</span>
-              <select v-model.number="form.default_count" aria-label="默认生成条数" class="select select-xs w-24">
+              <select v-model.number="form.default_count" aria-label="默认生成条数" class="ui-select ui-select-xs w-24">
                 <option v-for="n in [1, 2, 3]" :key="n" :value="n">{{ n }} 条</option>
               </select>
             </div>
             <div class="finecut-default-item">
               <span class="finecut-default-label">默认配乐</span>
-              <select v-model="form.default_music" aria-label="默认配乐方式" class="select select-xs w-32">
+              <select v-model="form.default_music" aria-label="默认配乐方式" class="ui-select ui-select-xs w-32">
                 <option value="auto">自动配乐</option>
                 <option value="pulse">轻快节奏</option>
                 <option value="breeze">舒缓轻音</option>
@@ -375,7 +376,7 @@ onUnmounted(() => {
               id="finecut-ai-cover-enabled"
               v-model="form.ai_cover_enabled"
               type="checkbox"
-              class="toggle toggle-sm toggle-primary"
+              class="ui-toggle ui-toggle-sm"
               :disabled="busy || saving"
             />
             <span class="text-xs text-base-content/85">
@@ -398,7 +399,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                class="btn btn-xs btn-outline settings-btn-outline"
+                class="ui-btn ui-btn-secondary ui-btn-xs"
                 :disabled="busy"
                 @click="openSkillsManager(undefined, undefined, true)"
               >
@@ -406,7 +407,7 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                class="btn btn-xs btn-primary"
+                class="ui-btn ui-btn-primary ui-btn-xs"
                 :disabled="busy"
                 @click="openSkillsManager()"
               >
@@ -426,7 +427,7 @@ onUnmounted(() => {
             >
               <span class="finecut-skill-slot-top">
                 <span class="finecut-skill-slot-cat">{{ slot.label }}</span>
-                <span v-if="slot.skill" class="badge badge-xs badge-primary badge-soft">默认启用</span>
+                <span v-if="slot.skill" class="ui-badge ui-badge-accent ui-badge-xs">默认启用</span>
               </span>
               <strong class="finecut-skill-slot-name">
                 {{ slot.skill ? slot.skill.name : '未选择' }}
@@ -454,17 +455,17 @@ onUnmounted(() => {
               id="finecut-music-dir"
               v-model.trim="form.music_dir"
               autocomplete="off"
-              class="settings-input-mono flex-1 min-w-0"
+              class="ui-input settings-input-mono flex-1 min-w-0"
               maxlength="500"
               placeholder="输入本地背景音乐文件夹路径，例如 D:\Music\BGM"
             />
             <button
               type="button"
-              class="btn btn-sm btn-outline settings-btn-outline shrink-0"
+              class="ui-btn ui-btn-secondary ui-btn-sm shrink-0"
               :disabled="scanning || busy"
               @click="scanMusicLibrary(false)"
             >
-              <span v-if="scanning" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+              <span v-if="scanning" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
               {{ scanning ? '扫描中…' : '扫描曲库' }}
             </button>
           </div>
@@ -498,7 +499,7 @@ onUnmounted(() => {
           </p>
           <div class="settings-actions">
             <button
-              class="btn btn-sm btn-primary"
+              class="ui-btn ui-btn-primary ui-btn-sm"
               :disabled="busy || saving || !connected"
             >
               {{ saving ? '保存中…' : '保存精剪设置' }}
@@ -523,9 +524,10 @@ onUnmounted(() => {
   align-items: flex-end;
   gap: 12px 18px;
   padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--surface-soft);
+}
+
+.fc-default-duration {
+  width: 5rem;
 }
 
 .finecut-default-item {

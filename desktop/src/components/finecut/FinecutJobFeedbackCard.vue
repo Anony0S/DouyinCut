@@ -52,9 +52,9 @@ const stepStageHeading = computed(() =>
     <!-- 状态标题与当前阶段（统一留在左侧对话流） -->
     <div class="fc-job-head">
       <div class="flex items-center gap-2 min-w-0 flex-wrap">
-        <span v-if="running" class="loading loading-spinner loading-xs text-primary shrink-0" aria-hidden="true"></span>
+        <span v-if="running" class="ui-spinner ui-spinner-xs shrink-0" aria-hidden="true"></span>
         <strong class="text-sm truncate">{{ title }}</strong>
-        <span v-if="statusBadge" class="badge badge-xs shrink-0" role="status" :class="statusBadge.cls">
+        <span v-if="statusBadge" class="ui-badge ui-badge-xs shrink-0" role="status" :class="statusBadge.cls">
           {{ statusBadge.label }}
         </span>
         <span v-if="showSteps" class="text-[11px] fc-muted tabular-nums shrink-0">
@@ -82,7 +82,7 @@ const stepStageHeading = computed(() =>
     <div v-if="showRecreate" class="fc-job-foot-actions">
       <button
         type="button"
-        class="btn btn-xs btn-primary"
+        class="ui-btn ui-btn-primary ui-btn-xs"
         @click="emit('recreate')"
       >
         <LiveIcon name="plus" />重新创作
@@ -112,26 +112,26 @@ const stepStageHeading = computed(() =>
         <button
           v-if="!questionIsToolFailure && job.history.confirm_action === 'allow_duration_overflow'"
           type="button"
-          class="btn btn-xs btn-primary"
+          class="ui-btn ui-btn-primary ui-btn-xs"
           :disabled="busy || continuingCheck"
           @click="emit('continue-overflow')"
         >
-          <span v-if="continuingCheck" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+          <span v-if="continuingCheck" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
           <LiveIcon v-else name="check" />保留超长版本并出片
         </button>
         <button
           v-else-if="!questionIsToolFailure"
           type="button"
-          class="btn btn-xs btn-primary"
+          class="ui-btn ui-btn-primary ui-btn-xs"
           :disabled="busy || continuingCheck"
           @click="emit('continue-product-check')"
         >
-          <span v-if="continuingCheck" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+          <span v-if="continuingCheck" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
           <LiveIcon v-else name="check" />确认是同款，继续剪辑
         </button>
         <button
           type="button"
-          class="btn btn-xs btn-ghost"
+          class="ui-btn ui-btn-ghost ui-btn-xs"
           :disabled="busy"
           @click="emit('focus-prompt')"
         >
@@ -154,7 +154,7 @@ const stepStageHeading = computed(() =>
         <button
           v-if="showRetry"
           type="button"
-          class="btn btn-xs btn-primary"
+          class="ui-btn ui-btn-primary ui-btn-xs"
           :disabled="busy"
           @click="emit('control', 'retry')"
         >
@@ -163,7 +163,7 @@ const stepStageHeading = computed(() =>
         <button
           v-if="canUnlock"
           type="button"
-          class="btn btn-xs btn-warning btn-outline"
+          class="ui-btn ui-btn-secondary ui-btn-xs"
           :disabled="busy"
           @click="emit('unlock')"
         >
@@ -171,7 +171,7 @@ const stepStageHeading = computed(() =>
         </button>
         <button
           type="button"
-          class="btn btn-xs btn-ghost"
+          class="ui-btn ui-btn-ghost ui-btn-xs"
           :disabled="busy"
           @click="emit('focus-prompt')"
         >

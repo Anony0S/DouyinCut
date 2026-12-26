@@ -132,8 +132,8 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 </script>
 
 <template>
-  <ul class="list local-settings-list">
-    <li class="list-row">
+  <ul class="ui-list local-settings-list">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3>主题</h3>
         <p>切换浅色、深色或跟随系统配色。</p>
@@ -159,7 +159,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
             <span class="theme-choice">
               <input
                 type="radio"
-                class="radio radio-primary radio-xs"
+                class="ui-radio ui-radio-xs"
                 name="app-theme"
                 :value="theme.value"
                 :checked="appearance === theme.value"
@@ -171,7 +171,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
       </div>
     </li>
 
-    <li class="list-row">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3 id="accent-label">主题色</h3>
         <p>用于主要按钮、导航和选中状态。点击色值旁的方块可自定义。</p>
@@ -225,13 +225,13 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
       </div>
     </li>
 
-    <li class="list-row">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3 id="gradient-label">窗口背景</h3>
         <p>选择渐变或纯色背景，随深浅主题切换。</p>
       </div>
       <div class="local-setting-actions">
-        <button class="btn btn-sm btn-ghost surface-reset" type="button"
+        <button class="ui-btn ui-btn-ghost ui-btn-sm surface-reset" type="button"
           :disabled="!appearanceReady || (surfacePreferences.gradient === defaultSurface.gradient && transparency === defaultSurface.transparency)"
           @click="setSurface(defaultSurface)">恢复背景和透明度</button>
       </div>
@@ -249,26 +249,26 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
       </fieldset>
     </li>
 
-    <li class="list-row">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3 id="card-transparency-label">卡片透明度</h3>
         <p>数值越高，背景越明显。文字和按钮保持清晰。</p>
       </div>
       <div class="local-setting-actions card-transparency">
-        <input id="card-transparency" aria-labelledby="card-transparency-label" class="range range-primary range-xs" type="range"
+        <input id="card-transparency" aria-labelledby="card-transparency-label" class="ui-range ui-range-xs" type="range"
           min="0" :max="maxTransparency" step="1" :value="transparency" :aria-valuetext="transparency + '%'"
           :disabled="!appearanceReady" @input="previewCards" @change="setSurface({ transparency })" />
         <output for="card-transparency">{{ transparency }}%</output>
       </div>
     </li>
 
-    <li class="list-row">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3 id="activity-label">动态任务栏</h3>
         <p>在桌面主窗口顶部显示活动。悬停查看详情，点击固定面板。</p>
       </div>
       <div class="local-setting-actions">
-        <input type="checkbox" class="toggle toggle-sm toggle-primary" role="switch"
+        <input type="checkbox" class="ui-toggle ui-toggle-sm" role="switch"
           aria-labelledby="activity-label" :disabled="!appearanceReady"
           :checked="activityPreferences.enabled"
           @change="setActivityOption('enabled', ($event.target as HTMLInputElement).checked)" />
@@ -276,7 +276,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
       <div v-if="activityPreferences.enabled" class="local-setting-extra activity-extra">
         <div class="activity-options" role="group" aria-label="动态任务栏显示内容">
           <label v-for="item in activityItems" :key="item.key">
-            <input type="checkbox" class="checkbox checkbox-primary checkbox-xs"
+            <input type="checkbox" class="ui-checkbox ui-checkbox-xs"
               :checked="activityPreferences[item.key]" :disabled="!appearanceReady"
               @change="setActivityOption(item.key, ($event.target as HTMLInputElement).checked)" />
             {{ item.label }}
@@ -288,7 +288,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
               <strong id="activity-floating-label">桌面悬浮模式</strong>
               <span>主窗口切到后台、最小化或收起到托盘时，置顶显示胶囊。拖动调整位置，双击恢复主窗口。</span>
             </div>
-            <input type="checkbox" class="toggle toggle-sm toggle-primary" role="switch"
+            <input type="checkbox" class="ui-toggle ui-toggle-sm" role="switch"
               aria-labelledby="activity-floating-label" :disabled="!appearanceReady"
               :checked="activityPreferences.floating"
               @change="setActivityOption('floating', ($event.target as HTMLInputElement).checked)" />
@@ -296,7 +296,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
           <template v-if="activityPreferences.floating">
             <div class="floating-options" role="group" aria-label="桌面悬浮选项">
               <label v-for="item in floatingItems" :key="item.key" class="activity-floating-check" :title="item.hint">
-                <input type="checkbox" class="checkbox checkbox-primary checkbox-xs"
+                <input type="checkbox" class="ui-checkbox ui-checkbox-xs"
                   :checked="activityPreferences[item.key]" :disabled="!appearanceReady"
                   @change="setActivityOption(item.key, ($event.target as HTMLInputElement).checked)" />
                 <span>{{ item.label }}</span>
@@ -310,7 +310,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
                   @change="setFloatingOpacity(opacity)" />
                 <output>{{ opacity }}%</output>
               </label>
-              <button v-if="desktopFloating" type="button" class="btn btn-ghost btn-xs activity-floating-reset"
+              <button v-if="desktopFloating" type="button" class="ui-btn ui-btn-ghost ui-btn-xs activity-floating-reset"
                 :disabled="resettingFloating" @click="handleResetFloatingPosition">
                 {{ floatingResetDone ? "已重置位置" : "重置悬浮位置" }}
               </button>
@@ -318,12 +318,12 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
             <div v-if="desktopFloating" class="floating-snooze">
               <template v-if="hiddenUntil">
                 <span role="status">已隐藏至 {{ new Date(hiddenUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</span>
-                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(0)">立即恢复</button>
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="readSnooze(0)">立即恢复</button>
               </template>
               <template v-else>
                 <span>临时隐藏</span>
-                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(15)">15 分钟</button>
-                <button type="button" class="btn btn-ghost btn-xs" @click="readSnooze(60)">1 小时</button>
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="readSnooze(15)">15 分钟</button>
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" @click="readSnooze(60)">1 小时</button>
               </template>
             </div>
           </template>
@@ -331,7 +331,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
       </div>
     </li>
 
-    <li class="list-row">
+    <li class="ui-list-row">
       <div class="local-setting-copy">
         <h3 id="window-ui-zoom-label">界面缩放</h3>
         <p>调整主窗口与星动力商品窗口的显示比例，更改后立即生效。</p>
@@ -406,7 +406,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
 .gradient-choice :checked + .canvas-swatch svg { display: block; }
 .surface-reset { color: var(--accent-ink); font-size: 12px; }
 .card-transparency { width: clamp(190px, 27vw, 342px); }
-.card-transparency .range { flex: 1; min-width: 0; }
+.card-transparency .ui-range { flex: 1; min-width: 0; }
 .card-transparency output {
   width: 44px;
   text-align: right;
@@ -489,8 +489,9 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
   font-variant-numeric: tabular-nums;
   color: var(--accent-ink);
 }
-.floating-snooze .btn {
-  background: var(--navigation-hover);
+.floating-snooze .ui-btn {
+  background-color: var(--navigation-hover);
+  border-color: transparent;
   color: var(--accent-ink);
 }
 .activity-floating-check {
@@ -772,7 +773,7 @@ function uiZoomChanged(uiZoom: UiZoomLevel) {
   white-space: nowrap;
 }
 
-.theme-choice .radio {
+.theme-choice .ui-radio {
   flex: none;
 }
 

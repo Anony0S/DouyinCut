@@ -263,9 +263,9 @@ function statusLabel(status: SectionStatus) {
 }
 
 function statusBadgeClass(status: SectionStatus) {
-  if (status === "ready") return "badge-success";
-  if (status === "partial") return "badge-warning";
-  return "badge-ghost";
+  if (status === "ready") return "ui-badge-success";
+  if (status === "partial") return "ui-badge-warning";
+  return "ui-badge-neutral";
 }
 
 let unregisterExitGuard: (() => void) | undefined;
@@ -490,8 +490,8 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
-            <span v-if="sectionMeta.oss.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
-            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.oss.status)">
+            <span v-if="sectionMeta.oss.dirty" class="ui-badge ui-badge-accent">未保存</span>
+            <span class="ui-badge" :class="statusBadgeClass(sectionMeta.oss.status)">
               {{ statusLabel(sectionMeta.oss.status) }}
             </span>
           </div>
@@ -558,7 +558,7 @@ onUnmounted(() => {
             </div>
 
             <p v-if="testingOss" role="status" class="settings-callout m-0">
-              <span class="loading loading-spinner loading-xs text-primary shrink-0 mt-0.5" aria-hidden="true"></span>
+              <span class="ui-spinner ui-spinner-xs shrink-0 mt-0.5" aria-hidden="true"></span>
               <span>正在测试 OSS，请稍候…</span>
             </p>
             <div
@@ -583,18 +583,18 @@ onUnmounted(() => {
               <div class="settings-actions">
                 <button
                   type="button"
-                  class="btn btn-sm btn-outline settings-btn-outline"
+                  class="ui-btn ui-btn-secondary ui-btn-sm"
                   :disabled="!canTestOss"
                   @click="testOssConnection"
                 >
                   <span
                     v-if="testingOss"
-                    class="loading loading-spinner loading-xs"
+                    class="ui-spinner ui-spinner-xs"
                     aria-hidden="true"
                   ></span>
                   {{ testingOss ? "测试中…" : "测试 OSS" }}
                 </button>
-                <button class="btn btn-sm btn-primary" :disabled="busy || testingOss || !connected">
+                <button type="submit" class="ui-btn ui-btn-primary ui-btn-sm" :disabled="busy || testingOss || !connected">
                   保存 OSS 配置
                 </button>
               </div>
@@ -626,8 +626,8 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
-            <span v-if="sectionMeta.douyin.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
-            <span class="badge badge-soft badge-sm" :class="statusBadgeClass(sectionMeta.douyin.status)">
+            <span v-if="sectionMeta.douyin.dirty" class="ui-badge ui-badge-accent">未保存</span>
+            <span class="ui-badge" :class="statusBadgeClass(sectionMeta.douyin.status)">
               {{ statusLabel(sectionMeta.douyin.status) }}
             </span>
           </div>
@@ -654,7 +654,7 @@ onUnmounted(() => {
                 <div class="flex shrink-0 flex-wrap gap-2">
                   <button
                     type="submit"
-                    class="btn btn-sm btn-outline settings-btn-outline"
+                    class="ui-btn ui-btn-secondary ui-btn-sm"
                     :disabled="busy || scanningDouyin || !connected || !douyinCookie.trim()"
                   >
                     保存 Cookie
@@ -662,11 +662,11 @@ onUnmounted(() => {
                   <button
                     v-if="desktopDouyinLogin"
                     type="button"
-                    class="btn btn-sm btn-primary"
+                    class="ui-btn ui-btn-primary ui-btn-sm"
                     :disabled="busy || !connected || scanningDouyin"
                     @click="openDouyinScan"
                   >
-                    <span v-if="scanningDouyin" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                    <span v-if="scanningDouyin" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
                     {{ scanningDouyin ? "等待扫码…" : secrets.douyin_cookie ? "重新扫码登录" : "扫码登录" }}
                   </button>
                 </div>
@@ -709,8 +709,8 @@ onUnmounted(() => {
                 </div>
                 <span
                   v-if="platformHints[platform.id]"
-                  class="badge badge-soft badge-xs shrink-0"
-                  :class="platformHints[platform.id]?.ok ? 'badge-success' : 'badge-ghost'"
+                  class="ui-badge ui-badge-xs shrink-0"
+                  :class="platformHints[platform.id]?.ok ? 'ui-badge-success' : 'ui-badge-neutral'"
                 >
                   {{ platformHints[platform.id]?.label }}
                 </span>

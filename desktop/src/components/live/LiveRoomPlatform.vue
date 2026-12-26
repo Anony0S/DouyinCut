@@ -2,6 +2,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { productPlatformApi, type CatalogStatus } from '../../services/productPlatform'
 import type { LiveMonitor } from '../../services/liveMonitoring'
+import AppButton from '../ui/AppButton.vue'
 
 const props = defineProps<{ monitor: LiveMonitor; busy: boolean }>()
 const emit = defineEmits<{ synced: [] }>()
@@ -72,10 +73,10 @@ onUnmounted(stopPolling)
 
 <template>
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1" role="group" aria-label="直播间商品平台">
-    <span class="font-medium text-base-content">商品平台 达多多</span>
-    <button type="button" class="btn btn-xs" :disabled="busy || updating || syncing" @click="update">
+    <span class="font-medium text-base-content"><span class="live-platform-prefix">商品平台 </span>达多多</span>
+    <AppButton variant="secondary" size="xs" :disabled="busy || updating || syncing" @click="update">
       {{ syncing || updating ? '更新中…' : '更新商品' }}
-    </button>
+    </AppButton>
     <span v-if="status?.state === 'queued'" role="status">等待更新</span>
     <span v-else-if="status?.state === 'running'" role="status">
       已拉取 {{ status.downloaded }} / {{ status.total ?? '—' }} 条

@@ -6,9 +6,12 @@ import type { Job } from '../../api'
 import type { JobScope } from '../../services/jobs'
 import { useJobsStore } from '../../stores/jobs'
 import { useSessionStore } from '../../stores/session'
-import { jobStateBadgeClass, kindLabels, stateLabels, updatedTime } from '../../presentation'
+import { useOverlayEntry } from '../../composables/useOverlayStack'
+import { jobStateTone, kindLabels, stateLabels, updatedTime } from '../../presentation'
 import JobErrorDetails from '../JobErrorDetails.vue'
 import LiveIcon from '../live/LiveIcon.vue'
+import AppButton from '../ui/AppButton.vue'
+import AppBadge from '../ui/AppBadge.vue'
 
 const props = defineProps<{
   narrowViewport: boolean
@@ -30,6 +33,7 @@ const {
 const { busy, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention } = storeToRefs(session)
 
 const scrollArea = ref<HTMLElement | null>(null)
+const dockRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
 let resizeObserver: ResizeObserver | undefined
 let mounted = true
@@ -84,11 +88,17 @@ async function togglePin() {
   if (next && !initialized.value) void jobsStore.load(true)
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && isDrawerOpen.value) {
+// Only floating drawer mode joins the overlay Escape stack; pinned side-column stays non-modal.
+useOverlayEntry(isDrawerOpen, {
+  kind: 'drawer',
+  lockScroll: false,
+  restoreFocus: true,
+  container: () => dockRef.value,
+  onEscape: () => {
     closeDrawer()
-  }
-}
+    return true
+  },
+})
 
 // Keep the visible job row anchored when an SSE event inserts newer jobs above it.
 watch(jobs, async () => {
@@ -119,14 +129,12 @@ watch(isVisible, visible => {
 }, { immediate: true })
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeydown)
   resizeObserver = new ResizeObserver(checkScroll)
   if (scrollArea.value) resizeObserver.observe(scrollArea.value)
 })
 
 onUnmounted(() => {
   mounted = false
-  window.removeEventListener('keydown', onKeydown)
   resizeObserver?.disconnect()
 })
 </script>
@@ -144,10 +152,11 @@ onUnmounted(() => {
   <Transition :name="isPinnedEffective ? 'task-dock-none' : 'task-dock-slide'">
     <aside
       v-show="isVisible"
-      class="card card-border bg-base-100 task-dock"
+      ref="dockRef"
+      class="task-dock"
       :class="{
-        'is-pinned': isPinnedEffective,
-        'is-drawer': !isPinnedEffective,
+        'ui-panel is-pinned': isPinnedEffective,
+        'ui-panel-overlay is-drawer': !isPinnedEffective,
         'is-open': isDrawerOpen,
       }"
       aria-label="后台任务队列"
@@ -155,38 +164,41 @@ onUnmounted(() => {
     <div class="task-dock-head">
       <div class="task-dock-title">
         <h2>任务队列</h2>
-        <span class="badge badge-soft badge-sm" :class="activeJobs ? 'badge-info' : 'badge-neutral'">
+        <AppBadge :tone="activeJobs ? 'info' : 'neutral'" size="sm">
           {{ activeJobs }} 进行中
-        </span>
+        </AppBadge>
       </div>
       <div class="task-dock-head-actions">
-        <button
+        <AppButton
           v-if="!narrowViewport"
-          type="button"
-          class="btn btn-xs task-dock-pin-btn"
+          variant="secondary"
+          size="xs"
+          class="task-dock-pin-btn"
+          :active="pinned"
           :title="pinned ? '取消固定，切回抽屉模式' : '固定到右侧常驻显示'"
           :aria-pressed="pinned"
           @click="togglePin"
         >
           <LiveIcon name="pin" />
           <span>{{ pinned ? '已固定' : '固定右侧' }}</span>
-        </button>
-        <button
+        </AppButton>
+        <AppButton
           v-if="!isPinnedEffective"
-          type="button"
-          class="btn btn-ghost btn-xs btn-square"
+          variant="ghost"
+          size="xs"
+          icon
           aria-label="关闭任务栏"
           title="关闭任务栏"
           @click="closeDrawer"
         >
           <LiveIcon name="close" />
-        </button>
+        </AppButton>
       </div>
     </div>
 
     <div v-if="assetId" class="task-dock-scope-bar">
       <span :title="assetTitle || assetId">仅看：{{ assetTitle || assetId }}</span>
-      <button type="button" class="btn btn-xs" @click="jobsStore.clearProjectFocus()">查看全部</button>
+      <AppButton variant="secondary" size="xs" @click="jobsStore.clearProjectFocus()">查看全部</AppButton>
     </div>
 
     <div v-else class="task-dock-tabs" role="tablist" aria-label="任务筛选">
@@ -215,7 +227,7 @@ onUnmounted(() => {
       @scroll.passive="checkScroll"
     >
       <div v-if="!jobs.length && !loadError" class="task-dock-empty">
-        <span v-if="loading || !initialized" class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+        <span v-if="loading || !initialized" class="ui-spinner ui-spinner-sm" aria-hidden="true"></span>
         <span>{{ loading || !initialized ? '正在加载后台任务…' : '当前筛选下暂无任务' }}</span>
       </div>
 
@@ -223,7 +235,7 @@ onUnmounted(() => {
         v-for="job in jobs"
         :key="job.id"
         :data-job-id="job.id"
-        class="task-dock-item"
+        class="ui-surface-subtle task-dock-item"
         :class="{
           'is-linked': Boolean(job.asset_id && job.asset_id === highlightedAssetId),
           'is-failed': job.state === 'failed',
@@ -234,9 +246,9 @@ onUnmounted(() => {
         <div class="task-dock-item-top">
           <div class="task-dock-item-kind">
             <strong>{{ kindLabels[job.kind] || job.kind }}</strong>
-            <span class="badge badge-soft badge-xs" :class="jobStateBadgeClass(job.state)">
+            <AppBadge :tone="jobStateTone(job.state)" size="xs">
               {{ stateLabels[job.state] || job.state }}
-            </span>
+            </AppBadge>
           </div>
           <span class="task-dock-pct">{{ progressPercent(job.progress) }}%</span>
         </div>
@@ -255,8 +267,12 @@ onUnmounted(() => {
         </div>
 
         <progress
-          class="progress task-dock-progress"
-          :class="job.state === 'failed' ? 'progress-error' : job.state === 'paused' ? 'progress-warning' : job.state === 'succeeded' ? 'progress-success' : 'progress-primary'"
+          class="ui-progress task-dock-progress"
+          :class="{
+            'ui-progress-error': job.state === 'failed',
+            'ui-progress-warning': job.state === 'paused',
+            'ui-progress-success': job.state === 'succeeded',
+          }"
           :value="progressPercent(job.progress)"
           max="100"
           :aria-label="`${kindLabels[job.kind] || job.kind}进度`"
@@ -273,63 +289,63 @@ onUnmounted(() => {
             <time :datetime="new Date(job.created * 1000).toISOString()">{{ updatedTime(job.created) }}</time>
           </div>
           <div class="task-dock-item-actions">
-            <button
+            <AppButton
               v-if="['queued', 'running'].includes(job.state)"
-              type="button"
-              class="btn btn-xs"
+              variant="secondary"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', job, 'pause')"
-            >暂停</button>
-            <button
+            >暂停</AppButton>
+            <AppButton
               v-if="job.state === 'paused'"
-              type="button"
-              class="btn btn-xs btn-soft btn-primary"
+              variant="soft"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', job, 'resume')"
-            >恢复</button>
-            <button
+            >恢复</AppButton>
+            <AppButton
               v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')"
-              type="button"
-              class="btn btn-xs btn-primary"
+              variant="primary"
+              size="xs"
               :disabled="busy"
               title="确认已核查云端请求记录后，解除防重复提交保护"
               @click="emit('controlJob', job, 'acknowledge_asr_uncertain')"
-            >已核查重试</button>
-            <button
+            >已核查重试</AppButton>
+            <AppButton
               v-else-if="job.state === 'failed'"
-              type="button"
-              class="btn btn-xs btn-primary"
+              variant="primary"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', job, 'retry')"
-            >重试</button>
-            <button
+            >重试</AppButton>
+            <AppButton
               v-if="['queued', 'running', 'paused', 'pause_requested'].includes(job.state)"
-              type="button"
-              class="btn btn-ghost btn-xs"
+              variant="ghost"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', job, 'cancel')"
-            >取消</button>
+            >取消</AppButton>
           </div>
         </div>
       </article>
 
       <div v-if="loadError" class="task-dock-load-state" role="alert">
         <p>{{ loadError }}</p>
-        <button type="button" class="btn btn-xs" :disabled="loading || loadingMore" @click="jobsStore.retry()">重试加载</button>
+        <AppButton variant="secondary" size="xs" :disabled="loading || loadingMore" @click="jobsStore.retry()">重试加载</AppButton>
       </div>
       <div v-else-if="jobs.length" class="task-dock-load-state" role="status" aria-live="polite">
         <template v-if="loadingMore">
-          <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+          <span class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
           <span>正在加载更多…</span>
         </template>
-        <button v-else-if="hasMore" type="button" class="btn btn-ghost btn-xs" :disabled="loading" @click="jobsStore.loadMore()">加载更多</button>
+        <AppButton v-else-if="hasMore" variant="ghost" size="xs" :disabled="loading" @click="jobsStore.loadMore()">加载更多</AppButton>
         <span v-else>已加载全部 {{ jobs.length }} 项</span>
       </div>
     </div>
 
     <div class="task-dock-footer">
       <span>已加载 {{ jobs.length }} 项 · 每次 20 条</span>
-      <button v-if="showBackToTop" type="button" class="btn btn-xs" @click="backToTop">↑ 回到顶部</button>
+      <AppButton v-if="showBackToTop" variant="secondary" size="xs" @click="backToTop">↑ 回到顶部</AppButton>
     </div>
     </aside>
   </Transition>

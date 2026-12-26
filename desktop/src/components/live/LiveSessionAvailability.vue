@@ -3,6 +3,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watc
 import { RouterLink } from 'vue-router'
 import { ApiError } from '../../api'
 import { productPlatformApi, type SessionAvailabilityStatus } from '../../services/productPlatform'
+import AppButton from '../ui/AppButton.vue'
 
 const props = defineProps<{
   monitorId: string
@@ -129,22 +130,22 @@ onUnmounted(deactivate)
 
 <template>
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1" role="group" aria-label="本场商品库存检测">
-    <span v-if="platform === 'xingdou'" class="font-medium text-base-content">商品平台 星斗</span>
-    <button
-      type="button"
-      class="btn btn-xs"
+    <span v-if="platform === 'xingdou'" class="font-medium text-base-content"><span class="live-platform-prefix">商品平台 </span>星斗</span>
+    <AppButton
+      variant="secondary"
+      size="xs"
       :disabled="busy || submitting || running || !hasProducts"
       :title="hasProducts ? '批量检测本场讲解商品是否有货及库存' : '当前场次暂无可检测商品'"
       @click="refreshAvailability">
       {{ buttonLabel }}
-    </button>
+    </AppButton>
     <span v-if="status?.state === 'queued'" role="status">等待检测</span>
     <span v-else-if="status?.state === 'running'" role="status">
       已检测 {{ status.checked }} / {{ status.total }} 件
     </span>
     <p v-if="effectiveError" class="basis-full flex flex-wrap items-center gap-x-2 gap-y-1 text-error" role="alert">
       <span>{{ effectiveError }}</span>
-      <RouterLink v-if="needsAuth" :to="settingsRoute" class="link link-primary">前往设置</RouterLink>
+      <RouterLink v-if="needsAuth" :to="settingsRoute" class="font-medium text-accent-ink underline underline-offset-2 hover:opacity-85">前往设置</RouterLink>
     </p>
   </div>
 </template>

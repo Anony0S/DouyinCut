@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { LiveSession, LiveSessionSummary } from '../../services/liveMonitoring'
 
 type SessionTiming = Pick<LiveSessionSummary, 'status' | 'started' | 'ended' | 'end_time_source'>
@@ -8,6 +8,8 @@ import SelectionSlider from '../SelectionSlider.vue'
 import LiveIcon from './LiveIcon.vue'
 import { formatBytes, formatLiveTime } from './presentation'
 import RecordingDatePicker from './RecordingDatePicker.vue'
+import AppButton from '../ui/AppButton.vue'
+import { matchesMainWindowSize } from '../../window-preferences'
 
 const props = defineProps<{
   sessions: LiveSessionSummary[]
@@ -27,6 +29,85 @@ const props = defineProps<{
   recordingDatesVersion?: number
 }>()
 const emit = defineEmits<{ select: [id: string]; 'date-change': [date: string] }>()
+function readCompactViewport() {
+  if (typeof window === 'undefined') return false
+  if (typeof document !== 'undefined' && document.hidden) return false
+  const width = typeof window.innerWidth === 'number' ? window.innerWidth : 0
+  const height = typeof window.innerHeight === 'number' ? window.innerHeight : 0
+  if (!width || !height) return false
+  return width <= 1480 || height <= 920
+}
+const compactViewport = ref(readCompactViewport())
+const userTrackExpanded = ref<boolean | null>(null)
+let compactTimer: ReturnType<typeof setTimeout> | undefined
+let compactSuspended = false
+let compactRevision = 0
+function cancelCompactCheck() {
+  compactRevision++
+  if (compactTimer !== undefined) clearTimeout(compactTimer)
+  compactTimer = undefined
+}
+function suspendCompactViewport() {
+  cancelCompactCheck()
+  compactSuspended = true
+}
+function resumeCompactViewport() {
+  compactSuspended = false
+  scheduleCompactViewport()
+}
+function scheduleCompactViewport() {
+  cancelCompactCheck()
+  if (compactSuspended) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  const width = typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 0
+  const height = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 0
+  if (!width || !height) return
+  const revision = compactRevision
+  compactTimer = setTimeout(async () => {
+    compactTimer = undefined
+    if (compactSuspended || (typeof document !== 'undefined' && document.hidden)) return
+    const matchesWindow = await matchesMainWindowSize()
+    if (revision !== compactRevision || !matchesWindow) return
+    const next = readCompactViewport()
+    if (next !== compactViewport.value) {
+      compactViewport.value = next
+      userTrackExpanded.value = null
+    }
+  }, 100)
+}
+const trackCollapsed = computed(() => {
+  if (!props.selectedSession) return false
+  if (userTrackExpanded.value !== null) return !userTrackExpanded.value
+  return compactViewport.value && props.sessions.length <= 1
+})
+function toggleTrack() {
+  userTrackExpanded.value = trackCollapsed.value
+}
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', scheduleCompactViewport)
+    window.addEventListener('blur', suspendCompactViewport)
+    window.addEventListener('focus', resumeCompactViewport)
+    window.addEventListener('douyincut-window-hiding', suspendCompactViewport)
+    window.addEventListener('douyincut-window-restored', resumeCompactViewport)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', scheduleCompactViewport)
+  }
+})
+onUnmounted(() => {
+  cancelCompactCheck()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', scheduleCompactViewport)
+    window.removeEventListener('blur', suspendCompactViewport)
+    window.removeEventListener('focus', resumeCompactViewport)
+    window.removeEventListener('douyincut-window-hiding', suspendCompactViewport)
+    window.removeEventListener('douyincut-window-restored', resumeCompactViewport)
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', scheduleCompactViewport)
+  }
+})
 const chronological = computed(() => [...props.sessions].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)))
 function previousDay() {
   if (props.loading) return
@@ -99,23 +180,24 @@ function clipsLabel(item: LiveSession) {
 </script>
 
 <template>
-  <section class="card card-border bg-base-100 live-recording-timeline" aria-label="录制时间线">
+  <section class="ui-panel live-recording-timeline" :class="{ 'is-track-collapsed': trackCollapsed }" aria-label="录制时间线">
     <div class="live-recording-timeline-heading">
       <div class="live-recording-timeline-top">
         <div class="live-recording-timeline-title">
+          <slot name="room" />
           <h3>录制场次</h3>
           <span class="text-base-content/60">{{ label }} · {{ sessions.length }} 场</span>
         </div>
         <div class="live-recording-timeline-controls">
-          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading"
-            aria-label="前一天" @click="previousDay">前一天</button>
+          <AppButton variant="ghost" size="xs" :disabled="loading"
+            aria-label="前一天" @click="previousDay">前一天</AppButton>
           <RecordingDatePicker :value="date" :max="maxDate" :disabled="loading"
             :load-dates="loadRecordingDates" :cache-version="recordingDatesVersion"
             @change="emit('date-change', $event)" />
-          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading || !date || date >= maxDate"
-            aria-label="后一天" @click="nextDay">后一天</button>
-          <button type="button" class="btn btn-ghost btn-xs" :disabled="loading || !date"
-            aria-label="回到今天" @click="$emit('date-change', '')">回到今天</button>
+          <AppButton variant="ghost" size="xs" :disabled="loading || !date || date >= maxDate"
+            aria-label="后一天" @click="nextDay">后一天</AppButton>
+          <AppButton variant="ghost" size="xs" :disabled="loading || !date"
+            aria-label="回到今天" @click="$emit('date-change', '')">回到今天</AppButton>
           <span v-if="loading" role="status" class="live-sr-only">正在读取…</span>
         </div>
       </div>
@@ -126,24 +208,36 @@ function clipsLabel(item: LiveSession) {
           <span class="live-recording-timeline-duration">{{ duration(selectedSession) }}</span>
           <span class="text-base-content/60">· {{ state(selectedSession) }}</span>
         </div>
-        <ConfirmPopover
-          :key="selectedSession.id"
-          :title="`删除录制场次「${formatLiveTime(selectedSession.started)}」？`"
-          :message="deleteMessage(selectedSession)"
-          confirm-label="确定删除场次"
-          :confirm-action="() => deleteSession(selectedSession)"
-          :disabled="busy || loading || selectedSession.status === 'recording'"
-          v-slot="{ open, expanded, popoverId }">
-          <button type="button" class="btn btn-ghost btn-xs text-error shrink-0"
+        <div class="live-recording-timeline-summary-actions">
+          <AppButton
+            variant="ghost"
+            size="xs"
+            class="live-timeline-track-toggle shrink-0"
+            :aria-expanded="!trackCollapsed"
+            :title="trackCollapsed ? '展开 24 小时录制场次时间轴' : '收起 24 小时录制场次时间轴'"
+            @click="toggleTrack">
+            <LiveIcon :name="trackCollapsed ? 'chevron-down' : 'chevron-up'" />
+            {{ trackCollapsed ? '展开场次轴' : '收起场次轴' }}
+          </AppButton>
+          <ConfirmPopover
+            :key="selectedSession.id"
+            :title="`删除录制场次「${formatLiveTime(selectedSession.started)}」？`"
+            :message="deleteMessage(selectedSession)"
+            confirm-label="确定删除场次"
+            :confirm-action="() => deleteSession(selectedSession)"
             :disabled="busy || loading || selectedSession.status === 'recording'"
-            :title="selectedSession.status === 'recording' ? '录制中的场次不能删除' : '删除当前录制场次'"
-            :aria-label="`删除录制场次：${summary(selectedSession)}`"
-            :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog"
-            @click="open">
-            <LiveIcon name="trash" />
-            删除场次
-          </button>
-        </ConfirmPopover>
+            v-slot="{ open, expanded, popoverId }">
+            <AppButton variant="ghost-danger" size="xs" class="shrink-0"
+              :disabled="busy || loading || selectedSession.status === 'recording'"
+              :title="selectedSession.status === 'recording' ? '录制中的场次不能删除' : '删除当前录制场次'"
+              :aria-label="`删除录制场次：${summary(selectedSession)}`"
+              :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog"
+              @click="open">
+              <LiveIcon name="trash" />
+              删除场次
+            </AppButton>
+          </ConfirmPopover>
+        </div>
       </div>
     </div>
     <div class="live-recording-timeline-scroll">
@@ -154,7 +248,7 @@ function clipsLabel(item: LiveSession) {
         <div class="live-recording-timeline-track" role="group" aria-label="选择录制场次">
           <SelectionSlider :key="start" :selection="selectedId" :layout="sessions" />
           <button v-for="item in chronological" :key="item.id" type="button"
-            class="btn btn-sm live-recording-timeline-period"
+            class="live-recording-timeline-period"
             :class="{ 'is-selected': item.id === selectedId, 'is-recording': item.status === 'recording' }"
             :style="position(item)" :aria-label="`选择录制场次：${summary(item)}`"
             :aria-pressed="item.id === selectedId"

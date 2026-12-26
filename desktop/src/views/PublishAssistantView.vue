@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { writeClipboard } from '../clipboard'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
+import AppModal from '../components/ui/AppModal.vue'
 import {
   formatPublishDuration,
   formatTitleSuggestionFullText,
@@ -107,11 +108,11 @@ watch(currentVideo, video => {
 }, { immediate: true })
 
 function platformBadgeClass(platform: PublishProductCartPlatform | null): string {
-  if (platform === 'xingdongli') return 'badge-primary'
-  if (platform === 'xingdou') return 'badge-secondary'
-  if (platform === 'daduoduo') return 'badge-accent'
-  if (platform === 'douyin_live') return 'badge-info'
-  return 'badge-neutral'
+  if (platform === 'xingdongli') return 'ui-badge-accent'
+  if (platform === 'xingdou') return 'ui-badge-info'
+  if (platform === 'daduoduo') return 'ui-badge-success'
+  if (platform === 'douyin_live') return 'ui-badge-info'
+  return 'ui-badge-neutral'
 }
 
 function setFeedback(kind: 'success' | 'warning' | 'error', text: string) {
@@ -266,15 +267,13 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('douyincut-publish-select', onSelectEvent)
 })
-const previewDialog = ref<HTMLDialogElement>()
-watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 </script>
 
 <template>
   <div class="assistant-shell" :class="{ 'is-collapsed': collapsed }">
     <!-- 折叠态窄轨 -->
     <div v-if="collapsed" class="assistant-rail">
-      <button type="button" class="btn btn-ghost btn-square btn-sm" title="展开抖音发布助手" aria-label="展开抖音发布助手" @click="toggleCollapse">
+      <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon" title="展开抖音发布助手" aria-label="展开抖音发布助手" @click="toggleCollapse">
         <LiveIcon name="sidebar-expand" class="size-4" />
       </button>
       <span
@@ -283,7 +282,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         :style="{ background: currentAccount.color }"
         :title="`当前账号：${currentAccount.name}`">
       </span>
-      <span class="badge badge-xs badge-primary tabular-nums" :title="`当前账号待发布 ${accountPendingVideos.length} 条`">
+      <span class="ui-badge ui-badge-accent ui-badge-xs ui-badge-pill" :title="`当前账号待发布 ${accountPendingVideos.length} 条`">
         {{ accountPendingVideos.length }}
       </span>
     </div>
@@ -299,32 +298,32 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
           </div>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button type="button" class="btn btn-ghost btn-square btn-xs" title="刷新扫描视频" aria-label="刷新扫描视频" :disabled="loading" @click="loadOverview()">
+          <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon" title="刷新扫描视频" aria-label="刷新扫描视频" :disabled="loading" @click="loadOverview()">
             <LiveIcon name="refresh" class="size-3.5" :class="{ 'animate-spin': loading }" />
           </button>
-          <button type="button" class="btn btn-ghost btn-square btn-xs" title="收起助手栏" aria-label="收起助手栏" @click="toggleCollapse">
+          <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon" title="收起助手栏" aria-label="收起助手栏" @click="toggleCollapse">
             <LiveIcon name="sidebar-collapse" class="size-3.5" />
           </button>
         </div>
       </header>
 
       <div class="assistant-body">
-        <div v-if="feedback" class="alert alert-soft text-xs py-2 px-3" :class="feedback.kind === 'error' ? 'alert-error' : feedback.kind === 'warning' ? 'alert-warning' : 'alert-success'" role="status">
+        <div v-if="feedback" class="ui-alert text-xs py-2 px-3" :class="feedback.kind === 'error' ? 'ui-alert-error' : feedback.kind === 'warning' ? 'ui-alert-warning' : 'assistant-alert-success'" role="status">
           <span class="leading-relaxed">{{ feedback.text }}</span>
-          <button type="button" class="btn btn-ghost btn-xs btn-square shrink-0" aria-label="关闭提示" @click="feedback = null">
+          <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon shrink-0" aria-label="关闭提示" @click="feedback = null">
             <LiveIcon name="close" class="size-3.5" />
           </button>
         </div>
 
-        <div v-if="loadError" class="alert alert-soft alert-error text-xs py-2 px-3" role="alert">
+        <div v-if="loadError" class="ui-alert ui-alert-error text-xs py-2 px-3" role="alert">
           <span>{{ loadError }}</span>
-          <button type="button" class="btn btn-xs" @click="loadOverview()">重试</button>
+          <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click="loadOverview()">重试</button>
         </div>
 
         <!-- 选择发布视频 -->
         <select
           v-model="selectedVideoKey"
-          class="select select-sm w-full"
+          class="ui-select ui-select-sm w-full"
           :disabled="!activeVideos.length"
           :title="currentVideo ? (currentVideo.product_name || currentVideo.filename) : undefined"
           aria-label="切换当前发布视频">
@@ -363,7 +362,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                 <strong class="text-sm font-semibold truncate" :title="currentVideo.product_name || currentVideo.filename">
                   {{ currentVideo.product_name || currentVideo.filename }}
                 </strong>
-                <span class="badge badge-xs badge-soft shrink-0" :class="currentVideo.status === 'published' ? 'badge-success' : 'badge-info'">
+                <span class="ui-badge ui-badge-xs shrink-0" :class="currentVideo.status === 'published' ? 'ui-badge-success' : 'ui-badge-info'">
                   {{ currentVideo.status === 'published' ? '已发布' : '待发布' }}
                 </span>
               </div>
@@ -374,16 +373,16 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                 <span>{{ formatSize(currentVideo.size_bytes) }}</span>
               </div>
               <div class="assistant-quick">
-                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="revealCurrentVideo">定位</button>
-                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.path, '视频路径')">复制路径</button>
-                <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.cover_path, '封面路径')">复制封面</button>
-                <button type="button" class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0" @click="copyValue(currentVideo.product_name || currentVideo.filename, '标题')">复制标题</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="revealCurrentVideo">定位</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="copyValue(currentVideo.path, '视频路径')">复制路径</button>
+                <button v-if="currentVideo.cover_path" type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="copyValue(currentVideo.cover_path, '封面路径')">复制封面</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="copyValue(currentVideo.product_name || currentVideo.filename, '标题')">复制标题</button>
               </div>
             </div>
           </div>
           <button
             type="button"
-            class="btn btn-sm btn-primary w-full"
+            class="ui-btn ui-btn-primary ui-btn-sm w-full"
             :disabled="Boolean(actionBusy)"
             @click="handleInjectVideo">
             <LiveIcon name="upload" class="size-4" />
@@ -400,14 +399,14 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <div class="flex items-center gap-1.5">
               <span
                 v-if="currentVideo.product_cart.platform_label"
-                class="badge badge-xs badge-soft"
+                class="ui-badge ui-badge-xs"
                 :class="platformBadgeClass(currentVideo.product_cart.platform)">
                 {{ currentVideo.product_cart.platform_label }}
               </span>
               <button
                 v-if="currentVideo.product_cart.platform !== 'daduoduo'"
                 type="button"
-                class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0"
+                class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon"
                 :disabled="resolvingProductLinkKey === currentVideo.file_key"
                 title="重新获取最新商品链接"
                 aria-label="刷新商品链接"
@@ -438,7 +437,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               <div class="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  class="btn btn-xs btn-soft btn-primary"
+                  class="ui-btn ui-btn-soft ui-btn-xs"
                   @click="copyValue(currentVideo.product_cart.promotion_url, '商品链接')">
                   <LiveIcon name="copy" class="size-3" />
                   复制商品链接
@@ -457,7 +456,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               <div class="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  class="btn btn-xs btn-outline border-[var(--app-border)]"
+                  class="ui-btn ui-btn-secondary ui-btn-xs"
                   @click="copyValue(currentVideo.product_cart.product_id, '商品 ID')">
                   <LiveIcon name="copy" class="size-3" />
                   复制商品 ID
@@ -473,11 +472,11 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <span><LiveIcon name="sparkles" />推荐标题与话题</span>
             <button
               type="button"
-              class="btn btn-xs"
-              :class="currentTitleSuggestions.length ? 'btn-ghost' : 'btn-soft btn-primary'"
+              class="ui-btn ui-btn-xs"
+              :class="currentTitleSuggestions.length ? 'ui-btn-ghost' : 'ui-btn-soft'"
               :disabled="Boolean(generatingVideoKey)"
               @click="handleGenerateTitleSuggestions(currentTitleSuggestions.length > 0)">
-              <span v-if="generatingCurrentTitles" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+              <span v-if="generatingCurrentTitles" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
               {{ generatingCurrentTitles ? '生成中…' : (currentTitleSuggestions.length ? '重新生成' : 'AI 生成') }}
             </button>
           </div>
@@ -500,13 +499,13 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               <div class="flex items-center justify-end gap-1 pt-0.5">
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost px-1.5 h-6 min-h-0"
+                  class="ui-btn ui-btn-ghost ui-btn-xs"
                   @click="copyValue(item.title, '推荐标题')">
                   复制标题
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-soft btn-primary px-2 h-6 min-h-0"
+                  class="ui-btn ui-btn-soft ui-btn-xs"
                   @click="copyValue(formatTitleSuggestionFullText(item), item.body ? '标题、正文与话题' : '标题与话题')">
                   复制全文
                 </button>
@@ -534,7 +533,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             :confirm-action="togglePublishedStatus">
             <button
               type="button"
-              class="btn btn-sm btn-outline border-[var(--app-border)] w-full"
+              class="ui-btn ui-btn-secondary ui-btn-sm w-full"
               :disabled="actionBusy === 'status'"
               @click="open">
               <LiveIcon name="check" class="size-4" />
@@ -546,21 +545,32 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
     </template>
 
     <!-- 封面预览 -->
-    <Transition name="app-modal">
-      <dialog v-if="coverPreviewOpen && currentVideo?.cover_url" ref="previewDialog" class="modal" aria-label="3:4 封面预览" @cancel.prevent="coverPreviewOpen = false">
-        <section class="modal-box p-4 max-w-[300px]">
-          <h2 class="dialog-title"><LiveIcon name="image" />封面预览</h2>
-          <img :src="currentVideo.cover_url" :alt="currentVideo.product_name || currentVideo.filename" class="max-h-[62dvh] w-full rounded-lg object-contain" />
-          <div class="modal-action mt-3">
-            <button v-if="currentVideo.cover_path" type="button" class="btn btn-xs btn-outline border-[var(--app-border)]" @click="copyValue(currentVideo.cover_path, '封面路径')">
-              复制封面
-            </button>
-            <button type="button" class="btn btn-xs" @click="coverPreviewOpen = false">关闭</button>
-          </div>
-        </section>
-        <button type="button" class="modal-backdrop" aria-label="关闭封面预览" @click="coverPreviewOpen = false"></button>
-      </dialog>
-    </Transition>
+    <AppModal
+      :open="Boolean(coverPreviewOpen && currentVideo?.cover_url)"
+      title="封面预览"
+      size="custom"
+      box-class="max-w-[300px] p-4"
+      aria-label="3:4 封面预览"
+      @close="coverPreviewOpen = false">
+      <template #icon>
+        <LiveIcon name="image" />
+      </template>
+      <img
+        v-if="currentVideo?.cover_url"
+        :src="currentVideo.cover_url"
+        :alt="currentVideo.product_name || currentVideo.filename"
+        class="max-h-[62dvh] w-full rounded-lg object-contain" />
+      <template #footer>
+        <button
+          v-if="currentVideo?.cover_path"
+          type="button"
+          class="ui-btn ui-btn-secondary ui-btn-xs"
+          @click="copyValue(currentVideo.cover_path, '封面路径')">
+          复制封面
+        </button>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click="coverPreviewOpen = false">关闭</button>
+      </template>
+    </AppModal>
   </div>
 </template>
 
@@ -708,5 +718,11 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 
 .assistant-status-wrap :deep(.confirm-popover-anchor) {
   width: 100%;
+}
+
+.assistant-alert-success {
+  border-color: var(--ui-status-success-border);
+  background: var(--ui-status-success-bg);
+  color: var(--ui-status-success-text);
 }
 </style>

@@ -607,7 +607,7 @@ defineExpose({ close, leave, measureHitRegions })
   transition: width var(--resize), gap var(--resize), opacity 160ms ease;
 }
 .is-floating:not(.is-detached) { visibility: hidden; }
-.floating-stage:not(.menu-open) .activity-island.is-floating:not(:hover, .expanded, .is-dragging) {
+.floating-stage:not(.is-menu-open) .activity-island.is-floating:not(:hover, .expanded, .is-dragging) {
   opacity: var(--island-opacity);
 }
 .upward .activity-island.is-floating {

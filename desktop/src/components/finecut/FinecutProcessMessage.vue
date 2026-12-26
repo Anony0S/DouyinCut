@@ -115,7 +115,7 @@ const summaryHeadline = computed(() => {
       @click="toggle"
     >
       <span v-if="!(tone === 'running' && hideLeadSpinner)" class="fc-chat-proc-lead" aria-hidden="true">
-        <span v-if="tone === 'running'" class="loading loading-spinner loading-xs text-primary"></span>
+        <span v-if="tone === 'running'" class="ui-spinner ui-spinner-xs"></span>
         <LiveIcon v-else-if="tone === 'ok'" name="check" />
         <LiveIcon v-else name="alert" />
       </span>

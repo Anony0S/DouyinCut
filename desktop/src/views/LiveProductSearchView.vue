@@ -4,6 +4,8 @@ import { duration } from '../api'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import WindowTitlebar from '../components/WindowTitlebar.vue'
 import LiveIcon from '../components/live/LiveIcon.vue'
+import AppBadge from '../components/ui/AppBadge.vue'
+import AppButton from '../components/ui/AppButton.vue'
 import {
   formatBytes,
   formatLiveTime,
@@ -229,15 +231,15 @@ function formatSecondsText(seconds: number) {
 }
 
 function periodStateInfo(item: LiveProductPeriodSearchItem) {
-  if (item.mapping_error) return { label: '映射异常', color: 'badge-error', tip: item.mapping_error }
+  if (item.mapping_error) return { label: '映射异常', color: 'ui-badge-error', tip: item.mapping_error }
   if (!item.can_merge) {
-    if (item.has_recording_sources) return { label: '待封存', color: 'badge-warning', tip: '录制中，待分段封存后可合并' }
-    if (item.has_missing_sources) return { label: '源已清理', color: 'badge-neutral', tip: '对应录制文件已缺失或被清理' }
-    return { label: '不可切分', color: 'badge-neutral', tip: '该次讲解不足 1 秒或无可用录制来源' }
+    if (item.has_recording_sources) return { label: '待封存', color: 'ui-badge-warning', tip: '录制中，待分段封存后可合并' }
+    if (item.has_missing_sources) return { label: '源已清理', color: 'ui-badge-neutral', tip: '对应录制文件已缺失或被清理' }
+    return { label: '不可切分', color: 'ui-badge-neutral', tip: '该次讲解不足 1 秒或无可用录制来源' }
   }
-  if (item.has_missing_sources) return { label: '部分缺失', color: 'badge-warning', tip: '部分录制分段缺失，合并时可确认仅拼可用部分' }
-  if (item.has_recording_sources) return { label: '部分待封存', color: 'badge-info', tip: '已封存部分可合并，未封存尾段暂跳过' }
-  return { label: '可合并', color: 'badge-success', tip: '已封存，可直接合并' }
+  if (item.has_missing_sources) return { label: '部分缺失', color: 'ui-badge-warning', tip: '部分录制分段缺失，合并时可确认仅拼可用部分' }
+  if (item.has_recording_sources) return { label: '部分待封存', color: 'ui-badge-info', tip: '已封存部分可合并，未封存尾段暂跳过' }
+  return { label: '可合并', color: 'ui-badge-success', tip: '已封存，可直接合并' }
 }
 
 async function openSourceSegment(item: LiveProductPeriodSearchItem) {
@@ -438,17 +440,19 @@ onBeforeUnmount(() => {
       </template>
     </WindowTitlebar>
 
-    <div v-if="toasts.length" class="toast toast-top toast-end z-50 pt-11">
+    <div v-if="toasts.length" class="fixed right-4 top-[calc(var(--titlebar-height)+12px)] z-50 flex flex-col items-end gap-2">
       <div
         v-for="item in toasts"
         :key="item.id"
         role="status"
-        class="alert max-w-md shadow-md text-sm"
-        :class="item.kind === 'error' ? 'alert-error' : 'alert-success'">
+        class="ui-alert max-w-md shadow-md text-sm"
+        :class="item.kind === 'error'
+          ? 'ui-alert-error'
+          : 'border-[var(--ui-status-success-border)] bg-[var(--ui-status-success-bg)] text-[var(--ui-status-success-text)]'">
         <span>{{ item.text }}</span>
-        <button type="button" class="btn btn-ghost btn-xs btn-square" aria-label="关闭提示" @click="dismissToast(item.id)">
-          <LiveIcon name="close" class="size-3.5" />
-        </button>
+        <AppButton variant="ghost" size="xs" icon aria-label="关闭提示" @click="dismissToast(item.id)">
+          <LiveIcon name="close" />
+        </AppButton>
       </div>
     </div>
 
@@ -460,8 +464,8 @@ onBeforeUnmount(() => {
           </div>
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <h1 class="text-lg font-bold tracking-tight sm:text-xl">跨场次商品搜索与合并</h1>
-              <span v-if="monitorName" class="badge badge-soft badge-neutral badge-sm max-w-64 truncate" :title="monitorName">
+              <h1 class="search-title">跨场次商品搜索与合并</h1>
+              <span v-if="monitorName" class="ui-badge max-w-64 truncate" :title="monitorName">
                 {{ monitorName }}
               </span>
             </div>
@@ -471,57 +475,57 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="ml-auto flex items-center gap-2">
-          <button type="button" class="btn btn-sm btn-ghost border-base-300 bg-base-100" :disabled="searchLoading || mergesLoading"
+          <AppButton variant="secondary" size="sm" :disabled="searchLoading || mergesLoading"
             @click="refreshAll">
-            <LiveIcon name="refresh" class="size-4" :class="{ 'animate-spin': searchLoading || mergesLoading }" />
+            <LiveIcon name="refresh" :class="{ 'animate-spin': searchLoading || mergesLoading }" />
             刷新
-          </button>
+          </AppButton>
         </div>
       </header>
 
-      <p v-if="!monitorId" role="alert" class="alert alert-soft alert-error">
+      <p v-if="!monitorId" role="alert" class="ui-alert ui-alert-error">
         请在直播监控页选择直播间后打开跨场次商品搜索窗口。
       </p>
 
       <div v-else class="grid min-h-0 flex-1 grid-cols-1 gap-3.5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <!-- 左侧：跨场次商品讲解搜索与勾选 -->
-        <section class="card card-border flex min-h-0 flex-col bg-base-100 border-base-300" aria-label="全量场次商品搜索">
+        <section class="ui-panel min-h-0 overflow-hidden" aria-label="全量场次商品搜索">
           <div class="flex shrink-0 flex-col gap-2.5 border-b border-base-300 p-3.5">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <LiveIcon name="bag" class="size-4 text-primary" />
                 <h2 class="text-sm font-semibold">全量场次讲解搜索</h2>
-                <span class="badge badge-ghost badge-sm tabular-nums">{{ totalPeriods }} 条</span>
+                <span class="ui-badge tabular-nums">{{ totalPeriods }} 条</span>
               </div>
-              <span v-if="selectedCount" class="badge badge-soft badge-primary badge-sm tabular-nums">
+              <AppBadge v-if="selectedCount" tone="accent" class="tabular-nums">
                 已勾选 {{ selectedCount }} 段
-              </span>
+              </AppBadge>
             </div>
 
             <form class="flex items-center gap-2" autocomplete="off" @submit.prevent="loadPeriods(0)">
               <label for="cross-search-keyword" class="sr-only">搜索商品名或商品 ID</label>
-              <div class="input input-sm min-w-0 flex-1 gap-2 border-base-300 bg-base-200/70">
-                <LiveIcon name="search" class="size-4 shrink-0 text-base-content/55" />
+              <div class="relative min-w-0 flex-1">
+                <LiveIcon name="search" class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-base-content/55" />
                 <input
                   id="cross-search-keyword"
                   v-model="keyword"
                   type="search"
-                  class="min-w-0 border-0 bg-transparent p-0"
+                  class="ui-input ui-input-sm pl-8"
                   maxlength="200"
                   placeholder="输入商品名称关键词或商品 ID，留空查看全部" />
               </div>
-              <button type="submit" class="btn btn-primary btn-sm shrink-0 px-4" :disabled="searchLoading">
+              <AppButton type="submit" variant="primary" size="sm" class="shrink-0 px-4" :disabled="searchLoading">
                 搜索
-              </button>
+              </AppButton>
             </form>
 
-            <div class="flex flex-wrap items-center gap-2 text-xs">
+            <div class="search-filters flex flex-wrap items-center gap-2 text-xs">
               <label
                 class="inline-flex items-center gap-1.5 text-base-content/80"
                 :class="mergeablePeriods.length ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'">
                 <input
                   type="checkbox"
-                  class="checkbox checkbox-xs"
+                  class="ui-checkbox ui-checkbox-xs"
                   :checked="allVisibleSelected"
                   :indeterminate="someVisibleSelected"
                   :disabled="!mergeablePeriods.length || searchLoading"
@@ -532,7 +536,7 @@ onBeforeUnmount(() => {
 
               <select
                 v-model="daysFilter"
-                class="select select-xs border-base-300 bg-base-100 w-auto"
+                class="ui-select ui-select-xs"
                 aria-label="时间范围"
                 @change="loadPeriods(0)">
                 <option :value="null">全部时间</option>
@@ -543,7 +547,7 @@ onBeforeUnmount(() => {
 
               <select
                 v-model.number="minDurationFilter"
-                class="select select-xs border-base-300 bg-base-100 w-auto"
+                class="ui-select ui-select-xs"
                 aria-label="最小时长"
                 @change="loadPeriods(0)">
                 <option :value="0">不限时长</option>
@@ -555,7 +559,7 @@ onBeforeUnmount(() => {
 
               <select
                 v-model="sortBy"
-                class="select select-xs border-base-300 bg-base-100 w-auto"
+                class="ui-select ui-select-xs"
                 aria-label="排序方式"
                 @change="loadPeriods(0)">
                 <option value="time_desc">最新优先</option>
@@ -567,7 +571,7 @@ onBeforeUnmount(() => {
                 <input
                   v-model="onlyAvailable"
                   type="checkbox"
-                  class="checkbox checkbox-xs"
+                  class="ui-checkbox ui-checkbox-xs"
                   @change="loadPeriods(0)" />
                 <span>仅看可合并</span>
               </label>
@@ -582,12 +586,12 @@ onBeforeUnmount(() => {
             aria-label="搜索结果列表"
             :aria-busy="searchLoading">
             <div v-if="searchLoading" class="py-12 text-center text-sm text-base-content/65">
-              <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+              <span class="ui-spinner ui-spinner-sm" aria-hidden="true"></span>
               <p class="mt-2">正在搜索历史场次讲解…</p>
             </div>
-            <div v-else-if="searchError" role="alert" class="alert alert-soft alert-error text-sm">
+            <div v-else-if="searchError" role="alert" class="ui-alert ui-alert-error text-sm">
               <span>{{ searchError }}</span>
-              <button type="button" class="btn btn-xs" @click="loadPeriods(offset)">重试</button>
+              <AppButton variant="secondary" size="xs" @click="loadPeriods(offset)">重试</AppButton>
             </div>
             <template v-else-if="periods.length">
               <article
@@ -599,7 +603,7 @@ onBeforeUnmount(() => {
                   : 'border-base-300 bg-[var(--card-bg)] hover:bg-base-200/40'">
                 <input
                   type="checkbox"
-                  class="checkbox checkbox-sm mt-1 shrink-0"
+                  class="ui-checkbox ui-checkbox-sm mt-1 shrink-0"
                   :checked="Boolean(selectedMap[item.id])"
                   :disabled="!item.can_merge"
                   :title="item.can_merge ? '勾选加入合并' : periodStateInfo(item).tip"
@@ -617,14 +621,14 @@ onBeforeUnmount(() => {
                       {{ item.product_name || `商品 ${item.promotion_id}` }}
                     </strong>
                     <span
-                      class="badge badge-xs badge-soft shrink-0"
+                      class="ui-badge ui-badge-xs shrink-0"
                       :class="periodStateInfo(item).color"
                       :title="periodStateInfo(item).tip">
                       {{ periodStateInfo(item).label }}
                     </span>
                     <span
                       v-if="periodPlatformBadge(item.platform_product)"
-                      class="badge badge-xs badge-soft shrink-0"
+                      class="ui-badge ui-badge-xs shrink-0"
                       :class="periodPlatformBadge(item.platform_product)!.color"
                       :title="periodPlatformBadge(item.platform_product)!.title">
                       {{ periodPlatformBadge(item.platform_product)!.label }}
@@ -646,17 +650,17 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-xs border-base-300"
+                  <AppButton
+                    variant="secondary"
+                    size="xs"
                     :disabled="!item.first_ready_source || actionBusyId === `source:${item.id}`"
                     :title="item.first_ready_source
                       ? `用系统默认播放器打开源录制文件（起始于文件内 ${formatOffset(item.first_ready_source.clip_start, 0)}）`
                       : '暂无已封存可用的录制源文件'"
                     @click="openSourceSegment(item)">
-                    <LiveIcon name="play" class="size-3.5" />
+                    <LiveIcon name="play" />
                     打开源片段
-                  </button>
+                  </AppButton>
                 </div>
               </article>
             </template>
@@ -671,15 +675,15 @@ onBeforeUnmount(() => {
           <div
             v-if="pageCount > 1"
             class="flex shrink-0 items-center justify-between border-t border-base-300 px-3.5 py-2 text-xs">
-            <button type="button" class="btn btn-xs btn-ghost border-base-300" :disabled="searchLoading || offset <= 0"
+            <AppButton variant="secondary" size="xs" :disabled="searchLoading || offset <= 0"
               @click="loadPeriods(Math.max(0, offset - PAGE_SIZE))">
               上一页
-            </button>
+            </AppButton>
             <span class="text-base-content/65 tabular-nums">第 {{ pageNumber }} / {{ pageCount }} 页（共 {{ totalPeriods }} 条）</span>
-            <button type="button" class="btn btn-xs btn-ghost border-base-300" :disabled="searchLoading || offset + PAGE_SIZE >= totalPeriods"
+            <AppButton variant="secondary" size="xs" :disabled="searchLoading || offset + PAGE_SIZE >= totalPeriods"
               @click="loadPeriods(offset + PAGE_SIZE)">
               下一页
-            </button>
+            </AppButton>
           </div>
 
           <!-- 缺失来源二次确认区 -->
@@ -693,12 +697,12 @@ onBeforeUnmount(() => {
               </li>
             </ul>
             <div class="mt-2 flex items-center justify-end gap-2">
-              <button type="button" class="btn btn-xs btn-ghost" :disabled="mergeBusy" @click="pendingConfirmation = null">
+              <AppButton variant="ghost" size="xs" :disabled="mergeBusy" @click="pendingConfirmation = null">
                 取消
-              </button>
-              <button type="button" class="btn btn-xs btn-warning" :disabled="mergeBusy" @click="confirmMissingAndMerge">
+              </AppButton>
+              <AppButton variant="primary" size="xs" :disabled="mergeBusy" @click="confirmMissingAndMerge">
                 只合并可用来源
-              </button>
+              </AppButton>
             </div>
           </div>
 
@@ -715,13 +719,13 @@ onBeforeUnmount(() => {
                 <span v-else class="text-base-content/55">
                   请至少勾选 2 段讲解后按时间正序自动拼接
                 </span>
-                <span v-if="hasMultiplePromotions" class="badge badge-xs badge-soft badge-info">
+                <AppBadge v-if="hasMultiplePromotions" tone="info" size="xs">
                   包含多个商品 ID，将按所填名称合并
-                </span>
+                </AppBadge>
               </div>
-              <button v-if="selectedCount" type="button" class="btn btn-ghost btn-xs" :disabled="mergeBusy" @click="clearSelection">
+              <AppButton v-if="selectedCount" variant="ghost" size="xs" :disabled="mergeBusy" @click="clearSelection">
                 清空已选
-              </button>
+              </AppButton>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
@@ -732,29 +736,30 @@ onBeforeUnmount(() => {
                 :value="mergeName"
                 type="text"
                 maxlength="200"
-                class="input input-sm min-w-0 flex-1 border-base-300 bg-base-100"
+                class="ui-input ui-input-sm min-w-0 flex-1"
                 :disabled="!selectedCount || mergeBusy"
                 placeholder="合并成品商品名称（可自定义，默认取首个勾选商品名）"
                 @input="onMergeNameInput(($event.target as HTMLInputElement).value)" />
-              <button
-                type="button"
-                class="btn btn-primary btn-sm shrink-0 px-4"
+              <AppButton
+                variant="primary"
+                size="sm"
+                class="shrink-0 px-4"
                 :disabled="selectedCount < 2 || mergeBusy"
                 @click="submitMerge()">
-                <span v-if="mergeBusy" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                <span v-if="mergeBusy" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
                 合并所选片段（{{ selectedCount }}）
-              </button>
+              </AppButton>
             </div>
           </div>
         </section>
 
         <!-- 右侧：跨场次合并历史 -->
-        <section class="card card-border flex min-h-0 flex-col bg-base-100 border-base-300" aria-label="跨场次合并历史">
+        <section class="ui-panel min-h-0 overflow-hidden" aria-label="跨场次合并历史">
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-base-300 p-3.5">
             <div class="flex items-center gap-2">
               <LiveIcon name="layers" class="size-4 text-primary" />
               <h2 class="text-sm font-semibold">跨场次合并历史</h2>
-              <span class="badge badge-ghost badge-sm tabular-nums">{{ merges.length }}</span>
+              <span class="ui-badge tabular-nums">{{ merges.length }}</span>
             </div>
             <span class="text-xs text-base-content/55">独立保存，不随删场次清理</span>
           </div>
@@ -765,25 +770,25 @@ onBeforeUnmount(() => {
             aria-label="合并历史列表"
             :aria-busy="mergesLoading">
             <div v-if="mergesLoading && !merges.length" class="py-12 text-center text-sm text-base-content/65">
-              <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+              <span class="ui-spinner ui-spinner-sm" aria-hidden="true"></span>
               <p class="mt-2">正在加载合并历史…</p>
             </div>
-            <div v-else-if="mergesError" role="alert" class="alert alert-soft alert-error text-sm">
+            <div v-else-if="mergesError" role="alert" class="ui-alert ui-alert-error text-sm">
               <span>{{ mergesError }}</span>
-              <button type="button" class="btn btn-xs" @click="loadMerges(false)">重试</button>
+              <AppButton variant="secondary" size="xs" @click="loadMerges(false)">重试</AppButton>
             </div>
             <template v-else-if="merges.length">
               <article
                 v-for="clip in merges"
                 :key="clip.id"
-                class="flex flex-col gap-2 rounded-xl border border-base-300 bg-[var(--card-bg)] p-3">
+                class="ui-card gap-2 p-3">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <strong class="truncate text-sm font-semibold" :title="clip.product_name || clip.promotion_id">
                         {{ clip.product_name || (clip.promotion_id ? `商品 ${clip.promotion_id}` : '跨场次合并片段') }}
                       </strong>
-                      <span class="badge badge-xs badge-soft shrink-0" :class="productClipBadge(clip).color">
+                      <span class="ui-badge ui-badge-xs shrink-0" :class="productClipBadge(clip).color">
                         {{ productClipBadge(clip).label }}
                       </span>
                     </div>
@@ -794,17 +799,22 @@ onBeforeUnmount(() => {
                       <span v-if="clip.size_bytes">{{ formatBytes(clip.size_bytes) }}</span>
                       <span
                         v-if="clip.path"
-                        :class="visiblePathId === clip.id ? 'tooltip tooltip-bottom tooltip-open' : ''">
-                        <button
-                          type="button"
-                          class="btn btn-ghost btn-square btn-xs"
+                        class="relative inline-flex items-center">
+                        <AppButton
+                          variant="ghost"
+                          size="xs"
+                          icon
                           aria-label="查看文件位置"
                           title="查看文件位置"
+                          :aria-expanded="visiblePathId === clip.id"
                           @click="visiblePathId = visiblePathId === clip.id ? null : clip.id"
                           @keydown.esc="visiblePathId = null">
-                          <LiveIcon name="folder" class="size-3.5" />
-                        </button>
-                        <span v-if="visiblePathId === clip.id" class="tooltip-content max-w-xs break-all text-left" role="tooltip">
+                          <LiveIcon name="folder" />
+                        </AppButton>
+                        <span
+                          v-if="visiblePathId === clip.id"
+                          class="ui-panel-overlay absolute left-1/2 top-[calc(100%+6px)] z-50 w-max max-w-xs -translate-x-1/2 break-all px-2.5 py-1.5 text-left text-[11px]"
+                          role="tooltip">
                           <code>{{ clip.path }}</code>
                         </span>
                       </span>
@@ -815,14 +825,14 @@ onBeforeUnmount(() => {
                 <!-- 生成进度条 -->
                 <div v-if="clip.status === 'processing'" class="flex items-center gap-2 text-xs text-base-content/70">
                   <progress
-                    class="progress progress-info h-1.5 flex-1"
+                    class="ui-progress flex-1"
                     :value="Math.round((clip.job?.progress ?? 0) * 100)"
                     max="100" />
                   <span class="tabular-nums">{{ Math.round((clip.job?.progress ?? 0) * 100) }}%</span>
                 </div>
 
                 <!-- 来源讲解明细 -->
-                <details class="rounded-lg bg-base-200/50 px-2.5 py-1.5 text-xs">
+                <details class="ui-surface-subtle px-2.5 py-1.5 text-xs">
                   <summary class="cursor-pointer select-none font-medium text-base-content/80">
                     合并自 {{ uniqueSessionCount(clip) }} 场 · {{ clip.source_periods.length }} 次讲解
                   </summary>
@@ -848,67 +858,67 @@ onBeforeUnmount(() => {
 
                 <!-- 操作按钮 -->
                 <div class="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
-                  <button
+                  <AppButton
                     v-if="clip.status !== 'failed' && clip.status !== 'processing'"
-                    type="button"
-                    class="btn btn-ghost btn-xs"
+                    variant="ghost"
+                    size="xs"
                     :disabled="actionBusyId === `open:${clip.id}:false`"
                     title="用系统默认播放器打开"
                     @click="openMergeClipFile(clip, false)">
-                    <LiveIcon name="play" class="size-3.5" />
+                    <LiveIcon name="play" />
                     打开文件
-                  </button>
-                  <button
+                  </AppButton>
+                  <AppButton
                     v-if="clip.status !== 'processing'"
-                    type="button"
-                    class="btn btn-ghost btn-xs"
+                    variant="ghost"
+                    size="xs"
                     :disabled="actionBusyId === `open:${clip.id}:true`"
                     title="在文件夹中显示"
                     @click="openMergeClipFile(clip, true)">
-                    <LiveIcon name="folder" class="size-3.5" />
+                    <LiveIcon name="folder" />
                     所在文件夹
-                  </button>
-                  <button
+                  </AppButton>
+                  <AppButton
                     v-if="clip.status === 'completed'"
-                    type="button"
-                    class="btn btn-primary btn-xs"
+                    variant="primary"
+                    size="xs"
                     :disabled="actionBusyId === `import:${clip.id}`"
                     @click="importMergeClip(clip)">
-                    <LiveIcon name="arrow" class="size-3.5" />
+                    <LiveIcon name="arrow" />
                     导入剪辑
-                  </button>
-                  <button
+                  </AppButton>
+                  <AppButton
                     v-else-if="clip.status === 'importing'"
-                    type="button"
-                    class="btn btn-ghost btn-xs"
+                    variant="ghost"
+                    size="xs"
                     disabled>
-                    <LiveIcon name="refresh" class="size-3.5 animate-spin" />
+                    <LiveIcon name="refresh" class="animate-spin" />
                     导入中…
-                  </button>
-                  <button
+                  </AppButton>
+                  <AppButton
                     v-else-if="clip.status === 'imported' && clip.asset_id && clip.project_status !== 'project_missing'"
-                    type="button"
-                    class="btn btn-outline btn-xs"
+                    variant="secondary"
+                    size="xs"
                     @click="openMergeProject(clip.asset_id)">
-                    <LiveIcon name="external" class="size-3.5" />
+                    <LiveIcon name="external" />
                     打开项目
-                  </button>
+                  </AppButton>
                   <ConfirmPopover
                     v-if="!['processing', 'importing'].includes(clip.status)"
                     :title="`删除“${clip.product_name || clip.promotion_id || '跨场次合并片段'}”？`"
                     :message="deleteConfirmMessage(clip)"
                     :confirm-action="() => deleteMergeClip(clip)"
                     v-slot="{ open, expanded, popoverId }">
-                    <button
-                      type="button"
-                      class="btn btn-ghost btn-xs text-error"
+                    <AppButton
+                      variant="ghost-danger"
+                      size="xs"
                       :aria-expanded="expanded"
                       :aria-controls="popoverId"
                       aria-haspopup="dialog"
                       @click="open">
-                      <LiveIcon name="trash" class="size-3.5" />
+                      <LiveIcon name="trash" />
                       删除
-                    </button>
+                    </AppButton>
                   </ConfirmPopover>
                 </div>
               </article>
@@ -924,3 +934,17 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.search-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.4;
+  letter-spacing: -0.3px;
+}
+
+.search-filters .ui-select {
+  width: auto;
+  min-width: 9.5em;
+}
+</style>

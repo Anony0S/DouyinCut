@@ -123,10 +123,10 @@ export const CAPABILITY_HINTS: Record<ModelCapability, string> = {
 }
 
 export const CAPABILITY_BADGE_CLASS: Record<ModelCapability, string> = {
-  text: 'badge-primary',
-  vision: 'badge-secondary',
-  image_edit: 'badge-accent',
-  asr: 'badge-info',
+  text: 'ui-badge-accent',
+  vision: 'ui-badge-info',
+  image_edit: 'ui-badge-warning',
+  asr: 'ui-badge-success',
 }
 
 export function inferClientModelCapabilities(modelId: string): ModelCapability[] {

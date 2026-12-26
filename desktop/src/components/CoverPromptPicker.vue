@@ -86,35 +86,35 @@ async function remove() {
   <section class="cover-prompt-picker" aria-labelledby="cover-prompt-heading">
     <div class="flex items-center justify-between gap-2">
       <h4 id="cover-prompt-heading" class="m-0 text-sm font-semibold">生成要求</h4>
-      <button type="button" class="btn btn-sm" :disabled="disabled || loading || !!loadError" @click="open('new')">
+      <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="disabled || loading || !!loadError" @click="open('new')">
         新增提示词
       </button>
     </div>
     <div class="cover-prompt-options">
-      <p v-if="loading" class="text-sm text-base-content/60" role="status">正在读取提示词…</p>
-      <div v-else-if="loadError" class="flex flex-wrap items-center gap-2 text-sm text-error" role="alert">
+      <p v-if="loading" class="text-sm text-[var(--text-muted)]" role="status">正在读取提示词…</p>
+      <div v-else-if="loadError" class="flex flex-wrap items-center gap-2 text-sm text-[var(--ui-status-error-text)]" role="alert">
         <span>{{ loadError }}</span>
-        <button type="button" class="btn btn-sm" @click="load">重试</button>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="load">重试</button>
       </div>
-      <p v-else-if="!prompts.length" class="rounded-box border border-dashed border-base-300 p-4 text-sm text-base-content/60">
+      <p v-else-if="!prompts.length" class="rounded-[10px] border border-dashed border-[var(--app-border)] p-4 text-sm text-[var(--text-muted)]">
         暂无提示词。新增一套后即可生成封面。
       </p>
-      <ul v-else class="list gap-2 px-1 pb-2">
+      <ul v-else class="m-0 grid list-none gap-2 px-1 pb-2">
         <li v-for="item in prompts" :key="item.id"
-          class="rounded-box border border-base-300 shadow-xs shadow-base-content/8 transition-colors"
-          :class="selectedId === item.id ? 'bg-primary/8' : 'bg-base-100 hover:bg-base-200/65'">
+          class="rounded-[10px] border shadow-xs transition-colors"
+          :class="selectedId === item.id ? 'border-[var(--accent-border)] bg-[var(--accent-tint)]' : 'border-[var(--app-border)] bg-[var(--color-base-100)] hover:bg-[var(--surface-soft)]'">
           <div class="flex flex-wrap items-center gap-1 p-2">
             <button type="button"
-              class="btn btn-ghost min-w-0 flex-1 justify-start border-transparent! bg-transparent! text-left font-semibold shadow-none!"
+              class="ui-btn ui-btn-ghost ui-btn-sm min-w-0 flex-1 justify-start text-left font-semibold text-[var(--text)]"
               :aria-pressed="selectedId === item.id" :disabled="disabled" @click="selectedId = item.id">
               <span class="truncate">{{ item.name }}</span>
-              <span v-if="selectedId === item.id" class="shrink-0 text-xs text-primary">已选</span>
+              <span v-if="selectedId === item.id" class="ui-badge ui-badge-accent ui-badge-xs shrink-0">已选</span>
             </button>
             <div class="flex flex-wrap gap-0.5">
-              <button type="button" class="btn btn-ghost btn-xs" :aria-label="'查看 ' + item.name" @click="open('view', item)">查看</button>
-              <button type="button" class="btn btn-ghost btn-xs" :disabled="disabled"
+              <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :aria-label="'查看 ' + item.name" @click="open('view', item)">查看</button>
+              <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="disabled"
                 :aria-label="'编辑 ' + item.name" @click="open('edit', item)">编辑</button>
-              <button type="button" class="btn btn-ghost btn-xs text-error" :disabled="disabled"
+              <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-xs" :disabled="disabled"
                 :aria-label="'删除 ' + item.name" @click="open('delete', item)">删除</button>
             </div>
           </div>

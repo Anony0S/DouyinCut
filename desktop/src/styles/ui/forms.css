@@ -1,0 +1,518 @@
+/* Unified desktop form controls (.ui-checkbox, .ui-toggle, .ui-radio, .ui-range,
+ * .ui-select, .ui-textarea, .ui-dropdown, .ui-calendar).
+ * Standalone pure CSS without daisyUI dependencies, tuned for light/dark themes and live accent colors. */
+
+/* ===== Checkbox ===== */
+.ui-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  padding: 0;
+  margin: 0;
+  border: 1.5px solid color-mix(in oklab, var(--text) 28%, var(--app-border));
+  border-radius: 5px;
+  background-color: var(--color-base-100);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 72% 72%;
+  color: #ffffff;
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    box-shadow 130ms ease;
+  --ui-check-accent: var(--chosen-fill);
+}
+
+.ui-checkbox-sm {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  border-radius: 4.5px;
+}
+
+.ui-checkbox-xs {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  border-radius: 4px;
+}
+
+.ui-checkbox-error {
+  --ui-check-accent: var(--ui-danger-solid);
+  border-color: color-mix(in srgb, var(--ui-danger-solid) 52%, var(--app-border));
+}
+
+.ui-checkbox:hover:not(:disabled, :checked, :indeterminate) {
+  border-color: color-mix(in srgb, var(--accent-ink) 52%, var(--app-border));
+}
+
+.ui-checkbox-error:hover:not(:disabled, :checked, :indeterminate) {
+  border-color: var(--ui-danger-solid);
+}
+
+.ui-checkbox:checked {
+  border-color: var(--ui-check-accent);
+  background-color: var(--ui-check-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.2 6.2 4.9 8.9 9.8 3.3' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.ui-checkbox:indeterminate {
+  border-color: var(--ui-check-accent);
+  background-color: var(--ui-check-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 6h7' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.ui-checkbox:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.ui-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* ===== Switch / Toggle (supports both <input type="checkbox"> and <button role="switch">) ===== */
+.ui-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  --ui-toggle-w: 38px;
+  --ui-toggle-h: 22px;
+  --ui-toggle-pad: 2px;
+  width: var(--ui-toggle-w);
+  min-width: var(--ui-toggle-w);
+  height: var(--ui-toggle-h);
+  padding: 0;
+  margin: 0;
+  border: 1px solid color-mix(in oklab, var(--text) 18%, var(--app-border));
+  border-radius: 9999px;
+  background-color: color-mix(in oklab, var(--text) 16%, var(--color-base-200));
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.ui-toggle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: var(--ui-toggle-pad);
+  width: calc(var(--ui-toggle-h) - var(--ui-toggle-pad) * 2 - 2px);
+  height: calc(var(--ui-toggle-h) - var(--ui-toggle-pad) * 2 - 2px);
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 24%);
+  transform: translate3d(0, -50%, 0);
+  transition: transform 150ms var(--overlay-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+
+.ui-toggle-sm {
+  --ui-toggle-w: 34px;
+  --ui-toggle-h: 19px;
+  --ui-toggle-pad: 2px;
+}
+
+.ui-toggle-xs {
+  --ui-toggle-w: 28px;
+  --ui-toggle-h: 16px;
+  --ui-toggle-pad: 1.5px;
+}
+
+.ui-toggle:is(:checked, [aria-checked="true"]) {
+  border-color: var(--chosen-fill);
+  background-color: var(--chosen-fill);
+}
+
+.ui-toggle:is(:checked, [aria-checked="true"])::after {
+  transform: translate3d(calc(var(--ui-toggle-w) - var(--ui-toggle-h)), -50%, 0);
+}
+
+.ui-toggle:hover:not(:disabled, :checked, [aria-checked="true"]) {
+  border-color: color-mix(in oklab, var(--text) 28%, var(--app-border));
+  background-color: color-mix(in oklab, var(--text) 22%, var(--color-base-200));
+}
+
+.ui-toggle:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.ui-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* ===== Radio ===== */
+.ui-radio {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  padding: 0;
+  margin: 0;
+  border: 1.5px solid color-mix(in oklab, var(--text) 28%, var(--app-border));
+  border-radius: 9999px;
+  background: var(--color-base-100);
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    border-color 130ms ease,
+    box-shadow 130ms ease;
+  --ui-radio-ring: 4px;
+}
+
+.ui-radio-sm {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  --ui-radio-ring: 3.5px;
+}
+
+.ui-radio-xs {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  --ui-radio-ring: 3px;
+}
+
+.ui-radio:hover:not(:disabled, :checked) {
+  border-color: color-mix(in srgb, var(--accent-ink) 52%, var(--app-border));
+}
+
+.ui-radio:checked {
+  border-color: var(--chosen-fill);
+  background: var(--color-base-100);
+  box-shadow: inset 0 0 0 var(--ui-radio-ring) var(--chosen-fill);
+}
+
+:root[data-theme="dark"] .ui-radio:checked {
+  border-color: var(--chosen-light);
+  box-shadow: inset 0 0 0 var(--ui-radio-ring) var(--chosen-light);
+}
+
+.ui-radio:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.ui-radio:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* ===== Range Slider ===== */
+.ui-range {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  --ui-range-track: color-mix(in oklab, var(--text) 14%, var(--color-base-200));
+  --ui-range-thumb: var(--chosen-fill);
+  --ui-range-track-h: 5px;
+  --ui-range-thumb-size: 15px;
+}
+
+:root[data-theme="dark"] .ui-range {
+  --ui-range-track: color-mix(in oklab, var(--text) 16%, var(--color-base-200));
+  --ui-range-thumb: var(--chosen-light);
+}
+
+.ui-range-xs {
+  height: 18px;
+  --ui-range-track-h: 4px;
+  --ui-range-thumb-size: 13px;
+}
+
+.ui-range::-webkit-slider-runnable-track {
+  height: var(--ui-range-track-h);
+  border-radius: 9999px;
+  background: var(--ui-range-track);
+}
+
+.ui-range::-moz-range-track {
+  height: var(--ui-range-track-h);
+  border-radius: 9999px;
+  background: var(--ui-range-track);
+}
+
+.ui-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--ui-range-thumb-size);
+  height: var(--ui-range-thumb-size);
+  margin-top: calc((var(--ui-range-track-h) - var(--ui-range-thumb-size)) / 2);
+  border-radius: 9999px;
+  border: 2px solid var(--color-base-100);
+  background: var(--ui-range-thumb);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+}
+
+.ui-range::-moz-range-thumb {
+  width: var(--ui-range-thumb-size);
+  height: var(--ui-range-thumb-size);
+  border-radius: 9999px;
+  border: 2px solid var(--color-base-100);
+  background: var(--ui-range-thumb);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+}
+
+.ui-range:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+.ui-range:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.08);
+}
+
+.ui-range:focus {
+  outline: none;
+}
+
+.ui-range:focus-visible::-webkit-slider-thumb {
+  border-color: var(--color-base-100);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent-ink) 28%, transparent),
+    0 1px 3px rgb(0 0 0 / 26%);
+}
+
+.ui-range:focus-visible::-moz-range-thumb {
+  border-color: var(--color-base-100);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent-ink) 28%, transparent),
+    0 1px 3px rgb(0 0 0 / 26%);
+}
+
+.ui-range:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* ===== Native Select ===== */
+.ui-select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  display: inline-block;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 30px 0 11px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-control);
+  background-color: var(--select-surface, var(--color-base-100));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='%23686d85' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: right 10px center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.ui-select-sm {
+  height: 30px;
+  padding: 0 28px 0 10px;
+  font-size: 12.5px;
+}
+
+.ui-select-xs {
+  height: 26px;
+  padding: 0 26px 0 8px;
+  font-size: 12px;
+}
+
+.ui-select:hover:not(:disabled, :focus) {
+  border-color: color-mix(in srgb, var(--accent-ink) 40%, var(--app-border));
+}
+
+.ui-select:focus {
+  border-color: color-mix(in oklab, var(--accent-ink) 74%, var(--text));
+  outline: none;
+}
+
+.ui-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* ===== Textarea ===== */
+.ui-textarea {
+  display: block;
+  width: 100%;
+  min-height: 76px;
+  padding: 8px 11px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-control);
+  background: var(--color-base-100);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.ui-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.ui-textarea:hover:not(:disabled, :focus) {
+  border-color: color-mix(in srgb, var(--accent-ink) 38%, var(--app-border));
+}
+
+.ui-textarea:focus {
+  border-color: color-mix(in oklab, var(--accent-ink) 74%, var(--text));
+  outline: none;
+}
+
+.ui-textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* ===== Disclosure Dropdown & Cally Calendar ===== */
+.ui-dropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.ui-dropdown > summary {
+  list-style: none;
+}
+
+.ui-dropdown > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ui-dropdown-content {
+  position: absolute;
+  z-index: 50;
+}
+
+.ui-dropdown-bottom > .ui-dropdown-content {
+  top: 100%;
+}
+
+.ui-dropdown-end > .ui-dropdown-content {
+  right: 0;
+}
+
+.ui-dropdown[open] > .date-picker-trigger {
+  border-color: color-mix(in oklab, var(--accent-ink) 74%, var(--text));
+  outline: none;
+}
+
+.ui-calendar {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ui-calendar::part(container) {
+  user-select: none;
+  padding: 6px 10px;
+}
+
+.ui-calendar::part(header) {
+  direction: ltr;
+}
+
+.ui-calendar::part(button) {
+  border-radius: var(--ui-radius-xs);
+  background: transparent;
+  border: 0;
+  padding: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ui-calendar::part(button):hover {
+  background: var(--surface-secondary);
+}
+
+.ui-calendar ::part(th) {
+  block-size: auto;
+  font-weight: 500;
+}
+
+.ui-calendar ::part(head) {
+  opacity: 0.58;
+  font-size: 11px;
+}
+
+.ui-calendar ::part(day) {
+  border-radius: var(--ui-radius-xs);
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ui-calendar ::part(day):hover {
+  background: var(--surface-secondary);
+}
+
+.ui-calendar ::part(button day today) {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.ui-calendar ::part(selected) {
+  color: #ffffff;
+  background: var(--chosen-fill);
+  border-radius: var(--ui-radius-xs);
+  font-weight: 600;
+}
+
+.ui-calendar ::part(selected):hover {
+  background: var(--chosen-fill);
+}
+
+.ui-calendar ::part(outside),
+.ui-calendar ::part(disabled) {
+  opacity: 0.35;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-checkbox,
+  .ui-toggle,
+  .ui-toggle::after,
+  .ui-radio,
+  .ui-range::-webkit-slider-thumb,
+  .ui-range::-moz-range-thumb,
+  .ui-select,
+  .ui-textarea {
+    transition: none;
+  }
+}

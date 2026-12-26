@@ -32,6 +32,7 @@
     "test:job-error": "node scripts/verify-job-error.cjs",
     "test:job-pagination": "node scripts/verify-job-pagination.cjs",
     "test:confirmation-popover": "node scripts/verify-confirmation-popover.cjs",
+    "test:overlays": "node scripts/verify-overlays.cjs",
     "test:delete-wiring": "node scripts/verify-delete-confirmation-wiring.cjs",
     "test:live-timeline": "node scripts/verify-live-recording-timeline.cjs",
     "test:live-product-rail": "node scripts/verify-live-product-rail.cjs",
@@ -42,6 +43,8 @@
     "test:finecut": "node scripts/verify-finecut.cjs",
     "test:logs": "node scripts/verify-logs.cjs",
     "test:routing": "node scripts/verify-routing.cjs",
+    "check:ui-migration": "node scripts/check-ui-migration.cjs",
+    "update:ui-baseline": "node scripts/check-ui-migration.cjs --write-baseline",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -57,7 +60,6 @@
     "@tauri-apps/cli": "^2.0.0",
     "@types/markdown-it": "^14.2.0",
     "@vitejs/plugin-vue": "^5.2.0",
-    "daisyui": "^5.7.50",
     "tailwindcss": "^4.3.3",
     "typescript": "~5.7.0",
     "vite": "^6.0.0",

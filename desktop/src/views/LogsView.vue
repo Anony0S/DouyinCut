@@ -403,7 +403,7 @@ onDeactivated(() => {
 </script>
 
 <template>
-  <section class="card card-border bg-base-100 w-full logs-panel" aria-label="运行日志">
+  <section class="ui-panel w-full logs-panel" aria-label="运行日志">
     <!-- Compact Page Header -->
     <div class="logs-heading">
       <div class="logs-heading-left">
@@ -414,7 +414,7 @@ onDeactivated(() => {
         </span>
       </div>
       <div class="logs-heading-actions">
-        <button class="btn btn-outline btn-sm logs-action-btn" type="button" @click="refresh">
+        <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" @click="refresh">
           <LiveIcon name="refresh" />刷新
         </button>
         <ConfirmPopover
@@ -425,7 +425,7 @@ onDeactivated(() => {
           :disabled="busy || !files.length"
           v-slot="{ open, expanded, popoverId }">
           <button
-            class="btn btn-soft btn-error btn-sm"
+            class="ui-btn ui-btn-ghost-danger ui-btn-sm"
             type="button"
             :disabled="busy || !files.length"
             :aria-expanded="expanded"
@@ -525,7 +525,7 @@ onDeactivated(() => {
             <p class="logs-empty-hint">产生运行记录、直播录制或任务输出后将自动列出。</p>
             <button
               v-if="runtimeAvailable"
-              class="btn btn-outline btn-xs logs-action-btn"
+              class="ui-btn ui-btn-secondary ui-btn-xs"
               type="button"
               @click="openRuntimeFolder">
               <LiveIcon name="folder" />打开运行日志目录
@@ -596,8 +596,8 @@ onDeactivated(() => {
                     <span class="logs-file-name">{{ fileLabel(file) }}</span>
                     <span
                       v-if="liveStatusLabel(file.session_status)"
-                      class="badge badge-soft badge-xs logs-status-badge"
-                      :class="file.session_status === 'recording' ? 'badge-info' : 'badge-error'">
+                      class="ui-badge ui-badge-xs logs-status-badge"
+                      :class="file.session_status === 'recording' ? 'ui-badge-info' : 'ui-badge-error'">
                       {{ liveStatusLabel(file.session_status) }}
                     </span>
                   </span>
@@ -659,18 +659,18 @@ onDeactivated(() => {
         <!-- Tier 1: File Identity & Primary Actions -->
         <div v-if="selected" class="logs-filebar">
           <div class="logs-filebar-identity">
-            <span class="badge badge-ghost badge-xs">{{ categoryLabel(selected.category) }}</span>
+            <span class="ui-badge ui-badge-neutral ui-badge-xs">{{ categoryLabel(selected.category) }}</span>
             <h2 class="logs-filebar-title" :title="selected.name">{{ selectedTitle }}</h2>
             <span
               v-if="liveStatusLabel(selected.session_status)"
-              class="badge badge-soft badge-xs"
-              :class="selected.session_status === 'recording' ? 'badge-info' : 'badge-error'">
+              class="ui-badge ui-badge-xs"
+              :class="selected.session_status === 'recording' ? 'ui-badge-info' : 'ui-badge-error'">
               {{ liveStatusLabel(selected.session_status) }}
             </span>
             <span class="logs-filebar-meta">{{ formatBytes(selected.size) }} · 更新于 {{ updatedTime(selected.modified) }}</span>
             <span
               v-if="truncated"
-              class="badge badge-soft badge-warning badge-xs logs-truncated-pill"
+              class="ui-badge ui-badge-warning ui-badge-xs logs-truncated-pill"
               title="文件较大，仅显示末尾最多 512 KB；完整内容请在文件夹中打开。">
               仅显示末尾 512 KB
             </span>
@@ -687,10 +687,10 @@ onDeactivated(() => {
               <span class="logs-follow-dot" aria-hidden="true"></span>
               <span>{{ follow ? "自动跟随" : "已暂停跟随" }}</span>
             </button>
-            <button class="btn btn-outline btn-sm logs-action-btn" type="button" :disabled="!visibleLines.length" @click="copyVisible">
+            <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="!visibleLines.length" @click="copyVisible">
               <LiveIcon name="copy" />复制
             </button>
-            <button class="btn btn-outline btn-sm logs-action-btn" type="button" :disabled="!selected" @click="reveal">
+            <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="!selected" @click="reveal">
               <LiveIcon name="folder" />在文件夹中显示
             </button>
           </div>
@@ -822,7 +822,7 @@ onDeactivated(() => {
             <strong>读取日志失败：{{ readError }}</strong>
             <span>左侧日志列表不受影响，可重新读取或切换其他文件。</span>
           </div>
-          <button class="btn btn-outline btn-xs logs-action-btn" type="button" @click="retryRead">
+          <button class="ui-btn ui-btn-secondary ui-btn-xs" type="button" @click="retryRead">
             <LiveIcon name="refresh" />重试读取
           </button>
         </div>
@@ -934,7 +934,7 @@ onDeactivated(() => {
           </div>
           <div class="logs-statusbar-right">
             <span v-if="selected">点击行可选中复制</span>
-            <span class="logs-kbd-hint"><kbd class="kbd kbd-xs">Ctrl</kbd>+<kbd class="kbd kbd-xs">F</kbd> 搜索</span>
+            <span class="logs-kbd-hint"><kbd class="logs-kbd">Ctrl</kbd>+<kbd class="logs-kbd">F</kbd> 搜索</span>
           </div>
         </div>
       </div>
@@ -1017,19 +1017,6 @@ onDeactivated(() => {
   align-items: center;
   gap: 8px;
   flex: none;
-}
-
-.logs-action-btn {
-  border-color: var(--app-border);
-  background: var(--color-base-100);
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.logs-action-btn:hover:not(:disabled) {
-  border-color: color-mix(in oklab, var(--color-base-content) 24%, var(--app-border));
-  background: var(--surface-soft);
-  color: var(--text);
 }
 
 .logs-heading-actions .live-icon,
@@ -2103,6 +2090,20 @@ onDeactivated(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+
+.logs-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  background: var(--color-base-100);
+  color: var(--text-secondary);
+  font: 500 10.5px/1 Consolas, "Cascadia Mono", ui-monospace, monospace;
 }
 
 .logs-note {

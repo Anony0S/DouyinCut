@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '../../stores/session'
+import { isTopOverlay, provideOverlayPortal, useOverlayEntry } from '../../composables/useOverlayStack'
+import AppModal from '../ui/AppModal.vue'
 import LiveIcon from '../live/LiveIcon.vue'
 import {
   finecut,
@@ -345,7 +347,7 @@ function cancelDiscardPending() {
 }
 
 function requestClose() {
-  if (saving.value || savingDefault.value) return
+  if (saving.value || savingDefault.value || pendingAction.value) return
   runOrConfirm({ type: 'close' })
 }
 
@@ -663,32 +665,37 @@ watch(
   { immediate: true },
 )
 
+const portalHost = provideOverlayPortal()
+const managerBox = ref<HTMLElement | null>(null)
+const { overlayId } = useOverlayEntry(skillsManagerOpen, {
+  kind: 'dialog',
+  lockScroll: true,
+  container: () => managerBox.value,
+  onEscape() {
+    if (saving.value || savingDefault.value) return
+    if (confirmDelete.value) {
+      confirmDelete.value = false
+    } else if (typeof document !== 'undefined' && document.activeElement === searchInput.value && searchQuery.value) {
+      searchQuery.value = ''
+    } else {
+      requestClose()
+    }
+  },
+})
+
+watch(skillsManagerOpen, async (open) => {
+  if (!open) return
+  await nextTick()
+  if (overlayId.value !== null && isTopOverlay(overlayId.value)) managerBox.value?.focus()
+}, { immediate: true })
+
 function onModalKeydown(event: KeyboardEvent) {
-  if (!skillsManagerOpen.value) return
+  if (overlayId.value === null || !isTopOverlay(overlayId.value)) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     searchInput.value?.focus()
     searchInput.value?.select()
-    return
   }
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (pendingAction.value) {
-    event.preventDefault()
-    pendingAction.value = null
-    return
-  }
-  if (confirmDelete.value) {
-    event.preventDefault()
-    confirmDelete.value = false
-    return
-  }
-  if (document.activeElement === searchInput.value && searchQuery.value) {
-    event.preventDefault()
-    searchQuery.value = ''
-    return
-  }
-  event.preventDefault()
-  requestClose()
 }
 
 onMounted(() => {
@@ -708,15 +715,18 @@ defineExpose({ requestClose })
 </script>
 
 <template>
-  <Transition name="app-modal">
+  <Transition name="ui-modal">
     <div
       v-if="skillsManagerOpen"
-      class="modal modal-open skills-manager-modal"
-      :class="{ 'is-from-settings': returnToSettings }"
+      class="ui-modal-root skills-manager-modal"
       role="presentation"
     >
+      <div class="ui-modal-scrim" aria-hidden="true" @click="requestClose"></div>
       <section
-        class="modal-box skills-manager-box"
+        ref="managerBox"
+        class="ui-modal-box skills-manager-box"
+        tabindex="-1"
+        :inert="!!pendingAction"
         role="dialog"
         aria-modal="true"
         aria-labelledby="skills-manager-title"
@@ -738,7 +748,7 @@ defineExpose({ requestClose })
             <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <h2 id="skills-manager-title" class="fsm-title">技能库管理器</h2>
-                <span class="badge badge-soft badge-primary badge-xs">{{ skillsCatalog.length }} 个技能</span>
+                <span class="ui-badge ui-badge-accent ui-badge-xs">{{ skillsCatalog.length }} 个技能</span>
               </div>
               <p class="fsm-subtitle">左侧按分类与标签快速筛选，右侧编写 Markdown 提示词；「设为该分类默认」即时生效。</p>
             </div>
@@ -747,7 +757,7 @@ defineExpose({ requestClose })
           <div class="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              class="btn btn-xs btn-outline settings-btn-outline"
+              class="ui-btn ui-btn-secondary ui-btn-xs"
               :disabled="busy || saving"
               @click="triggerImportFile"
             >
@@ -755,7 +765,7 @@ defineExpose({ requestClose })
             </button>
             <button
               type="button"
-              class="btn btn-xs btn-ghost"
+              class="ui-btn ui-btn-ghost ui-btn-xs"
               :title="returnToSettings ? '关闭并返回设置 (Esc)' : '关闭 (Esc)'"
               :disabled="saving || savingDefault"
               @click="requestClose"
@@ -809,7 +819,7 @@ defineExpose({ requestClose })
                 </div>
                 <button
                   type="button"
-                  class="btn btn-xs btn-primary shrink-0"
+                  class="ui-btn ui-btn-primary ui-btn-xs shrink-0"
                   :disabled="busy || saving"
                   @click="runOrConfirm({ type: 'create', category: activeCategory })"
                 >
@@ -841,7 +851,7 @@ defineExpose({ requestClose })
 
             <div class="fsm-list">
               <div v-if="loading && !skillsCatalog.length" class="fsm-list-empty">
-                <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                <span class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
                 <span>加载技能库…</span>
               </div>
               <template v-else-if="filteredSkills.length">
@@ -858,13 +868,13 @@ defineExpose({ requestClose })
                 >
                   <div class="fsm-skill-top">
                     <span class="fsm-skill-name">{{ sk.name }}</span>
-                    <span v-if="isDefaultSkill(sk.id)" class="badge badge-xs badge-primary shrink-0">默认</span>
+                    <span v-if="isDefaultSkill(sk.id)" class="ui-badge ui-badge-accent ui-badge-xs shrink-0">默认</span>
                   </div>
                   <p class="fsm-skill-desc">{{ sk.description }}</p>
                   <div class="fsm-skill-meta">
-                    <span v-if="sk.is_override" class="badge badge-xs badge-warning badge-soft">已覆盖</span>
-                    <span v-else-if="sk.is_builtin" class="badge badge-xs badge-ghost">内置</span>
-                    <span v-else class="badge badge-xs badge-info badge-soft">自定义</span>
+                    <span v-if="sk.is_override" class="ui-badge ui-badge-warning ui-badge-xs">已覆盖</span>
+                    <span v-else-if="sk.is_builtin" class="ui-badge ui-badge-neutral ui-badge-xs">内置</span>
+                    <span v-else class="ui-badge ui-badge-info ui-badge-xs">自定义</span>
                     <span
                       v-for="t in (sk.tags || []).slice(0, 2)"
                       :key="t"
@@ -889,19 +899,19 @@ defineExpose({ requestClose })
                   <strong class="text-sm font-semibold truncate">
                     {{ isCreating ? (draft.name.trim() ? `新建：${draft.name.trim()}` : '新建自定义 Skill') : draft.name }}
                   </strong>
-                  <span v-if="isCreating" class="badge badge-xs badge-info badge-soft shrink-0">新建中</span>
-                  <span v-else-if="draft.is_override" class="badge badge-xs badge-warning badge-soft shrink-0">已覆盖内置</span>
-                  <span v-else-if="draft.is_builtin" class="badge badge-xs badge-ghost shrink-0">内置</span>
-                  <span v-else class="badge badge-xs badge-info badge-soft shrink-0">自定义</span>
-                  <span v-if="draftDirty" class="badge badge-xs badge-primary badge-soft shrink-0">未保存</span>
+                  <span v-if="isCreating" class="ui-badge ui-badge-info ui-badge-xs shrink-0">新建中</span>
+                  <span v-else-if="draft.is_override" class="ui-badge ui-badge-warning ui-badge-xs shrink-0">已覆盖内置</span>
+                  <span v-else-if="draft.is_builtin" class="ui-badge ui-badge-neutral ui-badge-xs shrink-0">内置</span>
+                  <span v-else class="ui-badge ui-badge-info ui-badge-xs shrink-0">自定义</span>
+                  <span v-if="draftDirty" class="ui-badge ui-badge-accent ui-badge-xs shrink-0">未保存</span>
                 </div>
 
                 <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                   <template v-if="!isCreating">
                     <button
                       type="button"
-                      class="btn btn-xs"
-                      :class="isDefaultSkill(draft.id) ? 'btn-soft btn-primary' : 'btn-outline settings-btn-outline'"
+                      class="ui-btn ui-btn-xs"
+                      :class="isDefaultSkill(draft.id) ? 'ui-btn-soft' : 'ui-btn-secondary'"
                       :disabled="busy || saving || savingDefault || isDefaultSkill(draft.id) || !connected"
                       @click="setAsDefault(draft)"
                     >
@@ -909,7 +919,7 @@ defineExpose({ requestClose })
                     </button>
                     <button
                       type="button"
-                      class="btn btn-xs btn-outline settings-btn-outline"
+                      class="ui-btn ui-btn-secondary ui-btn-xs"
                       :disabled="busy || saving"
                       @click="runOrConfirm({ type: 'clone', skill: skillsCatalog.find((s) => s.id === draft!.id) || (draft as unknown as FinecutSkill) })"
                     >
@@ -920,7 +930,7 @@ defineExpose({ requestClose })
                         <span>确认{{ draft.is_override ? '还原内置' : '删除' }}？</span>
                         <button
                           type="button"
-                          class="btn btn-xs btn-error h-5 min-h-0 px-2"
+                          class="ui-btn ui-btn-danger ui-btn-xs"
                           :disabled="saving"
                           @click="confirmDeleteOrReset"
                         >
@@ -928,7 +938,7 @@ defineExpose({ requestClose })
                         </button>
                         <button
                           type="button"
-                          class="btn btn-xs btn-ghost h-5 min-h-0 px-1.5"
+                          class="ui-btn ui-btn-ghost ui-btn-xs"
                           @click="confirmDelete = false"
                         >
                           取消
@@ -937,7 +947,7 @@ defineExpose({ requestClose })
                       <button
                         v-else
                         type="button"
-                        class="btn btn-xs btn-ghost text-error"
+                        class="ui-btn ui-btn-ghost-danger ui-btn-xs"
                         :disabled="busy || saving"
                         @click="confirmDelete = true"
                       >
@@ -948,7 +958,7 @@ defineExpose({ requestClose })
                   <button
                     v-else
                     type="button"
-                    class="btn btn-xs btn-ghost"
+                    class="ui-btn ui-btn-ghost ui-btn-xs"
                     @click="runOrConfirm({ type: 'cancel-create', category: activeCategory })"
                   >
                     取消新建
@@ -973,7 +983,7 @@ defineExpose({ requestClose })
                         type="text"
                         autocomplete="off"
                         maxlength="80"
-                        class="input input-sm input-bordered w-full"
+                        class="ui-input ui-input-sm w-full"
                         placeholder="例如：商品种草 · 购买逻辑五段式"
                         @input="onNameInput"
                       />
@@ -983,7 +993,7 @@ defineExpose({ requestClose })
                       <select
                         id="fsm-skill-cat"
                         v-model="draft.category"
-                        class="select select-sm select-bordered w-full"
+                        class="ui-select ui-select-sm w-full"
                         :disabled="!isCreating && draft.is_builtin"
                       >
                         <option value="editing">剪辑流程 (editing)</option>
@@ -999,7 +1009,7 @@ defineExpose({ requestClose })
                     <button
                       v-if="isCreating"
                       type="button"
-                      class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]"
+                      class="ui-btn ui-btn-ghost ui-btn-xs"
                       @click="showCustomId = !showCustomId"
                     >
                       {{ showCustomId ? '收起' : '自定义 ID' }}
@@ -1011,7 +1021,7 @@ defineExpose({ requestClose })
                       autocomplete="off"
                       maxlength="64"
                       aria-label="自定义 Skill ID"
-                      class="input input-xs input-bordered font-mono w-48"
+                      class="ui-input ui-input-sm fsm-custom-id"
                       placeholder="小写字母、数字或短横线"
                     />
                   </div>
@@ -1027,7 +1037,7 @@ defineExpose({ requestClose })
                       type="text"
                       autocomplete="off"
                       maxlength="240"
-                      class="input input-sm input-bordered w-full"
+                      class="ui-input ui-input-sm w-full"
                       placeholder="简洁说明适用商品、节奏特点或核心过滤要求"
                     />
                   </div>
@@ -1098,7 +1108,7 @@ defineExpose({ requestClose })
                       v-model="draft.body"
                       autocomplete="off"
                       rows="10"
-                      class="textarea textarea-bordered w-full text-xs leading-relaxed fsm-body-textarea"
+                      class="ui-textarea w-full text-xs leading-relaxed fsm-body-textarea"
                       placeholder="描述你期望的剪辑逻辑、画面结构、过滤红线、封面风格或文案口吻…"
                     ></textarea>
                     <div v-else class="fsm-md-preview">
@@ -1136,7 +1146,7 @@ defineExpose({ requestClose })
                       v-model="draft.ai_cover_prompt"
                       autocomplete="off"
                       rows="4"
-                      class="textarea textarea-bordered w-full text-xs leading-relaxed"
+                      class="ui-textarea w-full text-xs leading-relaxed"
                       placeholder="描述背景墙色调、顶部留白比例、人物位置与绝对禁字要求…"
                     ></textarea>
                   </div>
@@ -1149,7 +1159,7 @@ defineExpose({ requestClose })
                   <div class="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      class="btn btn-sm btn-outline settings-btn-outline"
+                      class="ui-btn ui-btn-secondary ui-btn-sm"
                       :disabled="saving"
                       @click="exportCurrentSkill"
                     >
@@ -1157,7 +1167,7 @@ defineExpose({ requestClose })
                     </button>
                     <button
                       type="submit"
-                      class="btn btn-sm btn-primary"
+                      class="ui-btn ui-btn-primary ui-btn-sm"
                       :disabled="busy || saving || !connected"
                     >
                       {{ saving ? '保存中…' : '保存修改' }}
@@ -1166,30 +1176,26 @@ defineExpose({ requestClose })
                 </footer>
               </form>
             </template>
-
-            <!-- Unsaved Discard Guard Overlay -->
-            <Transition name="app-popover">
-              <div
-                v-if="pendingAction"
-                class="fsm-discard-overlay"
-                role="alertdialog"
-                aria-modal="true"
-                aria-labelledby="fsm-discard-title"
-              >
-                <div class="fsm-discard-card">
-                  <h4 id="fsm-discard-title"><LiveIcon name="alert" />有未保存的 Skill 修改</h4>
-                  <p>当前编辑区的内容尚未保存，继续操作将放弃这些修改。</p>
-                  <div class="fsm-discard-actions">
-                    <button type="button" class="btn btn-sm btn-primary" @click="cancelDiscardPending">继续编辑</button>
-                    <button type="button" class="btn btn-sm btn-ghost text-error" @click="confirmDiscardPending">放弃修改</button>
-                  </div>
-                </div>
-              </div>
-            </Transition>
           </div>
         </div>
       </section>
-      <button class="modal-backdrop" type="button" aria-label="关闭技能库管理器" @click="requestClose"></button>
+      <div ref="portalHost" class="ui-overlay-portal-host contents"></div>
+      <AppModal
+        :open="!!pendingAction"
+        role="alertdialog"
+        title="有未保存的 Skill 修改"
+        aria-labelledby="fsm-discard-title"
+        size="sm"
+        danger
+        @close="cancelDiscardPending"
+      >
+        <template #icon><LiveIcon name="alert" /></template>
+        <p class="m-0 text-sm">当前编辑区的内容尚未保存，继续操作将放弃这些修改。</p>
+        <template #footer>
+          <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="cancelDiscardPending">继续编辑</button>
+          <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-sm" @click="confirmDiscardPending">放弃修改</button>
+        </template>
+      </AppModal>
     </div>
   </Transition>
 </template>
@@ -1199,7 +1205,7 @@ defineExpose({ requestClose })
   z-index: 95;
 }
 
-.skills-manager-modal > .modal-box.skills-manager-box {
+.skills-manager-modal > .ui-modal-box.skills-manager-box {
   width: min(1080px, calc(100vw - 48px));
   max-width: 1080px;
   height: min(clamp(600px, 86dvh, 960px), calc(100dvh - var(--titlebar-height) - 48px));
@@ -1210,21 +1216,9 @@ defineExpose({ requestClose })
   overflow: hidden;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .skills-manager-modal.is-from-settings:is([open], .modal-open) > .modal-box.skills-manager-box {
-    animation: app-modal-box-enter 190ms var(--overlay-ease) 45ms both;
-  }
-  .skills-manager-modal.app-modal-leave-active {
-    transition: opacity 130ms ease-in;
-    opacity: 0;
-  }
-  .skills-manager-modal.app-modal-leave-active > .modal-box.skills-manager-box {
-    animation: none;
-    opacity: 0;
-    transform: translate3d(0, 6px, 0) scale(.984);
-    will-change: transform, opacity;
-    transition: opacity 130ms ease-in, transform 130ms var(--overlay-ease);
-  }
+.fsm-custom-id {
+  max-width: 12rem;
+  font-family: monospace;
 }
 
 .fsm-header {
@@ -1732,55 +1726,6 @@ defineExpose({ requestClose })
   border-top: 1px solid var(--app-border);
   background: var(--surface-soft);
   flex: none;
-}
-
-.fsm-discard-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: color-mix(in srgb, var(--color-base-100) 86%, transparent);
-}
-
-.fsm-discard-card {
-  width: min(360px, 100%);
-  padding: 18px;
-  border-radius: 14px;
-  border: 1px solid var(--app-border);
-  background: var(--overlay-surface);
-  box-shadow: var(--overlay-shadow);
-}
-
-.fsm-discard-card h4 {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--text);
-}
-
-.fsm-discard-card h4 > .live-icon {
-  width: 16px;
-  height: 16px;
-  color: var(--color-warning);
-}
-
-.fsm-discard-card p {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.fsm-discard-actions {
-  margin-top: 14px;
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 @media (max-width: 820px) {

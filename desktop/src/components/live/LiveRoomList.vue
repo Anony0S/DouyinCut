@@ -4,6 +4,8 @@ import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, useId, 
 import { liveMonitoringApi, type LiveMonitor, type LiveMonitorSettings } from "../../services/liveMonitoring";
 import { needsPlatformIp, type RoomPlatformBinding } from "../../services/productPlatform";
 import LiveIcon from "./LiveIcon.vue";
+import AppButton from "../ui/AppButton.vue";
+import AppModal from "../ui/AppModal.vue";
 import ConfirmPopover from "../ConfirmPopover.vue";
 import SelectionSlider from "../SelectionSlider.vue";
 import RoomPlatformFields from "../product/RoomPlatformFields.vue";
@@ -22,6 +24,8 @@ const props = defineProps<{
   syncing?: boolean;
   updatedAt?: number | null;
   busy: boolean;
+  collapsible?: boolean;
+  drawerMode?: boolean;
   onRemove: (monitor: LiveMonitor) => Promise<void>;
 }>();
 const emit = defineEmits<{
@@ -32,6 +36,7 @@ const emit = defineEmits<{
   "open-url": [url: string];
   refresh: [];
   create: [];
+  collapse: [];
 }>();
 const search = ref(""),
   filter = ref("all");
@@ -249,8 +254,7 @@ function changeSetting(monitor: LiveMonitor, key: keyof LiveMonitorSettings, eve
   emit("settings", monitor, { [key]: (event.target as HTMLInputElement).checked });
 }
 
-const bindingDialog = ref<HTMLDialogElement>();
-const bindingTitleId = useId();
+const bindingFormId = useId();
 const bindingMonitor = ref<LiveMonitor | null>(null);
 const bindingDraft = ref<RoomPlatformBinding | null>(null);
 const savingBinding = ref(false);
@@ -264,14 +268,10 @@ async function openBinding(monitor: LiveMonitor) {
   bindingError.value = "";
   await nextTick();
   skipSettingsTransition.value = false;
-  bindingDialog.value?.showModal();
 }
 
 function closeBinding() {
-  if (!savingBinding.value) bindingDialog.value?.close();
-}
-
-function resetBinding() {
+  if (savingBinding.value) return;
   bindingMonitor.value = null;
   settingsTrigger?.focus();
 }
@@ -284,7 +284,8 @@ async function saveBinding() {
   bindingError.value = "";
   try {
     await liveMonitoringApi.setProductPlatform(monitor.id, binding);
-    bindingDialog.value?.close();
+    bindingMonitor.value = null;
+    settingsTrigger?.focus();
     emit("platform-saved");
   } catch (cause) {
     bindingError.value = cause instanceof Error ? cause.message : "保存商品平台失败";
@@ -312,13 +313,13 @@ onUnmounted(closeSettings);
 
 <template>
   <section
-    class="card card-border bg-base-100 w-full live-room-list"
+    class="ui-panel w-full live-room-list"
     aria-label="直播间列表">
     <div class="live-room-list-heading">
       <div class="live-room-list-title-group">
         <div class="live-room-list-title">
           <h2>直播间</h2>
-          <span class="badge badge-ghost badge-sm" aria-live="polite">
+          <span class="ui-badge" aria-live="polite">
             {{ hasFilters ? filtered.length + " / " : "" }}{{ monitors.length }}
           </span>
         </div>
@@ -327,24 +328,25 @@ onUnmounted(closeSettings);
         </span>
       </div>
       <div class="live-room-list-actions">
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs btn-square"
+        <AppButton
+          variant="ghost"
+          size="xs"
+          icon
           :disabled="busy || syncing"
           :title="updatedAt ? `刷新列表（更新于 ${formatLiveTime(updatedAt, true)}）` : '刷新列表'"
           aria-label="刷新"
           @click="$emit('refresh')">
           <LiveIcon name="refresh" :class="{ 'is-spinning': syncing }" />
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary btn-xs"
+        </AppButton>
+        <AppButton
+          variant="primary"
+          size="xs"
           title="添加直播间"
           aria-label="添加直播间"
           @click="$emit('create')">
           <LiveIcon name="plus" />
           添加
-        </button>
+        </AppButton>
       </div>
     </div>
     <div class="live-search">
@@ -352,7 +354,7 @@ onUnmounted(closeSettings);
       <input
         ref="searchInput"
         v-model="search"
-        class="input input-sm w-full"
+        class="ui-input ui-input-sm w-full"
         type="search"
         autocomplete="off"
         aria-label="搜索直播间"
@@ -363,7 +365,8 @@ onUnmounted(closeSettings);
       <button
         v-for="item in filters"
         :key="item.id"
-        class="btn btn-xs btn-ghost"
+        type="button"
+        class="live-room-filter-btn"
         :aria-pressed="filter === item.id"
         @click="filter = item.id">
         {{ item.name }}
@@ -421,20 +424,21 @@ onUnmounted(closeSettings);
         </div>
         <div class="live-room-item-bottom">
           <span
-            :class="['badge', 'badge-sm', liveness(monitor).classes]"
+            :class="['ui-badge', liveness(monitor).classes]"
             :title="
               monitor.live_checked
                 ? `检测于 ${formatLiveTime(monitor.live_checked, true)}`
                 : undefined
             ">
             <span
-              :class="['status', 'status-md', liveness(monitor).status]"></span>
+              :class="['live-status-dot', liveness(monitor).status]"
+              aria-hidden="true"></span>
             {{ liveness(monitor).label }}
           </span>
           <span
             v-if="isRecording(monitor)"
-            class="badge badge-sm badge-soft badge-error">
-            <span class="status status-md status-error"></span>
+            class="ui-badge ui-badge-error">
+            <span class="live-status-dot is-error" aria-hidden="true"></span>
             录制中
           </span>
           <span class="live-room-item-sessions">
@@ -453,12 +457,13 @@ onUnmounted(closeSettings);
                 : "还没有添加直播间"
           }}
         </p>
-        <button
+        <AppButton
           v-if="hasFilters"
-          class="btn btn-ghost btn-xs"
+          variant="ghost"
+          size="xs"
           @click="resetFilters">
           清除筛选
-        </button>
+        </AppButton>
       </div>
     </div>
 
@@ -492,7 +497,7 @@ onUnmounted(closeSettings);
       </div>
       <div
         v-if="selected.error"
-        class="alert alert-error alert-soft live-room-error"
+        class="ui-alert ui-alert-error live-room-error"
         role="alert">
         <LiveIcon name="alert" />
         <div>
@@ -503,11 +508,12 @@ onUnmounted(closeSettings);
       <div class="live-room-selected-actions">
         <button
           v-if="selectedRecordAction"
-          class="btn btn-sm"
+          type="button"
+          class="ui-btn ui-btn-sm"
           :class="
             selectedRecordAction === 'stop'
-              ? 'btn-soft btn-error'
-              : 'btn-soft btn-primary'
+              ? 'live-btn-soft-danger'
+              : 'ui-btn-soft'
           "
           :disabled="
             busy || (selectedRecordAction === 'start' && selectedStartDisabled)
@@ -534,7 +540,8 @@ onUnmounted(closeSettings);
           :disabled="busy || selectedRecording"
           v-slot="{ open, expanded, popoverId }">
           <button
-            class="btn btn-soft btn-sm btn-error"
+            type="button"
+            class="ui-btn ui-btn-sm live-btn-soft-danger"
             :disabled="busy || selectedRecording"
             :title="selectedRecording ? '录制中，请先停止录制' : undefined"
             :aria-expanded="expanded"
@@ -551,6 +558,17 @@ onUnmounted(closeSettings);
       <span class="live-sync-dot"></span>
       选择直播间查看录制内容
     </div>
+    <div v-if="collapsible" class="live-room-collapse-bar">
+      <button
+        type="button"
+        class="live-room-collapse-btn"
+        title="收起直播间列表"
+        aria-label="收起直播间列表"
+        @click="$emit('collapse')">
+        <LiveIcon name="sidebar-collapse" />
+        <span>收起列表</span>
+      </button>
+    </div>
 
     <Teleport to="body">
       <Transition name="app-popover" :css="!skipSettingsTransition">
@@ -564,7 +582,7 @@ onUnmounted(closeSettings);
           <div class="live-room-settings-title">直播间设置</div>
           <label v-for="item in settingToggles" :key="item.key" class="live-room-setting">
             <input
-              class="toggle toggle-sm"
+              class="ui-toggle ui-toggle-sm"
               type="checkbox"
               :data-setting="item.key"
               :checked="settingsMonitor[item.key]"
@@ -576,35 +594,44 @@ onUnmounted(closeSettings);
             </span>
           </label>
           <div class="mt-2 border-t border-base-300 px-1.5 pt-2">
-            <button type="button" class="btn btn-sm w-full justify-start" aria-haspopup="dialog"
+            <AppButton variant="secondary" size="sm" class="w-full justify-start" aria-haspopup="dialog"
               :disabled="busy" @click="openBinding(settingsMonitor)">
               {{ settingsMonitor.product_platform ? "修改绑定" : "绑定平台" }}
-            </button>
+            </AppButton>
           </div>
         </div>
       </Transition>
-      <dialog v-if="bindingMonitor" ref="bindingDialog" class="modal" :aria-labelledby="bindingTitleId"
-        @cancel.prevent="closeBinding" @close="resetBinding">
-        <div class="modal-box max-w-sm">
-          <h2 :id="bindingTitleId" class="dialog-title">
-            <LiveIcon name="store" />{{ bindingMonitor.product_platform ? "修改绑定" : "绑定平台" }} · {{ bindingMonitor.name || "抖音直播间" }}
-          </h2>
-          <form class="pt-4" autocomplete="off" novalidate @submit.prevent="validateForm($event) && saveBinding()">
-            <fieldset :disabled="savingBinding">
-              <RoomPlatformFields v-model="bindingDraft" />
-            </fieldset>
-            <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
-            <div class="modal-action">
-              <button type="button" class="btn btn-sm" :disabled="savingBinding" @click="closeBinding">取消</button>
-              <button class="btn btn-primary btn-sm"
-                :disabled="savingBinding || needsPlatformIp(bindingDraft)">保存绑定</button>
-            </div>
-          </form>
-        </div>
-        <form method="dialog" class="modal-backdrop" @submit.prevent="closeBinding">
-          <button :disabled="savingBinding" aria-label="关闭平台绑定弹窗">关闭</button>
-        </form>
-      </dialog>
     </Teleport>
+
+    <AppModal
+      :open="Boolean(bindingMonitor)"
+      size="sm"
+      :title="bindingMonitor ? `${bindingMonitor.product_platform ? '修改绑定' : '绑定平台'} · ${bindingMonitor.name || '抖音直播间'}` : ''"
+      :closable="!savingBinding"
+      @close="closeBinding">
+      <template #icon><LiveIcon name="store" /></template>
+      <form
+        v-if="bindingMonitor"
+        :id="bindingFormId"
+        autocomplete="off"
+        novalidate
+        @submit.prevent="validateForm($event) && saveBinding()">
+        <fieldset :disabled="savingBinding">
+          <RoomPlatformFields v-model="bindingDraft" />
+        </fieldset>
+        <p v-if="bindingError" class="mt-3 text-sm text-error" role="alert">{{ bindingError }}</p>
+      </form>
+      <template #footer>
+        <AppButton variant="ghost" size="sm" :disabled="savingBinding" @click="closeBinding">取消</AppButton>
+        <AppButton
+          variant="primary"
+          size="sm"
+          type="submit"
+          :form="bindingFormId"
+          :disabled="savingBinding || needsPlatformIp(bindingDraft)">
+          保存绑定
+        </AppButton>
+      </template>
+    </AppModal>
   </section>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import LiveIcon from '../live/LiveIcon.vue'
+import { useOverlayEntry, useOverlayPortalTarget } from '../../composables/useOverlayStack'
 import {
   buildGroupedModelOptions,
   CAPABILITY_BADGE_CLASS,
@@ -50,6 +51,7 @@ const triggerRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const menuStyle = ref<Record<string, string>>({})
+const portalTarget = useOverlayPortalTarget()
 
 const resolvedCurrent = computed(() => resolveBindingDisplay(props.hub, props.modelValue))
 
@@ -132,14 +134,17 @@ function onPointerDown(event: PointerEvent) {
   closeMenu()
 }
 
-function onKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && open.value) {
-    event.preventDefault()
-    event.stopPropagation()
+useOverlayEntry(() => open.value, {
+  kind: 'popover',
+  lockScroll: false,
+  restoreFocus: false,
+  container: () => menuRef.value,
+  onEscape: () => {
     closeMenu()
     triggerRef.value?.focus()
-  }
-}
+    return true
+  },
+})
 
 function onViewportChange() {
   if (open.value) positionMenu()
@@ -147,14 +152,12 @@ function onViewportChange() {
 
 onMounted(() => {
   window.addEventListener('pointerdown', onPointerDown, true)
-  window.addEventListener('keydown', onKeyDown)
   window.addEventListener('resize', onViewportChange)
   window.addEventListener('scroll', onViewportChange, true)
 })
 
 onUnmounted(() => {
   window.removeEventListener('pointerdown', onPointerDown, true)
-  window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('resize', onViewportChange)
   window.removeEventListener('scroll', onViewportChange, true)
 })
@@ -203,7 +206,7 @@ onUnmounted(() => {
       </template>
     </button>
 
-    <Teleport to="body">
+    <Teleport :to="portalTarget">
       <div
         v-if="open"
         ref="menuRef"
@@ -255,7 +258,7 @@ onUnmounted(() => {
                 <span class="truncate">{{ group.provider.name }}</span>
                 <span
                   v-if="!group.provider.has_api_key && !isLoopbackUrl(group.provider.base_url || group.provider.asr_base_url || group.provider.image_base_url)"
-                  class="badge badge-xs badge-warning badge-soft shrink-0"
+                  class="ui-badge ui-badge-xs ui-badge-warning shrink-0"
                 >
                   未填密钥
                 </span>
@@ -276,7 +279,7 @@ onUnmounted(() => {
                     <span
                       v-for="cap in model.capabilities"
                       :key="cap"
-                      class="badge badge-xs badge-soft shrink-0"
+                      class="ui-badge ui-badge-xs shrink-0"
                       :class="CAPABILITY_BADGE_CLASS[cap]"
                     >
                       {{ CAPABILITY_LABELS[cap] }}
@@ -307,7 +310,7 @@ onUnmounted(() => {
             <button
               v-if="capability && !showAll && unfilteredCount > 0"
               type="button"
-              class="btn btn-xs btn-ghost text-primary mt-1"
+              class="ui-btn ui-btn-ghost ui-btn-xs text-[var(--accent-ink)] mt-1"
               @click="showAll = true"
             >
               显示全部已启用模型（{{ unfilteredCount }}）
@@ -317,7 +320,7 @@ onUnmounted(() => {
 
         <div class="model-picker-footer">
           <label v-if="capability" class="model-picker-show-all">
-            <input v-model="showAll" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
+            <input v-model="showAll" type="checkbox" class="ui-checkbox ui-checkbox-xs" />
             <span>显示全部能力</span>
           </label>
           <span v-else></span>

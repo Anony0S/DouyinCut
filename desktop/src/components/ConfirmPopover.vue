@@ -5,6 +5,7 @@ let nextId = 0
 
 <script setup lang="ts">
 import { nextTick, onDeactivated, onUnmounted, ref } from "vue"
+import { registerOverlay, useOverlayPortalTarget } from "../composables/useOverlayStack"
 
 type ConfirmAction = () => void | Promise<void>
 
@@ -30,6 +31,8 @@ const popover = ref<HTMLElement | null>(null)
 const position = ref<Record<string, string>>({})
 const popoverId = `confirm-popover-${++nextId}`
 const cancelButton = ref<HTMLButtonElement | null>(null)
+const portalTarget = useOverlayPortalTarget()
+let unregisterOverlay: ((restoreFocus?: boolean) => void) | null = null
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), Math.max(min, max))
@@ -58,9 +61,13 @@ function updatePosition() {
 
 function removeListeners() {
   window.removeEventListener("pointerdown", onOutside, true)
-  window.removeEventListener("keydown", onEscape)
   window.removeEventListener("resize", updatePosition)
   window.removeEventListener("scroll", updatePosition, true)
+  if (unregisterOverlay) {
+    const fn = unregisterOverlay
+    unregisterOverlay = null
+    fn(false)
+  }
 }
 
 function close(restoreFocus = true) {
@@ -89,9 +96,18 @@ async function open(event?: { currentTarget?: EventTarget | null; target?: Event
   updatePosition()
   opened.value = true
   window.addEventListener("pointerdown", onOutside, true)
-  window.addEventListener("keydown", onEscape)
   window.addEventListener("resize", updatePosition)
   window.addEventListener("scroll", updatePosition, true)
+  unregisterOverlay = registerOverlay({
+    kind: "popover",
+    lockScroll: false,
+    restoreFocus: false,
+    container: () => popover.value,
+    onEscape: () => {
+      close(true)
+      return true
+    },
+  }).unregister
   await nextTick()
   updatePosition()
   cancelButton.value?.focus()
@@ -101,10 +117,6 @@ function onOutside(event: PointerEvent) {
   const target = event.target as Node | null
   if (target && (popover.value?.contains(target) || trigger.value?.contains(target))) return
   close()
-}
-
-function onEscape(event: KeyboardEvent) {
-  if (event.key === "Escape") close()
 }
 
 async function confirm() {
@@ -131,7 +143,7 @@ onUnmounted(() => {
   <span class="confirm-popover-anchor">
     <slot :open="open" :expanded="opened" :popover-id="popoverId" />
   </span>
-  <Teleport to="body">
+  <Teleport :to="portalTarget">
     <Transition name="app-popover">
       <div
         v-if="opened"
@@ -142,15 +154,14 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="false"
         :aria-labelledby="`${popoverId}-title`"
-        :aria-describedby="`${popoverId}-message`"
-        @keydown.esc="close()">
+        :aria-describedby="`${popoverId}-message`">
         <strong :id="`${popoverId}-title`" class="confirm-popover-title">{{ title }}</strong>
         <p :id="`${popoverId}-message`" class="confirm-popover-message">{{ message }}</p>
         <div class="confirm-popover-actions">
-          <button ref="cancelButton" type="button" class="btn btn-ghost btn-sm" :disabled="pending" :aria-label="cancelLabel" @click="close()">
+          <button ref="cancelButton" type="button" class="ui-btn ui-btn-ghost ui-btn-sm" :disabled="pending" :aria-label="cancelLabel" @click="close()">
             {{ cancelLabel }}
           </button>
-          <button type="button" class="btn btn-sm" :class="confirmColor === 'error' ? 'btn-error' : 'btn-neutral'" :disabled="pending || disabled" :aria-label="confirmLabel" @click="confirm">
+          <button type="button" class="ui-btn ui-btn-sm" :class="confirmColor === 'error' ? 'ui-btn-danger' : 'ui-btn-primary'" :disabled="pending || disabled" :aria-label="confirmLabel" @click="confirm">
             {{ pending ? "处理中…" : confirmLabel }}
           </button>
         </div>

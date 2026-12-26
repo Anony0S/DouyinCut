@@ -55,7 +55,7 @@ function startMinimizedChanged(event: Event) {
       </div>
       <button
         type="button"
-        class="btn btn-sm btn-outline settings-btn-outline shrink-0"
+        class="ui-btn ui-btn-secondary ui-btn-sm shrink-0"
         :disabled="!desktop || loading || saving || resetting"
         :title="desktop ? '将主窗口恢复默认大小并居中，同时清空已记忆的窗口位置' : '仅在桌面应用中可用'"
         @click="resetWindow">
@@ -63,8 +63,8 @@ function startMinimizedChanged(event: Event) {
       </button>
     </div>
 
-    <ul class="list local-settings-list">
-      <li class="list-row">
+    <ul class="ui-list local-settings-list">
+      <li class="ui-list-row">
         <div class="local-setting-copy">
           <label for="window-startup-mode" class="local-setting-title">启动窗口方式</label>
           <p>设置下次打开应用时的主窗口位置和大小，恢复模式自动记住尺寸与最大化状态。</p>
@@ -72,7 +72,7 @@ function startMinimizedChanged(event: Event) {
         <div class="local-setting-actions">
           <select
             id="window-startup-mode"
-            class="select select-sm w-full sm:w-44"
+            class="ui-select ui-select-sm w-full sm:w-44"
             :value="state.startupMode"
             :disabled="loading || saving"
             @change="startupModeChanged">
@@ -83,7 +83,7 @@ function startMinimizedChanged(event: Event) {
         </div>
       </li>
 
-      <li class="list-row">
+      <li class="ui-list-row">
         <div class="local-setting-copy">
           <label for="window-close-behavior" class="local-setting-title">关闭主窗口时</label>
           <p>
@@ -94,7 +94,7 @@ function startMinimizedChanged(event: Event) {
         <div class="local-setting-actions">
           <select
             id="window-close-behavior"
-            class="select select-sm w-full sm:w-44"
+            class="ui-select ui-select-sm w-full sm:w-44"
             :value="state.closeBehavior"
             :disabled="loading || saving"
             @change="closeBehaviorChanged">
@@ -104,7 +104,7 @@ function startMinimizedChanged(event: Event) {
         </div>
       </li>
 
-      <li class="list-row">
+      <li class="ui-list-row">
         <div class="local-setting-copy">
           <label for="window-launch-at-login" class="local-setting-title">开机自动启动</label>
           <p>
@@ -123,7 +123,7 @@ function startMinimizedChanged(event: Event) {
           <input
             id="window-launch-at-login"
             type="checkbox"
-            class="toggle toggle-sm toggle-primary"
+            class="ui-toggle ui-toggle-sm"
             :checked="state.launchAtLogin"
             :disabled="!state.autostartSupported || loading || saving"
             @change="launchAtLoginChanged" />
@@ -143,7 +143,7 @@ function startMinimizedChanged(event: Event) {
           <input
             id="window-start-minimized"
             type="checkbox"
-            class="toggle toggle-sm toggle-primary shrink-0"
+            class="ui-toggle ui-toggle-sm shrink-0"
             :checked="state.startMinimizedToTray"
             :disabled="!state.autostartSupported || !state.launchAtLogin || loading || saving"
             @change="startMinimizedChanged" />

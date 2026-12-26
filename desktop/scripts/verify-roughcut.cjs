@@ -324,9 +324,12 @@ async function verifyEditingControls() {
       if (resolved !== undefined) return resolved
       if (name === 'vue') return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelSelect: {}, vModelCheckbox: {} }
       if (name.endsWith('LiveIcon.vue')) return { __esModule: true, default: empty }
+      if (name.startsWith('./ui/') && name.endsWith('.vue')) return loadSfc(`components/ui/${name.slice(5)}`, `ui-${name}`)
+      if (name.startsWith('./App') && name.endsWith('.vue')) return loadSfc(`components/ui/${name.slice(2)}`, `ui-${name}`)
       if (name.startsWith('../services/')) return loaded.load(name.slice(3) + '.ts')
       if (name.startsWith('../stores/')) return loaded.load(name.slice(3) + '.ts')
       if (name.startsWith('../utils/') || name.startsWith('../composables/')) return loaded.load(name.slice(3) + '.ts')
+      if (name.startsWith('../../composables/')) return loaded.load(name.slice(6) + '.ts')
       return require(name)
     }, mod, mod.exports)
     return mod.exports
@@ -350,6 +353,7 @@ async function verifyEditingControls() {
       if (name.endsWith('ConfirmPopover.vue')) return { __esModule: true, default: confirm }
       if (name.endsWith('CoverPromptPicker.vue')) return coverPickerModule
       if (name.endsWith('EditingPromptPicker.vue')) return editingPickerModule
+      if (name.startsWith('../components/ui/') && name.endsWith('.vue')) return loadSfc(name.slice(3), `ui-${name}`)
       if (name.endsWith('.vue')) return { __esModule: true, default: empty }
     }),
   }
@@ -393,16 +397,19 @@ async function verifyEditingControls() {
     project.selectedPlan.clips[0].source_end_us += 1
     await settle()
     assert.equal(savePlanBtn().props.disabled, false, 'Save & preview button enables once clips are modified')
-    const switchDialog = all(root, el => el.props['aria-labelledby'] === 'switch-plan-title')[0]
+    const switchDialog = () => all(body, el => el.props['aria-labelledby'] === 'switch-plan-title')[0]
     const chooseNewPlan = () => all(planRows[0], el => el.type === 'button')[0].props.onClick()
     chooseNewPlan()
-    assert.equal(switchDialog.open, true)
-    switchDialog.props.onCancel({preventDefault(){}})
-    assert.equal(switchDialog.open, false)
+    await settle()
+    assert.ok(switchDialog())
+    all(switchDialog(), el => el.type === 'button' && text(el).trim() === '取消')[0].props.onClick()
+    await settle()
+    assert.equal(switchDialog(), undefined)
     assert.equal(project.selectedPlan.id, oldPlan.id)
     assert.equal(project.planDirty, true)
     chooseNewPlan()
-    all(switchDialog, el => el.type === 'button' && text(el) === '放弃调整并切换')[0].props.onClick()
+    await settle()
+    all(switchDialog(), el => el.type === 'button' && text(el).trim() === '放弃调整并切换')[0].props.onClick()
     await settle()
     assert.equal(project.selectedPlan.id, newPlan.id)
     assert.equal(project.planDirty, false)
@@ -413,10 +420,15 @@ async function verifyEditingControls() {
     }))
     await settle()
     const taskRows = all(root, el => typeof el.props.class === 'string' && el.props.class.split(' ').includes('roughcut-job'))
-    assert.deepEqual(taskRows.map(row => {
-      const [badge] = all(row, el => typeof el.props.class === 'string' && el.props.class.includes('roughcut-job-status'))
-      return badge.props.class.match(/badge-(info|success|error|warning|neutral)/)?.[1]
-    }), ['info', 'success', 'error', 'warning', 'neutral'])
+    const statuses = ['处理中', '已完成', '失败', '已暂停', '已取消']
+    assert.equal(taskRows.length, statuses.length)
+    taskRows.forEach((row, index) => {
+      assert.ok(text(row).includes('语音分析与粗剪'))
+      const labels = all(row, el => !el.children.length && statuses.includes(el.text.trim()))
+      assert.deepEqual(labels.map(el => el.text.trim()), [statuses[index]], 'each job shows exactly its current state')
+      const finished = ['已完成', '已取消'].includes(statuses[index])
+      assert.equal(all(row, el => el.type === 'progress').length, finished ? 0 : 1)
+    })
     assert.deepEqual(all(root, el => el.type === 'progress').map(el => el.props.value), [0.4, 0.4, 0.4])
     project.jobs = []
     await settle()
@@ -448,16 +460,16 @@ async function verifyEditingControls() {
     await promptTrigger.props.onClick()
     await settle()
     assert.ok(String(promptPopover.props.class||'').includes('is-open'), 'Prompt picker opens below when clicking template chip')
-    const editingEditor=all(root,el=>el.props['aria-labelledby']==='editing-prompt-editor-title')[0]
-    const editingField=id=>all(editingEditor,el=>el.props.id===id)[0]
-    const editingEditorButton=label=>all(editingEditor,el=>el.type==='button'&&text(el).trim()===label)[0]
-    const editingForm=()=>all(editingEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0]
+    const editingEditor=()=>all(body,el=>el.props['aria-labelledby']==='editing-prompt-editor-title')[0]
+    const editingField=id=>all(editingEditor(),el=>el.props.id===id)[0]
+    const editingEditorButton=label=>all(editingEditor(),el=>el.type==='button'&&text(el).trim()===label)[0]
+    const editingForm=()=>all(editingEditor(),el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0]
     const submitEditingPrompt=()=>editingForm().props.onSubmit({preventDefault(){}})
     const addTemplateBtn=all(promptPopover,el=>el.type==='button'&&text(el).trim()==='新增模板')[0]
     assert.ok(addTemplateBtn, '新增模板 button lives in the prompt picker popover header')
     await addTemplateBtn.props.onClick()
     await settle()
-    assert.equal(editingEditor.open,true)
+    assert.ok(editingEditor())
     assert.equal(editingForm().props.autocomplete,'off')
     assert.ok('novalidate' in editingForm().props)
     assert.ok(editingEditorButton('保存').props.disabled)
@@ -466,15 +478,15 @@ async function verifyEditingControls() {
     await settle()
     await submitEditingPrompt()
     await settle()
-    assert.equal(editingEditor.open,true)
+    assert.ok(editingEditor())
     assert.ok(editingEditorButton('保存').props.disabled)
     editingField('editing-prompt-name').props['onUpdate:modelValue']('强卖点模板')
     editingField('editing-prompt-content').props['onUpdate:modelValue']('# 卖点优先\n\n- 突出面料')
     await settle()
-    assert.ok(all(editingEditor,el=>el.props.innerHTML?.includes('<h1>卖点优先</h1>')).length,'Live markdown preview renders immediately')
+    assert.ok(all(editingEditor(),el=>el.props.innerHTML?.includes('<h1>卖点优先</h1>')).length,'Live markdown preview renders immediately')
     await submitEditingPrompt()
     await settle()
-    assert.equal(editingEditor.open,false)
+    assert.equal(editingEditor(),undefined)
     assert.equal(project.promptId,'edit-custom')
     assert.equal(project.promptName,'强卖点模板')
     assert.equal(project.instructions,'# 卖点优先\n\n- 突出面料')
@@ -495,7 +507,7 @@ async function verifyEditingControls() {
     assert.equal(project.instructions,'# 卖点升级')
     await promptAction('查看剪辑要求 强卖点模板').props.onClick()
     await settle()
-    assert.ok(all(editingEditor,el=>el.props.innerHTML?.includes('<h1>卖点升级</h1>')).length)
+    assert.ok(all(editingEditor(),el=>el.props.innerHTML?.includes('<h1>卖点升级</h1>')).length)
     await editingEditorButton('关闭').props.onClick()
     await settle()
     await promptAction('删除剪辑要求 强卖点模板').props.onClick()
@@ -507,34 +519,36 @@ async function verifyEditingControls() {
     console.log('Editing controls passed: template CRUD, live markdown preview, set-default, 15s target duration slider and plan prompt name.')
     await button('生成带封面剪映草稿').props.onClick()
     await settle()
-    const search=all(root,el=>el.props.id==='cover-image-keyword')[0]
+    const coverButton = label => all(body, el => el.type === 'button' && text(el).trim() === label)[0]
+    const coverAction = label => all(body, el => el.props['aria-label'] === label)[0]
+    const search=all(body,el=>el.props.id==='cover-image-keyword')[0]
     const projectName=project.productName
-    const promptEditor=all(root,el=>el.props['aria-labelledby']==='cover-prompt-editor-title')[0]
-    const editorButton=label=>all(promptEditor,el=>el.type==='button'&&text(el).trim()===label)[0]
-    const promptField=id=>all(promptEditor,el=>el.props.id===id)[0]
-    const submitPrompt=()=>all(promptEditor,el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0].props.onSubmit({preventDefault(){}})
-    await button('新增提示词').props.onClick()
+    const promptEditor=()=>all(body,el=>el.props['aria-labelledby']==='cover-prompt-editor-title')[0]
+    const editorButton=label=>all(promptEditor(),el=>el.type==='button'&&text(el).trim()===label)[0]
+    const promptField=id=>all(promptEditor(),el=>el.props.id===id)[0]
+    const submitPrompt=()=>all(promptEditor(),el=>el.type==='form'&&el.props.onSubmit&&el.props.method!=='dialog')[0].props.onSubmit({preventDefault(){}})
+    await coverButton('新增提示词').props.onClick()
     await settle()
-    assert.equal(promptEditor.open,true)
+    assert.ok(promptEditor())
     promptField('cover-prompt-name').props['onUpdate:modelValue']('商品特写')
     promptField('cover-prompt-content').props['onUpdate:modelValue']('# 特写\n\n- 保留面料')
     await settle()
-    assert.ok(all(promptEditor,el=>el.props.innerHTML?.includes('<h1>特写</h1>')).length,'Cover prompt modal renders live markdown preview')
+    assert.ok(all(promptEditor(),el=>el.props.innerHTML?.includes('<h1>特写</h1>')).length,'Cover prompt modal renders live markdown preview')
     await submitPrompt()
     await settle()
-    assert.equal(promptEditor.open,false)
-    await promptAction('编辑 商品特写').props.onClick()
+    assert.equal(promptEditor(),undefined)
+    await coverAction('编辑 商品特写').props.onClick()
     await settle()
     promptField('cover-prompt-content').props['onUpdate:modelValue']('# 原有生成要求')
     await submitPrompt()
     await settle()
-    await promptAction('查看 商品特写').props.onClick()
+    await coverAction('查看 商品特写').props.onClick()
     await settle()
-    assert.ok(all(promptEditor,el=>el.props.innerHTML?.includes('<h1>原有生成要求</h1>')).length)
+    assert.ok(all(promptEditor(),el=>el.props.innerHTML?.includes('<h1>原有生成要求</h1>')).length)
     await editorButton('关闭').props.onClick()
     await settle()
     search.props['onUpdate:modelValue']('换一个图片搜索标题')
-    const searchForm=all(root,el=>el.type==='form'&&el.props.class==='cover-image-search')[0]
+    const searchForm=all(body,el=>el.type==='form'&&el.props.class==='cover-image-search')[0]
     await searchForm.props.onSubmit({preventDefault(){}})
     await settle()
     assert.equal(coverSearches.at(-1),'换一个图片搜索标题')
@@ -543,32 +557,32 @@ async function verifyEditingControls() {
     search.props['onUpdate:modelValue']('星动力取图失败')
     await searchForm.props.onSubmit({preventDefault(){}})
     await settle()
-    assert.ok(text(root).includes('匹配商品：星动力取图失败'))
-    assert.ok(text(root).includes('星动力商品图片超过 20 MiB'))
-    assert.ok(all(root,el=>el.props.src==='/reference-local.png').length)
+    assert.ok(text(body).includes('匹配商品：星动力取图失败'))
+    assert.ok(text(body).includes('星动力商品图片超过 20 MiB'))
+    assert.ok(all(body,el=>el.props.src==='/reference-local.png').length)
     search.props['onUpdate:modelValue']('星动力商品')
     await searchForm.props.onSubmit({preventDefault(){}})
     await settle()
     assert.equal(requests.filter(url=>url==='/product-platform/products/images').length,separateImageRequests)
-    const removeReference=()=>all(root,el=>el.props['aria-label']==='删除上传的参考图')
+    const removeReference=()=>all(body,el=>el.props['aria-label']==='删除上传的参考图')
     assert.equal(removeReference().length,1)
     await removeReference()[0].props.onClick()
     await settle()
     assert.equal(removeReference().length,0)
-    const networkImage=all(root,el=>el.props.src===xingdongliCoverReference.url)[0]
+    const networkImage=all(body,el=>el.props.src===xingdongliCoverReference.url)[0]
     networkImage.props.onLoad()
     await settle()
-    assert.equal(button('生成封面').props.disabled,false)
-    await button('生成封面').props.onClick()
+    assert.equal(coverButton('生成封面').props.disabled,false)
+    await coverButton('生成封面').props.onClick()
     assert.equal(coverRequest.reference_id,xingdongliCoverReference.id)
     assert.equal(coverRequest.prompt,'# 原有生成要求\n商品名称：'+projectName.trim())
     assert.equal(project.productName,projectName)
-    await promptAction('删除 商品特写').props.onClick()
+    await coverAction('删除 商品特写').props.onClick()
     await settle()
     await editorButton('删除').props.onClick()
     await settle()
-    assert.equal(promptAction('查看 商品特写'),undefined)
-    assert.ok(all(root,el=>el.props['aria-pressed']===true&&text(el).includes('默认提示词')).length)
+    assert.equal(coverAction('查看 商品特写'),undefined)
+    assert.ok(all(body,el=>el.props['aria-pressed']===true&&text(el).includes('默认提示词')).length)
     console.log('Cover dialog passed: independent search title, action order, local-only deletion and prompt submission.')
     // Empty workspace state when no project is opened: show new-project & live-monitoring actions.
     project.clear()

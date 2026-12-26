@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { updatedTime } from '../../presentation'
+import { updatedTime, type UiStatusTone } from '../../presentation'
 import type { ProjectSort } from '../../services/projects'
 import { finecut, formatMillis, type Session } from '../../services/finecut'
 import ConfirmPopover from '../ConfirmPopover.vue'
 import LiveIcon from '../live/LiveIcon.vue'
+import AppButton from '../ui/AppButton.vue'
+import AppBadge from '../ui/AppBadge.vue'
 
 const props = defineProps<{
   item: Session
@@ -69,18 +71,18 @@ const statusLabel = computed(() => {
   return labels[effectiveState.value] || props.item.state
 })
 
-const statusBadgeClass = computed(() => {
+const statusTone = computed<UiStatusTone>(() => {
   return ({
-    succeeded: 'badge-success',
-    completed: 'badge-success',
-    needs_confirmation: 'badge-warning',
-    queued: 'badge-info',
-    running: 'badge-info',
-    pause_requested: 'badge-info',
-    cancel_requested: 'badge-info',
-    paused: 'badge-warning',
-    failed: 'badge-error',
-  } as Record<string, string>)[effectiveState.value] || 'badge-ghost'
+    succeeded: 'success',
+    completed: 'success',
+    needs_confirmation: 'warning',
+    queued: 'info',
+    running: 'info',
+    pause_requested: 'info',
+    cancel_requested: 'info',
+    paused: 'warning',
+    failed: 'error',
+  } as Record<string, UiStatusTone>)[effectiveState.value] || 'neutral'
 })
 
 const outputSecondsLabel = computed(() => {
@@ -150,7 +152,7 @@ const displayTimeTitle = computed(() => {
 
 <template>
   <article
-    class="project-card"
+    class="ui-card project-card"
     :class="{
       'is-running': isRunning,
       'is-failed': isFailed,
@@ -192,9 +194,9 @@ const displayTimeTitle = computed(() => {
           <h3 class="project-card-title" :title="item.product || '未命名精剪会话'">
             {{ item.product || '未命名精剪会话' }}
           </h3>
-          <span class="badge badge-sm project-card-status" :class="statusBadgeClass">
+          <AppBadge class="project-card-status" :tone="statusTone" size="sm">
             {{ statusLabel }}
-          </span>
+          </AppBadge>
         </div>
 
         <div class="project-card-filename" :title="item.source_name || `会话 ${item.id.slice(-8)}`">
@@ -213,7 +215,7 @@ const displayTimeTitle = computed(() => {
     </div>
 
     <div
-      class="project-task-slot"
+      class="ui-surface-subtle project-task-slot"
       :class="{
         'slot-running': isRunning,
         'slot-paused': isPaused,
@@ -270,14 +272,14 @@ const displayTimeTitle = computed(() => {
         <span class="whitespace-nowrap">{{ item.source_count || 1 }} 条素材</span>
       </div>
       <div class="project-card-foot-actions">
-        <button
-          type="button"
-          class="btn btn-xs btn-soft btn-primary"
+        <AppButton
+          variant="soft"
+          size="xs"
           :disabled="busy"
           @click="emit('open', item.id)"
         >
           进入精剪
-        </button>
+        </AppButton>
         <ConfirmPopover
           :title="`删除精剪项目“${item.product || '未命名精剪会话'}”？`"
           message="将删除该精剪会话记录、精剪成片与封面及发布交接记录，并清理仅该精剪使用的素材副本；普通粗剪项目、原始视频文件与已导出文件夹会保留。此操作不可撤销。"
@@ -285,9 +287,9 @@ const displayTimeTitle = computed(() => {
           :disabled="busy || Boolean(loading)"
           v-slot="{ open, expanded, popoverId }"
         >
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs project-delete-btn"
+          <AppButton
+            variant="ghost-danger"
+            size="xs"
             :disabled="busy || Boolean(loading)"
             :aria-expanded="expanded"
             :aria-controls="popoverId"
@@ -295,7 +297,7 @@ const displayTimeTitle = computed(() => {
             @click="open"
           >
             删除
-          </button>
+          </AppButton>
         </ConfirmPopover>
       </div>
     </div>

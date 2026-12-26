@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import LiveIcon from "./live/LiveIcon.vue";
+import AppModal from "./ui/AppModal.vue";
+import AppButton from "./ui/AppButton.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, ApiError } from "../api";
 import { useProjectStore } from "../stores/project";
@@ -113,15 +115,15 @@ function formatBytes(bytes: number) {
 function riskBadge(risk: StorageCategory["risk"]) {
   switch (risk) {
     case "safe":
-      return { label: "安全", cls: "badge-success" };
+      return { label: "安全", cls: "ui-badge-success" };
     case "low":
-      return { label: "低风险", cls: "badge-info" };
+      return { label: "低风险", cls: "ui-badge-info" };
     case "medium":
-      return { label: "中风险", cls: "badge-warning" };
+      return { label: "中风险", cls: "ui-badge-warning" };
     case "high":
-      return { label: "高风险", cls: "badge-error" };
+      return { label: "高风险", cls: "ui-badge-error" };
     default:
-      return { label: "不可清理", cls: "badge-neutral" };
+      return { label: "不可清理", cls: "ui-badge-neutral" };
   }
 }
 
@@ -168,10 +170,6 @@ function closeCleanupModal() {
   modalOpen.value = false;
   resultSummary.value = null;
   hoveredCategory.value = null;
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && modalOpen.value) closeCleanupModal();
 }
 
 function setRetentionDays(days: number) {
@@ -386,41 +384,39 @@ async function runCleanup() {
 }
 
 onMounted(() => {
-  window.addEventListener("keydown", onKeydown);
   void fetchOverview(7);
 });
 
 onUnmounted(() => {
   reqSeq++;
-  window.removeEventListener("keydown", onKeydown);
 });
 </script>
 
 <template>
-  <li class="list-row">
+  <li class="ui-list-row">
     <div class="local-setting-copy">
       <h3>存储空间与清理</h3>
       <p>查看工作目录占用分布，按时间范围和文件类型自主清理，或一键清理过期业务数据。</p>
     </div>
     <div class="local-setting-actions">
-      <button
-        class="btn btn-sm btn-ghost"
-        type="button"
+      <AppButton
+        variant="ghost"
+        size="sm"
         :disabled="loading"
         title="重新统计存储占用"
         @click="fetchOverview(7)">
         {{ loading ? "扫描中…" : "刷新" }}
-      </button>
-      <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="openCleanupModal">
+      </AppButton>
+      <AppButton variant="secondary" size="sm" @click="openCleanupModal">
         存储分析与清理
-      </button>
+      </AppButton>
     </div>
 
     <!-- 内嵌存储占用占比条 -->
     <div class="local-setting-extra pt-1">
       <div v-if="loading && !overview" class="space-y-2">
-        <div class="skeleton h-3 w-48"></div>
-        <div class="skeleton h-2.5 w-full rounded-full"></div>
+        <div class="ui-skeleton h-3 w-48"></div>
+        <div class="ui-skeleton h-2.5 w-full rounded-full"></div>
       </div>
       <div v-else-if="overview" class="rounded-[10px] border border-[var(--app-border)] bg-[var(--surface-soft)] px-3.5 py-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -434,7 +430,7 @@ onUnmounted(() => {
           </div>
           <span
             v-if="overview.disk_total_bytes > 0"
-            class="badge badge-ghost badge-sm font-mono tabular-nums">
+            class="ui-badge font-mono tabular-nums">
             磁盘剩余 {{ formatBytes(overview.disk_free_bytes) }}
           </span>
         </div>
@@ -468,55 +464,43 @@ onUnmounted(() => {
   </li>
 
   <!-- 宽版存储分析与清理弹窗 -->
-  <Transition name="app-modal">
-    <div v-if="modalOpen" class="modal modal-open" role="presentation">
-      <section
-        class="modal-box flex max-h-[88dvh] w-full max-w-3xl flex-col gap-4 p-5"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="storage-cleanup-title">
-        <div class="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="storage-cleanup-title" class="dialog-title"><LiveIcon name="database" />存储分析与清理</h2>
-            <p class="dialog-description">
-              按时间范围与业务类型自主勾选清理，所有删除操作不可撤销。
-            </p>
-          </div>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm btn-square dialog-close"
-            aria-label="关闭窗口"
-            :disabled="busy"
-            @click="closeCleanupModal">
-            <LiveIcon name="close" />
-          </button>
+  <AppModal
+    :open="modalOpen"
+    title="存储分析与清理"
+    description="按时间范围与业务类型自主勾选清理，所有删除操作不可撤销。"
+    size="lg"
+    :closable="!busy"
+    aria-labelledby="storage-cleanup-title"
+    box-class="max-h-[88dvh] p-5"
+    body-class="flex flex-col gap-4"
+    @close="closeCleanupModal"
+  >
+    <template #icon>
+      <LiveIcon name="database" />
+    </template>
+
+    <!-- 清理结果反馈 -->
+    <template v-if="resultSummary">
+      <div class="ui-alert text-sm" :class="resultSummary.partial ? 'ui-alert-warning' : 'ui-alert-info'">
+        <div>
+          <p class="font-semibold">{{ resultSummary.title }}</p>
+          <p class="mt-1">{{ resultSummary.message }}</p>
         </div>
+      </div>
+    </template>
 
-        <!-- 清理结果反馈 -->
-        <template v-if="resultSummary">
-          <div class="alert alert-soft text-sm" :class="resultSummary.partial ? 'alert-warning' : 'alert-success'">
-            <div>
-              <p class="font-semibold">{{ resultSummary.title }}</p>
-              <p class="mt-1">{{ resultSummary.message }}</p>
-            </div>
-          </div>
-          <div class="modal-action">
-            <button type="button" class="btn btn-sm btn-ghost" @click="resultSummary = null">继续清理其他分类</button>
-            <button type="button" class="btn btn-sm btn-primary" @click="closeCleanupModal">完成</button>
-          </div>
-        </template>
-
-        <template v-else>
+    <template v-else>
           <!-- 时间范围与快捷预设 -->
-          <div class="flex flex-col gap-2.5 rounded-xl border border-base-300 bg-base-200/50 p-3">
+          <div class="ui-surface-subtle flex flex-col gap-2.5 p-3">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="mr-1 text-xs font-medium text-base-content/75">清理范围</span>
               <button
                 v-for="preset in DAY_PRESETS"
                 :key="preset.value"
                 type="button"
-                class="btn btn-xs rounded-full"
-                :class="retentionDays === preset.value ? 'btn-primary' : 'btn-ghost bg-base-100 border-base-300'"
+                class="ui-btn ui-btn-xs"
+                style="border-radius: 9999px"
+                :class="retentionDays === preset.value ? 'ui-btn-primary' : 'ui-btn-secondary'"
                 :disabled="busy"
                 @click="setRetentionDays(preset.value)">
                 {{ preset.label }}
@@ -528,7 +512,8 @@ onUnmounted(() => {
                   autocomplete="off"
                   min="0"
                   step="1"
-                  class="input input-xs w-16 border-base-300 bg-base-100 text-center tabular-nums"
+                  class="ui-input ui-input-sm w-16 text-center tabular-nums"
+                  style="height: 24px; padding-inline: 6px"
                   :aria-invalid="!validRetentionDays"
                   :value="Number.isNaN(retentionDays) ? '' : retentionDays"
                   :disabled="busy"
@@ -537,18 +522,19 @@ onUnmounted(() => {
               </label>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5 border-t border-base-300/70 pt-2">
+            <div class="flex flex-wrap items-center gap-1.5 border-t border-[var(--app-border)] pt-2">
               <span class="mr-1 text-xs font-medium text-base-content/75">快捷勾选</span>
-              <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('safe')">
+              <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" :disabled="busy" @click="applyPreset('safe')">
                 仅清安全缓存
               </button>
-              <button type="button" class="btn btn-xs btn-ghost border-base-300 bg-base-100" :disabled="busy" @click="applyPreset('live')">
+              <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" :disabled="busy" @click="applyPreset('live')">
                 清直播旧录像（保留项目）
               </button>
               <button
                 type="button"
-                class="btn btn-xs"
-                :class="isAllManagedSelected ? 'btn-error btn-soft' : 'btn-ghost border-base-300 bg-base-100 text-error'"
+                class="ui-btn ui-btn-xs"
+                :class="isAllManagedSelected ? 'ui-btn-danger' : 'ui-btn-secondary'"
+                :style="!isAllManagedSelected ? { color: 'var(--ui-status-error-text)' } : undefined"
                 :disabled="busy"
                 @click="applyPreset('all')">
                 一键全选（清理{{ retentionDays === 0 ? "全部" : `${retentionDays}天前` }}所有业务数据与记录）
@@ -557,34 +543,34 @@ onUnmounted(() => {
           </div>
 
           <p v-if="!validRetentionDays" class="text-xs text-error">请输入大于或等于 0 的整数天数（0 表示全部）。</p>
-          <div v-if="errorMessage" role="alert" class="alert alert-soft alert-error py-2 text-xs">
+          <div v-if="errorMessage" role="alert" class="ui-alert ui-alert-error py-2 text-xs">
             <span>{{ errorMessage }}</span>
-            <button type="button" class="btn btn-xs" :disabled="loading" @click="fetchOverview(retentionDays)">重试</button>
+            <AppButton variant="secondary" size="xs" :disabled="loading" @click="fetchOverview(retentionDays)">重试</AppButton>
           </div>
 
           <!-- 主体：左环形图 + 右分类勾选列表 -->
           <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden md:grid-cols-[232px_minmax(0,1fr)]">
             <!-- 左侧环形图 -->
-            <div class="flex flex-col items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 p-3.5">
-              <div class="join w-full">
+            <div class="flex flex-col items-center justify-between gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--color-base-100)] p-3.5">
+              <div class="ui-btn-group w-full">
                 <button
                   type="button"
-                  class="btn btn-xs join-item flex-1"
-                  :class="chartMode === 'total' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
+                  class="ui-btn ui-btn-xs flex-1"
+                  :class="chartMode === 'total' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                   @click="chartMode = 'total'">
                   总占用分布
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs join-item flex-1"
-                  :class="chartMode === 'eligible' ? 'btn-primary' : 'btn-ghost bg-base-200/70'"
+                  class="ui-btn ui-btn-xs flex-1"
+                  :class="chartMode === 'eligible' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                   @click="chartMode = 'eligible'">
                   可清理分布
                 </button>
               </div>
 
               <div class="relative grid size-48 place-items-center">
-                <div v-if="loading" class="loading loading-spinner loading-md text-primary" />
+                <div v-if="loading" class="ui-spinner ui-spinner-md" />
                 <svg v-else viewBox="0 0 180 180" class="size-48 -rotate-90" role="img" aria-label="存储占用环形图">
                   <circle
                     cx="90"
@@ -667,7 +653,7 @@ onUnmounted(() => {
                   <input
                     v-if="cat.cleanable"
                     type="checkbox"
-                    class="checkbox checkbox-sm mt-0.5 shrink-0"
+                    class="ui-checkbox ui-checkbox-sm mt-0.5 shrink-0"
                     :checked="selectedCategories.has(cat.id as CleanableCategoryId)"
                     :disabled="busy"
                     @change="toggleCategory(cat.id as CleanableCategoryId, ($event.target as HTMLInputElement).checked)" />
@@ -681,7 +667,7 @@ onUnmounted(() => {
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="text-sm font-semibold">{{ cat.label }}</span>
-                      <span class="badge badge-xs badge-soft" :class="riskBadge(cat.risk).cls">
+                      <span class="ui-badge ui-badge-xs" :class="riskBadge(cat.risk).cls">
                         {{ riskBadge(cat.risk).label }}
                       </span>
                     </div>
@@ -725,7 +711,7 @@ onUnmounted(() => {
                   <label class="flex cursor-pointer items-start gap-2.5">
                     <input
                       type="checkbox"
-                      class="checkbox checkbox-sm checkbox-error mt-0.5 shrink-0"
+                      class="ui-checkbox ui-checkbox-sm ui-checkbox-error mt-0.5 shrink-0"
                       :checked="selectedCategories.has('external_originals')"
                       :disabled="busy"
                       @change="toggleCategory('external_originals', ($event.target as HTMLInputElement).checked)" />
@@ -761,36 +747,38 @@ onUnmounted(() => {
           <p v-if="hasHighRiskSelection" class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-base-content/80">
             安全保护：云端与本地设置、系统凭据（API Key / 登录态）、直播间监控配置与平台绑定、独立剪映草稿目录，以及正在进行的录制与后台任务均会保留。
           </p>
+    </template>
 
-          <!-- 底部汇总与操作 -->
-          <div class="flex flex-wrap items-center justify-between gap-3 border-t border-base-300 pt-3">
-            <div class="text-xs text-base-content/75 tabular-nums">
-              <template v-if="overview">
-                预计清理 <strong>{{ selectedSummary.files }}</strong> 个文件
-                <template v-if="selectedSummary.records > 0">、<strong>{{ selectedSummary.records }}</strong> 条记录</template>，
-                释放 <strong class="text-sm text-base-content">{{ formatBytes(selectedSummary.bytes) }}</strong>
-              </template>
-            </div>
-            <div class="flex items-center gap-2">
-              <button type="button" class="btn btn-sm btn-ghost" :disabled="loading || busy" @click="fetchOverview(retentionDays)">
-                重新扫描
-              </button>
-              <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="closeCleanupModal">
-                取消
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm btn-error"
-                :disabled="!canConfirmCleanup"
-                @click="runCleanup">
-                <span v-if="busy" class="loading loading-spinner loading-xs" aria-hidden="true" />
-                {{ busy ? "清理中…" : hasHighRiskSelection ? "确认彻底清理" : "确认清理" }}
-              </button>
-            </div>
-          </div>
-        </template>
-      </section>
-      <button class="modal-backdrop" type="button" aria-label="关闭存储清理弹窗" @click="closeCleanupModal" />
-    </div>
-  </Transition>
+    <template #footer>
+      <template v-if="resultSummary">
+        <AppButton variant="ghost" size="sm" @click="resultSummary = null">继续清理其他分类</AppButton>
+        <AppButton variant="primary" size="sm" @click="closeCleanupModal">完成</AppButton>
+      </template>
+      <div v-else class="flex w-full flex-wrap items-center justify-between gap-3">
+        <div class="text-xs text-[var(--text-secondary)] tabular-nums">
+          <template v-if="overview">
+            预计清理 <strong>{{ selectedSummary.files }}</strong> 个文件
+            <template v-if="selectedSummary.records > 0">、<strong>{{ selectedSummary.records }}</strong> 条记录</template>，
+            释放 <strong class="text-sm text-[var(--text)]">{{ formatBytes(selectedSummary.bytes) }}</strong>
+          </template>
+        </div>
+        <div class="flex items-center gap-2">
+          <AppButton variant="ghost" size="sm" :disabled="loading || busy" @click="fetchOverview(retentionDays)">
+            重新扫描
+          </AppButton>
+          <AppButton variant="secondary" size="sm" :disabled="busy" @click="closeCleanupModal">
+            取消
+          </AppButton>
+          <AppButton
+            variant="danger"
+            size="sm"
+            :disabled="!canConfirmCleanup"
+            @click="runCleanup">
+            <span v-if="busy" class="ui-spinner ui-spinner-xs" aria-hidden="true" />
+            {{ busy ? "清理中…" : hasHighRiskSelection ? "确认彻底清理" : "确认清理" }}
+          </AppButton>
+        </div>
+      </div>
+    </template>
+  </AppModal>
 </template>

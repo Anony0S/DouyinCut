@@ -3,6 +3,8 @@ import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from "vue"
 import { duration } from "../../api";
 import type { LivePeriodSource, LiveSession, LiveProductPeriod, LiveMergeResult, LiveSplitResult } from "../../services/liveMonitoring";
 import ConfirmPopover from "../ConfirmPopover.vue";
+import AppBadge from "../ui/AppBadge.vue";
+import AppButton from "../ui/AppButton.vue";
 import LiveIcon from "./LiveIcon.vue";
 import { buildSessionProductColors, formatOffset, productPeriodColor } from "./presentation";
 import { activeClipJobStates } from "./presentation";
@@ -541,62 +543,61 @@ async function confirmPartial() {
     <div class="live-product-rail-heading">
       <div class="live-product-rail-label">
         <LiveIcon name="clock" /><strong>商品讲解</strong><span>{{ periods.length }} 段</span>
-        <span v-if="isZoomedEdit" class="badge badge-xs badge-soft badge-primary">已放大当前讲解</span>
+        <AppBadge v-if="isZoomedEdit" tone="accent" size="xs">已放大当前讲解</AppBadge>
       </div>
       <div v-if="selected" class="live-product-rail-actions" :class="{ 'is-editing': editing }">
         <span class="live-product-rail-dot" :style="{ backgroundColor: selectedColor }" aria-hidden="true" />
         <span class="live-product-rail-selected-name">{{ selected.product_name || ("商品 " + selected.promotion_id) }}</span>
-        <button
+        <AppButton
           v-if="!editing && sameProductCount > 1"
-          type="button"
-          class="btn btn-xs h-5 min-h-0 px-2 text-[11px]! font-medium"
-          :class="allSameProductMerged ? 'btn-primary btn-soft' : 'btn-ghost border border-base-300'"
+          :variant="allSameProductMerged ? 'soft' : 'secondary'"
+          size="xs"
           :disabled="busy || merging || splitting"
           :aria-pressed="allSameProductMerged"
           :title="allSameProductMerged ? '点击取消全选同商品合并' : '点击一键全选本场同商品全部讲解加入合并，或按住 Ctrl 单独增减'"
           @click="toggleSelectAllSameProduct"
         >
           {{ allSameProductMerged ? `已全选 ${sameProductCount} 次` : `本场 ${sameProductCount} 次 · 全选` }}
-        </button>
+        </AppButton>
         <span v-if="!editing && splitDisabledReason" class="live-product-rail-hint" role="status">{{ splitDisabledReason }}</span>
-        <button v-if="!editing" type="button" class="btn btn-primary btn-sm"
+        <AppButton v-if="!editing" variant="primary" size="sm"
           :disabled="splitting || merging || !!splitDisabledReason"
           :title="splitDisabledReason || (mergeSelected ? `按录制顺序拼接所选同商品讲解，预计 ${duration(mergeDurationSeconds * 1000000)}` : '为选中的商品讲解选择切分范围')"
           @click="mergeSelected ? mergeSelectedPeriods() : beginSplit()">
           <LiveIcon name="layers" />{{ merging ? "合并中…" : splitting ? "切分中…" : mergeSelected ? `合并切分 ${props.mergePeriodIds.length} 段 · ${duration(mergeDurationSeconds * 1000000)}` : "切分商品" }}
-        </button>
+        </AppButton>
         <template v-else>
           <span class="live-product-rail-range-label">{{ formatOffset(selected.started + rangeStart, session.started) }}–{{ formatOffset(selected.started + rangeEnd, session.started) }} · {{ Math.floor(selectedDuration / 60) }}分{{ Math.floor(selectedDuration % 60) }}秒</span>
           <ConfirmPopover title="部分录制文件不可用" :message="splitMessage" confirm-label="只切可用部分" confirm-color="neutral" :confirm-action="confirmPartial" :disabled="busy || splitting" v-slot="{ open, expanded, popoverId }">
-            <button type="button" class="btn btn-primary btn-sm" :disabled="busy || pending || splitting" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="submit([], open, $event)">
+            <AppButton variant="primary" size="sm" :disabled="busy || pending || splitting" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="submit([], open, $event)">
               <LiveIcon :name="pending ? 'refresh' : 'check'" :class="{ 'is-spinning': pending }" />{{ pending ? "检查来源…" : "确认切分" }}
-            </button>
+            </AppButton>
           </ConfirmPopover>
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="pending" @click="cancelSplit">取消</button>
+          <AppButton variant="ghost" size="sm" :disabled="pending" @click="cancelSplit">取消</AppButton>
         </template>
       </div>
       <span v-else class="live-product-rail-hint">选择区间后可切分商品</span>
     </div>
-    <div v-if="mergeMissing.length" role="alert" class="alert alert-warning mt-2 text-xs">
+    <div v-if="mergeMissing.length" role="alert" class="ui-alert ui-alert-warning mt-2 text-xs">
       <div class="min-w-0 flex-1">
         <strong>有 {{ mergeMissing.length }} 个录制来源不可用</strong>
         <span class="block">确认后只合并已封存且可用的来源。</span>
       </div>
-      <button type="button" class="btn btn-warning btn-xs" :disabled="busy || merging" @click="confirmMergePartial">
+      <AppButton variant="secondary" size="xs" :disabled="busy || merging" @click="confirmMergePartial">
         只合并可用来源
-      </button>
+      </AppButton>
     </div>
     <div class="live-product-rail-track" :class="{ 'has-selection': Boolean(selected) && !isZoomedEdit, 'is-zoomed-edit': isZoomedEdit }" role="group" aria-label="选择商品讲解区间" @contextmenu="openContext" @pointermove="previewAtPointer" @pointerleave="hover = null" @pointercancel="hover = null">
       <Teleport to="body">
       <Transition name="app-popover">
-        <ul v-if="context" ref="contextMenu" class="menu menu-sm live-context-menu fixed z-[90] w-64 max-w-[calc(100vw-1rem)] text-base-content" :style="{ left: context.x + 'px', top: context.y + 'px' }" aria-label="片段操作" @contextmenu.prevent>
-          <li class="menu-title">{{ formatOffset(context.at, session.started) }}</li>
-          <li><button ref="contextButton" type="button" :disabled="busy || !!contextUnavailable" @click="viewContextSource"><LiveIcon name="play" />查看所在录制片段</button></li>
-          <li v-if="!contextUnavailable" class="menu-title text-xs font-normal">系统播放器打开，从文件开头播放</li>
-          <li v-if="contextUnavailable" class="menu-title text-xs font-normal">{{ contextUnavailable }}</li>
+        <ul v-if="context" ref="contextMenu" class="live-context-menu fixed z-[90] w-64 max-w-[calc(100vw-1rem)]" :style="{ left: context.x + 'px', top: context.y + 'px' }" aria-label="片段操作" @contextmenu.prevent>
+          <li class="live-context-menu-title">{{ formatOffset(context.at, session.started) }}</li>
+          <li><button ref="contextButton" type="button" class="live-context-menu-item" :disabled="busy || !!contextUnavailable" @click="viewContextSource"><LiveIcon name="play" />查看所在录制片段</button></li>
+          <li v-if="!contextUnavailable" class="live-context-menu-note">系统播放器打开，从文件开头播放</li>
+          <li v-if="contextUnavailable" class="live-context-menu-note">{{ contextUnavailable }}</li>
         </ul>
       </Transition>
-      <div v-if="hover" class="card border border-base-300 bg-base-100 text-base-content shadow-lg live-product-hover-preview" :style="previewLayout" role="tooltip">
+      <div v-if="hover" class="ui-panel-overlay text-base-content live-product-hover-preview" :style="previewLayout" role="tooltip">
         <div class="live-product-hover-image bg-neutral">
           <img v-if="hoverImage" :src="hoverImage" alt="鼠标所在时间的录制画面" @load="frameLoaded" />
           <span v-else class="text-neutral-content">{{ hoverMessage }}</span>

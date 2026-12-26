@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from "../components/SelectionSlider.vue";
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useSessionStore } from "../stores/session";
 import { api } from "../api";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
@@ -9,6 +9,8 @@ import LiveIcon from "../components/live/LiveIcon.vue";
 import SoftwareUpdate from "../components/SoftwareUpdate.vue";
 import StorageCleanupSection from "../components/StorageCleanupSection.vue";
 import WindowSettings from "../components/WindowSettings.vue";
+import AppModal from "../components/ui/AppModal.vue";
+import AppButton from "../components/ui/AppButton.vue";
 
 declare const __APP_VERSION__: string;
 const appVersion = __APP_VERSION__;
@@ -99,17 +101,6 @@ async function runDialogAction() {
     dialogBusy.value = false;
   }
 }
-
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && dialog.value) {
-    event.preventDefault();
-    closeDialog();
-  }
-}
-window.addEventListener("keydown", onKeydown);
-onUnmounted(() => {
-  window.removeEventListener("keydown", onKeydown);
-});
 
 function changeWorkDirectory() {
   openDialog({
@@ -221,7 +212,7 @@ async function openWorkDirectory() {
             </div>
           </div>
         </div>
-        <ul class="list local-settings-list">
+        <ul class="ui-list local-settings-list">
           <JianyingDraftsSetting @unsaved-change="subtitleDirty = $event" />
         </ul>
       </section>
@@ -243,15 +234,15 @@ async function openWorkDirectory() {
             </div>
           </div>
         </div>
-        <ul class="list local-settings-list">
-          <li class="list-row">
+        <ul class="ui-list local-settings-list">
+          <li class="ui-list-row">
             <div class="local-setting-copy">
               <h3>工作目录管理</h3>
               <p>打开当前工作数据目录，或重新选择存储位置（需要重启应用）。</p>
             </div>
             <div class="local-setting-actions">
-              <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="openWorkDirectory">打开目录</button>
-              <button class="btn btn-sm btn-outline settings-btn-outline" type="button" @click="changeWorkDirectory">更换目录</button>
+              <AppButton variant="secondary" size="sm" @click="openWorkDirectory">打开目录</AppButton>
+              <AppButton variant="secondary" size="sm" @click="changeWorkDirectory">更换目录</AppButton>
             </div>
             <div
               v-if="workDirPath"
@@ -282,38 +273,39 @@ async function openWorkDirectory() {
             </div>
           </div>
         </div>
-        <ul class="list local-settings-list">
+        <ul class="ui-list local-settings-list">
           <SoftwareUpdate @update-available="hasUpdateAvailable = $event" />
         </ul>
       </section>
     </div>
 
-    <Transition name="app-modal">
-      <div v-if="dialog" class="modal modal-open local-settings-dialog" role="presentation">
-        <section
-          class="modal-box"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="local-settings-dialog-title"
-          aria-describedby="local-settings-dialog-message">
-          <h2 id="local-settings-dialog-title" class="dialog-title" :class="{ 'is-danger': dialog.kind !== 'info' }">
-            <LiveIcon :name="dialog.kind === 'info' ? 'check' : 'alert'" />{{ dialog.title }}</h2>
-          <p id="local-settings-dialog-message" class="dialog-description">{{ dialog.message }}</p>
-          <div class="modal-action">
-            <button v-if="dialog.action" class="btn btn-ghost" type="button" :disabled="dialogBusy" @click="closeDialog">取消</button>
-            <button
-              v-if="dialog.action"
-              class="btn btn-error"
-              type="button"
-              data-autofocus
-              :disabled="dialogBusy"
-              @click="runDialogAction">{{ dialogBusy ? "处理中…" : "确认" }}</button>
-            <button v-else class="btn btn-primary" type="button" data-autofocus @click="closeDialog">知道了</button>
-          </div>
-        </section>
-        <button class="modal-backdrop" type="button" aria-label="关闭提示" @click="closeDialog"></button>
-      </div>
-    </Transition>
+    <AppModal
+      :open="Boolean(dialog)"
+      :title="dialog?.title"
+      :description="dialog?.message"
+      size="sm"
+      :danger="dialog?.kind !== 'info'"
+      :closable="!dialogBusy"
+      :show-close="false"
+      box-class="local-settings-dialog"
+      aria-labelledby="local-settings-dialog-title"
+      @close="closeDialog"
+    >
+      <template #icon>
+        <LiveIcon :name="dialog?.kind === 'info' ? 'check' : 'alert'" />
+      </template>
+      <template #footer>
+        <AppButton v-if="dialog?.action" variant="ghost" size="sm" :disabled="dialogBusy" @click="closeDialog">取消</AppButton>
+        <AppButton
+          v-if="dialog?.action"
+          variant="danger"
+          size="sm"
+          data-autofocus
+          :disabled="dialogBusy"
+          @click="runDialogAction">{{ dialogBusy ? "处理中…" : "确认" }}</AppButton>
+        <AppButton v-else variant="primary" size="sm" data-autofocus @click="closeDialog">知道了</AppButton>
+      </template>
+    </AppModal>
   </section>
 </template>
 
@@ -382,7 +374,7 @@ async function openWorkDirectory() {
   background: transparent;
 }
 
-:deep(.local-settings-list .list-row) {
+:deep(.local-settings-list .ui-list-row) {
   display: grid;
   grid-auto-flow: row;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -391,7 +383,7 @@ async function openWorkDirectory() {
   padding: 16px 22px;
 }
 
-:deep(.local-settings-list .list-row > *) {
+:deep(.local-settings-list .ui-list-row > *) {
   grid-row-start: auto;
 }
 
@@ -432,7 +424,7 @@ async function openWorkDirectory() {
   margin-left: auto;
 }
 
-.local-settings-dialog .modal-box {
+.local-settings-dialog {
   max-width: 480px;
 }
 
@@ -453,7 +445,7 @@ async function openWorkDirectory() {
 }
 
 @media (max-width: 620px) {
-  :deep(.local-settings-list .list-row) {
+  :deep(.local-settings-list .ui-list-row) {
     display: flex;
     flex-direction: column;
     align-items: stretch;

@@ -1,0 +1,319 @@
+/* Unified overlay primitives (.ui-modal-*, .ui-drawer-*, .ui-overlay-portal-host).
+ * Standalone CSS without daisyUI modal/drawer dependencies.
+ * Uses pure translucent dark scrim (--overlay-scrim) without full-viewport backdrop-filter blur
+ * so WebView2 composites modal/drawer motion smoothly on the GPU thread. */
+
+:root {
+  --overlay-scrim: rgb(15 23 42 / 38%);
+  --overlay-ease: cubic-bezier(.2, .8, .2, 1);
+  --overlay-enter: 210ms;
+  --overlay-leave: 150ms;
+  --overlay-surface: radial-gradient(ellipse 580px 230px at 0 0,
+    color-mix(in srgb, var(--accent-ink) 8%, transparent), transparent 85%), var(--color-base-100);
+  --overlay-shadow: 0 10px 32px -6px rgb(12 22 48 / 18%), 0 2px 6px rgb(12 22 48 / 6%);
+}
+
+:root[data-theme="dark"] {
+  --overlay-scrim: rgb(3 6 16 / 62%);
+  --overlay-shadow: 0 12px 40px rgb(0 0 0 / 38%);
+}
+
+.ui-overlay-portal-host {
+  display: contents;
+}
+
+/* ===== Centered Modal ===== */
+.ui-modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: calc(var(--titlebar-height) + 16px) 16px 16px;
+  color: var(--text);
+}
+
+.ui-modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  border: 0;
+  padding: 0;
+  background: var(--overlay-scrim);
+  cursor: default;
+}
+
+.ui-modal-box {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-height: min(90dvh, calc(100dvh - var(--titlebar-height) - 32px));
+  padding: clamp(18px, 2vw, 24px);
+  border: 1px solid color-mix(in srgb, var(--app-border) 80%, var(--accent-ink) 20%);
+  border-radius: var(--ui-radius-panel);
+  background: var(--overlay-surface);
+  box-shadow:
+    var(--overlay-shadow),
+    0 24px 80px -24px rgb(8 16 38 / 24%);
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.ui-modal-size-sm { max-width: 440px; }
+.ui-modal-size-md { max-width: 580px; }
+.ui-modal-size-lg { max-width: 760px; }
+.ui-modal-size-xl { max-width: min(920px, calc(100vw - 32px)); }
+
+.ui-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+}
+
+.ui-modal-header-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-modal-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ui-modal-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 650;
+}
+
+.ui-modal-title-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, currentColor 11%, var(--color-base-100));
+}
+
+.ui-modal-title-icon > .live-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.ui-modal-title.is-danger .ui-modal-title-icon {
+  color: var(--ui-danger-solid);
+}
+
+.ui-modal-description {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+.ui-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.ui-modal-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  margin-top: 14px;
+}
+
+.ui-modal-body.is-flush {
+  margin-top: 0;
+}
+
+.ui-modal-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-border);
+}
+
+/* Modal GPU-composited motion */
+.ui-modal-enter-active,
+.ui-modal-leave-active {
+  transition: opacity 160ms ease;
+}
+
+.ui-modal-leave-active {
+  pointer-events: none;
+}
+
+.ui-modal-enter-active .ui-modal-box {
+  will-change: transform, opacity;
+  transition:
+    transform 170ms var(--overlay-ease),
+    opacity 150ms ease;
+}
+
+.ui-modal-leave-active .ui-modal-box {
+  will-change: transform, opacity;
+  transition:
+    transform 130ms ease-in,
+    opacity 130ms ease-in;
+}
+
+.ui-modal-enter-from,
+.ui-modal-leave-to {
+  opacity: 0;
+}
+
+.ui-modal-enter-from .ui-modal-box,
+.ui-modal-leave-to .ui-modal-box {
+  transform: translate3d(0, 6px, 0) scale(0.985);
+}
+
+/* ===== Slide-over Drawer ===== */
+.ui-drawer-root {
+  position: fixed;
+  inset: var(--titlebar-height) 0 0 0;
+  z-index: 70;
+  display: flex;
+  justify-content: flex-end;
+  color: var(--text);
+}
+
+.ui-drawer-root.is-left {
+  justify-content: flex-start;
+}
+
+.ui-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border: 0;
+  padding: 0;
+  background: var(--overlay-scrim);
+  cursor: default;
+}
+
+.ui-drawer-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--ui-drawer-width, 495px), 100%);
+  max-width: 100%;
+  height: 100%;
+  background: var(--overlay-surface);
+  box-shadow: -8px 0 40px rgb(17 34 58 / 12%);
+  outline: none;
+}
+
+.ui-drawer-root.is-left .ui-drawer-panel {
+  box-shadow: 8px 0 40px rgb(17 34 58 / 12%);
+}
+
+.ui-drawer-panel.is-gradient {
+  background: var(--canvas);
+}
+
+.ui-drawer-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.ui-drawer-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.ui-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px;
+}
+
+.ui-drawer-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--app-border);
+}
+
+/* Drawer slide motion */
+.ui-drawer-enter-active,
+.ui-drawer-leave-active {
+  transition: opacity 220ms ease;
+}
+
+.ui-drawer-leave-active {
+  pointer-events: none;
+}
+
+.ui-drawer-enter-active .ui-drawer-panel {
+  will-change: transform;
+  transition: transform 240ms var(--overlay-ease);
+}
+
+.ui-drawer-leave-active .ui-drawer-panel {
+  will-change: transform;
+  transition: transform 180ms ease-in;
+}
+
+.ui-drawer-enter-from,
+.ui-drawer-leave-to {
+  opacity: 0;
+}
+
+.ui-drawer-enter-from .ui-drawer-panel,
+.ui-drawer-leave-to .ui-drawer-panel {
+  transform: translate3d(100%, 0, 0);
+}
+
+.ui-drawer-root.is-left.ui-drawer-enter-from .ui-drawer-panel,
+.ui-drawer-root.is-left.ui-drawer-leave-to .ui-drawer-panel {
+  transform: translate3d(-100%, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-modal-enter-active,
+  .ui-modal-leave-active,
+  .ui-modal-enter-active .ui-modal-box,
+  .ui-modal-leave-active .ui-modal-box,
+  .ui-drawer-enter-active,
+  .ui-drawer-leave-active,
+  .ui-drawer-enter-active .ui-drawer-panel,
+  .ui-drawer-leave-active .ui-drawer-panel {
+    transition: none;
+  }
+}

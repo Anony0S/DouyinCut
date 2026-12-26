@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vue = require('vue')
 const ts = require('typescript')
-const { parse, compileScript } = require('vue/compiler-sfc')
+const { parse, compileScript, compileStyle } = require('vue/compiler-sfc')
 
 const src = path.resolve(__dirname, '../src')
 let previewRequests = 0
@@ -61,6 +61,33 @@ const all = (element, predicate) => [
   ...(predicate(element) ? [element] : []),
   ...element.children.flatMap(child => all(child, predicate)),
 ]
+function actionButton(root, label) {
+  const text = el => el.props['aria-hidden'] === 'true' ? '' : el.text + el.children.map(text).join('')
+  const matches = all(root, el => el.type === 'button' && (el.props['aria-label'] || text(el)).trim() === label)
+  assert.equal(matches.length, 1, 'expected one action: ' + label)
+  return matches[0]
+}
+
+// Keep this unit test independent of dist. The browser contrast test also checks the final cascade.
+function periodColorSelectors() {
+  const selectors = new Set()
+  for (const file of fs.readdirSync(src, { recursive: true })) {
+    if (!/\.(?:vue|css)$/.test(file)) continue
+    const source = fs.readFileSync(path.join(src, file), 'utf8')
+    if (!source.includes('--period-color')) continue
+    const styles = file.endsWith('.vue') ? parse(source).descriptor.styles : [{ content: source }]
+    for (const { content } of styles) {
+      const result = compileStyle({ source: content, filename: file, id: 'rail' })
+      assert.deepEqual(result.errors, [], file)
+      result.rawResult.root.walkDecls('color', decl => {
+        if (decl.value.replace(/\s+/g, '') === 'var(--period-color)') {
+          for (const selector of decl.parent.selectors) selectors.add(selector.replace(/\s+/g, ' '))
+        }
+      })
+    }
+  }
+  return selectors
+}
 const teleportBody = makeNode('body')
 // The thumbnail mock returns a real Response; reading its Blob needs event-loop turns, not only microtasks.
 const settle = async () => { for (let i = 0; i < 12; i++) { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() } }
@@ -184,7 +211,7 @@ async function verify() {
     assert.ok(all(teleportBody, element => element.text.includes('等待录制封存')).length)
     track.props.onPointerleave()
     await settle()
-    const splitButton = all(root, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const splitButton = actionButton(root, '切分商品')
     await splitButton.props.onClick()
     await settle()
     const overlay = all(root, element => element.props.class === 'live-product-range-overlay')[0]
@@ -243,7 +270,7 @@ async function verify() {
   })
   waitingApp.mount(waitingRoot)
   try {
-    const button = all(waitingRoot, node => node.type === 'button' && node.props.class?.includes('btn-primary'))[0]
+    const button = actionButton(waitingRoot, '切分商品')
     assert.equal(button.props.disabled, true)
     assert.ok(all(waitingRoot, node => node.props.role === 'status' && node.text.includes('等待录制分块封存')).length)
     waitingSession.product_periods[0].sources[0].state = 'ready'
@@ -272,7 +299,7 @@ async function verify() {
   longApp.mount(longRoot)
   try {
     await settle()
-    const splitButton = all(longRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const splitButton = actionButton(longRoot, '切分商品')
     await splitButton.props.onClick()
     await settle()
     const overlay = all(longRoot, element => element.props.class === 'live-product-range-overlay')[0]
@@ -306,7 +333,7 @@ async function verify() {
     await settle()
     assert.equal(handles[1].props.class.includes('is-snapped'), false, 'the visual snap state clears after releasing the handle')
 
-    const confirmButton = all(longRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const confirmButton = actionButton(longRoot, '确认切分')
     await confirmButton.props.onClick({ currentTarget: confirmButton, target: confirmButton, preventDefault() {}, stopPropagation() {} })
     await settle()
     assert.deepEqual(submittedRange, { start: 1300, end: 2800 }, 'confirmation submits only the selected absolute range')
@@ -315,11 +342,11 @@ async function verify() {
   }
 
   const sessionPanel = fs.readFileSync(path.join(src, 'components/live/LiveSessionPanel.vue'), 'utf8')
-  const liveStyles = fs.readFileSync(path.resolve(src, '../src/styles/live-monitoring.css'), 'utf8')
+  const selectors = periodColorSelectors()
   assert.match(sessionPanel, /:style="productColorStyle\(period\.promotion_id\)"/, 'lecture list entries use the shared product color')
   assert.match(sessionPanel, /<span v-else-if="clipPeriodTime\(clip\.period_id\)" class="live-clip-period-time" :style="productColorStyle\(clip\.promotion_id\)">/, 'clip lecture labels use the shared product color in the metadata row')
-  assert.match(liveStyles, /\.live-event-time time \{ color: var\(--period-color\)/, 'lecture timestamps display their product color')
-  assert.match(liveStyles, /\.live-clip-period-time \{ color: var\(--period-color\)/, 'clip lecture labels display their product color')
+  assert.ok(selectors.has('.live-event-time time'), 'lecture timestamps display their product color')
+  assert.ok(selectors.has('.live-clip-period-time'), 'clip lecture labels display their product color')
 
   session.product_periods[0].sources.pop()
   session.status = 'stopped'
@@ -332,7 +359,7 @@ async function verify() {
   endedApp.mount(endedRoot)
   try {
     await settle()
-    const splitButton = all(endedRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const splitButton = actionButton(endedRoot, '切分商品')
     await splitButton.props.onClick()
     await settle()
     const overlay = all(endedRoot, element => element.props.class === 'live-product-range-overlay')[0]
@@ -423,7 +450,7 @@ async function verify() {
     await settle()
 
     // Entering split on a 6-minute segment inside a 4-hour session zooms it to 100% width and maps hover into that segment.
-    const splitBtn = all(multiRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const splitBtn = actionButton(multiRoot, '切分商品')
     await splitBtn.props.onClick()
     await settle()
     const overlay = all(multiRoot, element => element.props.class === 'live-product-range-overlay')[0]
@@ -483,7 +510,7 @@ async function verify() {
     assert.ok(Math.abs(parseFloat(marks[1].props.style.left) - (3600 / 7200 * 100)) < 0.05)
     assert.ok(Math.abs(parseFloat(marks[1].props.style.width) - (1800 / 7200 * 100)) < 0.05, 'overlapping second and third slices merge into one 30m mark')
 
-    const splitBtn = all(partialRoot, element => element.type === 'button' && element.props.class?.includes('btn-primary'))[0]
+    const splitBtn = actionButton(partialRoot, '切分商品')
     await splitBtn.props.onClick()
     await settle()
     const zoomedMarks = all(partialRoot, element => element.props.class === 'live-product-rail-split-mark')

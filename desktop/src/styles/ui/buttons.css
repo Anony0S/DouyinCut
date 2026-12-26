@@ -1,0 +1,274 @@
+/* Unified desktop button primitives (.ui-btn).
+ * Shared by <AppButton> and native semantic elements (<button>, <summary>, <a> / RouterLink).
+ * Variants: primary, soft, secondary, ghost, danger, ghost-danger
+ * Sizes: md (34px), sm (30px), xs (24px)
+ * Shape modifier: .ui-btn-icon (square, composes with any size) */
+
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 13px 1px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-control);
+  background-color: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-decoration: none;
+  user-select: none;
+  cursor: pointer;
+  box-shadow: none;
+  text-shadow: none;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    box-shadow 130ms ease,
+    transform 90ms ease;
+}
+
+.ui-btn > .live-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.ui-btn:active:not(:disabled, .is-disabled) {
+  transform: scale(0.985);
+}
+
+.ui-btn:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.ui-btn:disabled,
+.ui-btn.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Sizes */
+.ui-btn-md {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 13px 1px;
+  font-size: 13px;
+  border-radius: var(--ui-radius-control);
+}
+
+.ui-btn-sm {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px 1px;
+  gap: 5px;
+  font-size: 12.5px;
+  border-radius: var(--ui-radius-control);
+}
+
+.ui-btn-sm > .live-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ui-btn-xs {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px 1px;
+  gap: 4px;
+  font-size: 11.5px;
+  border-radius: var(--ui-radius-xs);
+}
+
+.ui-btn-xs > .live-icon {
+  width: 12.5px;
+  height: 12.5px;
+}
+
+/* Independent square icon shape */
+.ui-btn-icon {
+  width: 34px;
+  padding: 0;
+}
+
+.ui-btn-icon.ui-btn-sm {
+  width: 30px;
+}
+
+.ui-btn-icon.ui-btn-xs {
+  width: 24px;
+}
+
+/* Primary: solid accent fill with persistent subtle highlight overlay.
+ * Keep background-image unchanged on hover and only transition background-color
+ * so the button never flashes transparent/white during the hover transition.
+ * (accent.ts keeps --chosen-fill luminance <= 0.175 so #fff stays >= 4.5:1 in light & dark themes.) */
+.ui-btn-primary {
+  background-color: var(--chosen-fill);
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 12%), rgb(0 0 0 / 8%));
+  border-color: color-mix(in srgb, var(--chosen-fill) 78%, black);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 16%),
+    0 1px 3px color-mix(in srgb, var(--chosen-fill) 24%, transparent);
+}
+
+.ui-btn-primary:hover:not(:disabled, .is-disabled) {
+  background-color: color-mix(in srgb, var(--chosen-fill) 82%, black);
+  border-color: color-mix(in srgb, var(--chosen-fill) 68%, black);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    0 3px 10px -2px color-mix(in srgb, var(--chosen-fill) 32%, transparent);
+}
+
+.ui-btn-primary:disabled,
+.ui-btn-primary.is-disabled {
+  background-color: var(--surface-secondary);
+  background-image: none;
+  border-color: var(--app-border);
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+/* Soft accent: calm medium-emphasis primary action */
+.ui-btn-soft {
+  background-color: var(--ui-status-accent-bg);
+  border-color: color-mix(in oklab, var(--accent-ink) 20%, transparent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.ui-btn-soft:hover:not(:disabled, .is-disabled) {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+/* Secondary: crisp desktop surface button */
+.ui-btn-secondary {
+  background-color: var(--ui-btn-secondary-bg);
+  border-color: var(--ui-btn-secondary-border);
+  color: var(--text);
+  box-shadow: var(--ui-btn-secondary-shadow);
+}
+
+.ui-btn-secondary:hover:not(:disabled, .is-disabled) {
+  background-color: var(--ui-btn-secondary-bg-hover);
+  border-color: var(--ui-btn-secondary-border-hover);
+}
+
+.ui-btn-secondary.is-active,
+.ui-btn-secondary[aria-pressed="true"],
+.ui-btn-secondary[aria-expanded="true"] {
+  background-color: var(--ui-status-accent-bg);
+  border-color: var(--ui-status-accent-border);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.ui-btn-secondary.is-active:hover:not(:disabled, .is-disabled),
+.ui-btn-secondary[aria-pressed="true"]:hover:not(:disabled, .is-disabled),
+.ui-btn-secondary[aria-expanded="true"]:hover:not(:disabled, .is-disabled) {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-ink);
+}
+
+/* Ghost: quiet text/icon action */
+.ui-btn-ghost {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.ui-btn-ghost:hover:not(:disabled, .is-disabled) {
+  background-color: var(--ui-btn-ghost-hover);
+  color: var(--text);
+}
+
+.ui-btn-ghost:active:not(:disabled, .is-disabled) {
+  background-color: var(--ui-btn-ghost-active);
+}
+
+/* Danger: solid destructive confirmation */
+.ui-btn-danger {
+  background-color: var(--ui-danger-solid);
+  border-color: color-mix(in srgb, var(--ui-danger-solid) 82%, black);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ui-btn-danger:hover:not(:disabled, .is-disabled) {
+  background-color: var(--ui-danger-hover);
+}
+
+/* Ghost danger: quiet inline destructive trigger (e.g. card footer delete) */
+.ui-btn-ghost-danger {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.ui-btn-ghost-danger:hover:not(:disabled, .is-disabled) {
+  background-color: var(--ui-status-error-bg);
+  color: var(--ui-status-error-text);
+}
+
+/* Joined button group (e.g. pagination controls) */
+.ui-btn-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ui-btn-group > .ui-btn {
+  border-radius: 0;
+}
+
+.ui-btn-group > .ui-btn + .ui-btn {
+  margin-inline-start: -1px;
+}
+
+.ui-btn-group > .ui-btn:first-child {
+  border-start-start-radius: var(--ui-radius-control);
+  border-end-start-radius: var(--ui-radius-control);
+}
+
+.ui-btn-group > .ui-btn:last-child {
+  border-start-end-radius: var(--ui-radius-control);
+  border-end-end-radius: var(--ui-radius-control);
+}
+
+.ui-btn-group > .ui-btn:hover:not(:disabled),
+.ui-btn-group > .ui-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.ui-btn-group > .ui-btn.is-current {
+  background: var(--surface-soft);
+  border-color: var(--ui-btn-secondary-border);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  opacity: 1;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn {
+    transition: none;
+  }
+
+  .ui-btn:active:not(:disabled, .is-disabled) {
+    transform: none;
+  }
+}

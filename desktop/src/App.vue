@@ -9,6 +9,7 @@ import { useJobsStore } from './stores/jobs'
 import { createWorkspace, provideWorkspace } from './workspace'
 import { provideVideoImport } from './composables/useVideoImport'
 import LiveIcon from './components/live/LiveIcon.vue'
+import AppModal from './components/ui/AppModal.vue'
 import WindowTitlebar from './components/WindowTitlebar.vue'
 import ActivityIsland from './components/ActivityIsland.vue'
 import UnifiedSettingsModal from './components/UnifiedSettingsModal.vue'
@@ -49,7 +50,7 @@ let nextToastId=0
 const workspace=createWorkspace(router)
 provideWorkspace(workspace)
 const {fileInput,selectFile}=provideVideoImport(workspace)
-const sidebarViewport = window.matchMedia('(max-width: 1100px)')
+const sidebarViewport = window.matchMedia('(max-width: 1480px)')
 // Only a change between stable, visible breakpoints may override a manual toggle.
 const hasWindowSize = () => window.innerWidth !== 0 && window.innerHeight !== 0
 const viewportUnavailable = () => document.hidden || !hasWindowSize()
@@ -323,7 +324,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
       <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="主导航">
         <SelectionSlider :selection="route.name" vertical full-width />
         <div v-for="item in sidebarItems" :key="item.route"
-          :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? item.label : undefined">
+          :class="{ 'ui-tooltip ui-tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? item.label : undefined">
           <button type="button" class="sidebar-link" :class="{ active: route.name === item.route }"
             :aria-current="route.name === item.route ? 'page' : undefined" :aria-label="sidebarCollapsed ? item.label : undefined"
             :disabled="busy" @click="item.open">
@@ -338,7 +339,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
         </div>
       </nav>
       <div class="sidebar-footer-nav" role="group" aria-label="工具与设置">
-        <div :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '运行日志' : undefined">
+        <div :class="{ 'ui-tooltip ui-tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '运行日志' : undefined">
           <button type="button" class="sidebar-link" :class="{ active: route.name === 'logs' }"
             :aria-current="route.name === 'logs' ? 'page' : undefined" :aria-label="sidebarCollapsed ? '运行日志' : undefined"
             :disabled="busy" @click="workspace.go('logs')">
@@ -348,7 +349,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
             </span>
           </button>
         </div>
-        <div :class="{ 'tooltip tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '设置' : undefined">
+        <div :class="{ 'ui-tooltip ui-tooltip-right': sidebarCollapsed }" :data-tip="sidebarCollapsed ? '设置' : undefined">
           <button type="button" class="sidebar-link"
             :class="{ active: session.settingsModalOpen || route.name === 'settings' || route.name === 'local-settings' }"
             :aria-label="sidebarCollapsed ? '设置' : undefined"
@@ -372,7 +373,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
     </aside>
 
     <main :class="{ 'workspace-main': route.name==='workspace', 'finecut-main': route.name==='finecut', 'live-monitoring-main': route.name==='live-monitoring', 'projects-main': route.name==='projects', 'publish-main': route.name==='publish', 'logs-main': route.name==='logs' }">
-      <input ref="fileInput" class="file-input" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
+      <input ref="fileInput" class="hidden" type="file" accept="video/*,.mkv,.flv,.ts" @change="selectFile"/>
       <div v-if="workspaceVisited" class="persistent-view-host" :class="{ 'is-view-hidden': route.name !== 'workspace' }" :aria-hidden="route.name !== 'workspace'">
         <WorkspaceView :active="route.name === 'workspace'" />
       </div>
@@ -387,50 +388,67 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
     </main>
     <UnifiedSettingsModal ref="settingsModalRef" />
     <FinecutSkillsManagerModal ref="skillsManagerRef" />
-    <div class="toast toast-top toast-end app-toast-stack" aria-live="polite" aria-relevant="additions text">
-      <div v-for="toast in toasts" :key="toast.id" class="alert app-toast" :class="`alert-${toast.kind}`" :role="toast.kind==='error'?'alert':'status'">
+    <div class="ui-toast-stack" aria-live="polite" aria-relevant="additions text">
+      <div v-for="toast in toasts" :key="toast.id" class="ui-toast" :class="`ui-toast-${toast.kind}`" :role="toast.kind==='error'?'alert':'status'">
         <LiveIcon :name="toast.kind==='error'?'alert':'check'" />
-        <span class="app-toast-message">{{ toast.text }}</span>
-        <button class="btn btn-ghost btn-sm btn-square" type="button" aria-label="关闭提示" @click="dismissToast(toast.id)">
+        <span class="ui-toast-message">{{ toast.text }}</span>
+        <button class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon -mt-1.5 -mr-1.5" type="button" aria-label="关闭提示" @click="dismissToast(toast.id)">
           <LiveIcon name="close" />
         </button>
       </div>
     </div>
-    <Transition name="app-modal">
-      <div v-if="exitPrompt" class="modal modal-open exit-modal" role="presentation">
-        <section class="modal-box" role="dialog" aria-modal="true" aria-labelledby="exit-title" aria-describedby="exit-description">
-          <h2 id="exit-title" class="dialog-title" :class="{ 'is-danger': exitPrompt !== 'update' }">
-            <LiveIcon :name="exitPrompt === 'update' ? 'refresh' : 'alert'" />{{ exitPrompt==='drafts'?'有未保存的修改':exitPrompt==='update'?'退出并安装更新？':activeCloudJobs?'退出并暂停当前任务？':'退出并暂停本地任务？' }}</h2>
-          <p id="exit-description" v-if="exitPrompt==='drafts'">当前项目、片段方案或设置中有未保存内容。可以返回保存，或明确放弃这些修改后退出。</p>
-          <template v-else-if="exitPrompt==='update'">
-            <p id="exit-description">应用将安全退出并自动覆盖安装新版本，安装完成后将自动重新打开应用。项目数据、原始视频和云端连接设置会保留。</p>
-            <p v-if="updateActiveJobs">当前有 {{ updateActiveJobs }} 项后台任务。退出会暂停本地工作并中断本机等待；未完成的云端请求重新打开后可能直接重发，产生额外费用。</p>
-          </template>
-          <template v-else>
-            <p v-if="activeLocalJobs">当前有 {{ activeLocalJobs }} 项本地导入、预览或导出工作。退出后会在安全检查点暂停，重新打开应用后可手动恢复。</p>
-            <p v-if="activeCloudJobs" id="exit-description">当前有 {{ activeCloudJobs }} 项后台分析任务。退出会中断本机等待，但不等于撤销已到达云端的请求；重新打开后会直接重发未完成阶段，可能重复执行并产生费用。</p>
-            <p v-else id="exit-description">退出后本地任务会在安全检查点暂停，重新打开应用后可手动恢复。</p>
-          </template>
-          <div class="modal-action">
-            <button v-if="exitPrompt==='drafts'" class="btn btn-primary" autofocus @click="returnToSave">返回保存</button>
-            <button v-else class="btn" @click="cancelExit">继续使用</button>
-            <button v-if="exitPrompt==='drafts' && exitIntent==='update'" class="btn btn-error" @click="continueExit">放弃并继续更新</button>
-            <button v-else-if="exitPrompt==='drafts'" class="btn btn-error" @click="continueExit">放弃并退出</button>
-            <button v-else-if="exitPrompt==='update'" class="btn btn-primary" @click="beginExit">退出并安装</button>
-            <button v-else class="btn btn-error" @click="beginExit">退出并暂停</button>
-          </div>
-          <p v-if="exitPrompt==='drafts'" class="hint">选择“返回保存”不会自动保存或清除草稿。</p>
-        </section>
+    <AppModal
+      :open="Boolean(exitPrompt)"
+      :title="exitPrompt==='drafts'?'有未保存的修改':exitPrompt==='update'?'退出并安装更新？':activeCloudJobs?'退出并暂停当前任务？':'退出并暂停本地任务？'"
+      size="custom"
+      box-class="max-w-[520px]"
+      :danger="exitPrompt !== 'update'"
+      :show-close="false"
+      :close-on-backdrop="false"
+      :z-index="100"
+      aria-labelledby="exit-title"
+      @close="cancelExit">
+      <template #icon>
+        <LiveIcon :name="exitPrompt === 'update' ? 'refresh' : 'alert'" />
+      </template>
+      <div class="space-y-2.5 text-[13px] leading-[1.7] text-[var(--text-secondary)]">
+        <p id="exit-description" v-if="exitPrompt==='drafts'" class="m-0">当前项目、片段方案或设置中有未保存内容。可以返回保存，或明确放弃这些修改后退出。</p>
+        <template v-else-if="exitPrompt==='update'">
+          <p id="exit-description" class="m-0">应用将安全退出并自动覆盖安装新版本，安装完成后将自动重新打开应用。项目数据、原始视频和云端连接设置会保留。</p>
+          <p v-if="updateActiveJobs" class="m-0">当前有 {{ updateActiveJobs }} 项后台任务。退出会暂停本地工作并中断本机等待；未完成的云端请求重新打开后可能直接重发，产生额外费用。</p>
+        </template>
+        <template v-else>
+          <p v-if="activeLocalJobs" class="m-0">当前有 {{ activeLocalJobs }} 项本地导入、预览或导出工作。退出后会在安全检查点暂停，重新打开应用后可手动恢复。</p>
+          <p v-if="activeCloudJobs" id="exit-description" class="m-0">当前有 {{ activeCloudJobs }} 项后台分析任务。退出会中断本机等待，但不等于撤销已到达云端的请求；重新打开后会直接重发未完成阶段，可能重复执行并产生费用。</p>
+          <p v-else id="exit-description" class="m-0">退出后本地任务会在安全检查点暂停，重新打开应用后可手动恢复。</p>
+        </template>
+        <p v-if="exitPrompt==='drafts'" class="hint m-0 pt-1">选择“返回保存”不会自动保存或清除草稿。</p>
       </div>
-    </Transition>
-    <Transition name="app-modal">
-      <div v-if="exiting" class="modal modal-open exit-modal" role="status" aria-live="polite">
-        <section class="modal-box exit-progress">
-          <span class="loading loading-spinner loading-md" aria-hidden="true"></span>
-          <h2 class="dialog-title">正在安全退出</h2>
-          <p>正在暂停本地任务并关闭应用自己的后台进程。</p>
-        </section>
+      <template #footer>
+        <button v-if="exitPrompt==='drafts'" type="button" class="ui-btn ui-btn-primary ui-btn-md" autofocus @click="returnToSave">返回保存</button>
+        <button v-else type="button" class="ui-btn ui-btn-secondary ui-btn-md" @click="cancelExit">继续使用</button>
+        <button v-if="exitPrompt==='drafts' && exitIntent==='update'" type="button" class="ui-btn ui-btn-danger ui-btn-md" @click="continueExit">放弃并继续更新</button>
+        <button v-else-if="exitPrompt==='drafts'" type="button" class="ui-btn ui-btn-danger ui-btn-md" @click="continueExit">放弃并退出</button>
+        <button v-else-if="exitPrompt==='update'" type="button" class="ui-btn ui-btn-primary ui-btn-md" @click="beginExit">退出并安装</button>
+        <button v-else type="button" class="ui-btn ui-btn-danger ui-btn-md" @click="beginExit">退出并暂停</button>
+      </template>
+    </AppModal>
+    <AppModal
+      :open="exiting"
+      size="custom"
+      box-class="max-w-[420px]"
+      :closable="false"
+      :close-on-backdrop="false"
+      :close-on-esc="false"
+      :show-close="false"
+      flush-body
+      :z-index="100"
+      aria-label="正在安全退出">
+      <div class="exit-progress" role="status" aria-live="polite">
+        <span class="ui-spinner ui-spinner-md" aria-hidden="true"></span>
+        <h2 class="ui-modal-title">正在安全退出</h2>
+        <p class="m-0 text-[13px] text-[var(--text-secondary)]">正在暂停本地任务并关闭应用自己的后台进程。</p>
       </div>
-    </Transition>
+    </AppModal>
   </div>
 </template>

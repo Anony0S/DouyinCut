@@ -41,7 +41,7 @@ function selectPlatform(event: Event) {
   <div class="grid gap-3">
     <label class="my-0! grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">
       <span class="text-sm font-medium">商品平台</span>
-      <select class="select select-sm w-full" :value="binding?.platform || ''" @change="selectPlatform">
+      <select class="ui-select ui-select-sm w-full" :value="binding?.platform || ''" @change="selectPlatform">
         <option value="">不绑定</option>
         <option value="xingdou">星斗</option>
         <option value="daduoduo">达多多</option>
@@ -51,19 +51,19 @@ function selectPlatform(event: Event) {
     <template v-if="binding?.platform === 'xingdongli'">
       <label class="my-0! grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">
         <span class="text-sm font-medium">签约达人</span>
-        <select v-model="binding.ip_id" class="select select-sm w-full" required :disabled="loading || !account?.scopes.length">
+        <select v-model="binding.ip_id" class="ui-select ui-select-sm w-full" required :disabled="loading || !account?.scopes.length">
           <option value="" disabled>选择签约达人</option>
           <option v-for="scope in account?.scopes" :key="scope.id" :value="scope.id">{{ scope.name }} · {{ scope.id }}</option>
         </select>
       </label>
-      <p v-if="loading" class="text-sm text-base-content/70" role="status">正在读取签约达人…</p>
-      <p v-else-if="error" class="text-sm text-error" role="alert">{{ error }}</p>
-      <p v-else-if="!account?.logged_in" class="text-sm text-base-content/70">请在云端设置的星动力平台登录账号。</p>
-      <p v-else-if="!account.scopes.length" class="text-sm text-base-content/70">当前星动力账号暂无签约达人。</p>
+      <p v-if="loading" class="text-sm text-[var(--text-secondary)]" role="status">正在读取签约达人…</p>
+      <p v-else-if="error" class="text-sm text-[var(--ui-status-error-text)]" role="alert">{{ error }}</p>
+      <p v-else-if="!account?.logged_in" class="text-sm text-[var(--text-secondary)]">请在云端设置的星动力平台登录账号。</p>
+      <p v-else-if="!account.scopes.length" class="text-sm text-[var(--text-secondary)]">当前星动力账号暂无签约达人。</p>
     </template>
     <label v-if="binding?.platform === 'daduoduo'" class="my-0! grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">
       <span class="text-sm font-medium">ipId</span>
-      <input v-model.trim="binding.ip_id" class="input input-sm w-full" maxlength="128" required autocomplete="off" />
+      <input v-model.trim="binding.ip_id" class="ui-input ui-input-sm w-full" maxlength="128" required autocomplete="off" />
     </label>
   </div>
 </template>

@@ -113,7 +113,12 @@ function load(file) {
 }
 const node = type => ({ focus() {}, querySelector() { return null }, getBoundingClientRect: () => ({ left: 20, top: 20, bottom: 40 }),
   type, props: {}, children: [], parent: null, text: '' })
-global.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => window }
+const keyListeners = new Set()
+global.window = {
+  addEventListener(type, listener) { if (type === 'keydown') keyListeners.add(listener) },
+  removeEventListener(type, listener) { if (type === 'keydown') keyListeners.delete(listener) },
+  matchMedia: () => window,
+}
 const visibilityListeners = new Set()
 global.document = {
   hidden: false,
@@ -146,6 +151,13 @@ const text = el => el.text + el.children.map(text).join('')
 const settle = async () => { for (let i = 0; i < 16; i++) { await Promise.resolve(); await vue.nextTick() } }
 const click = async el => { assert.ok(el, 'interactive target exists'); await el.props.onClick({ currentTarget: el, target: el }); await settle() }
 const selectButton = (root, label) => all(root, el => el.type === 'button' && `${el.props['aria-label'] || ''}`.startsWith(label))[0]
+function recordingDatePicker(root) {
+  const triggers = all(root, el => el.type === 'summary' && el.props['aria-label'] === '录制日期')
+  assert.equal(triggers.length, 1, 'one recording date trigger')
+  const picker = triggers[0].parent
+  assert.equal(picker.type, 'details')
+  return picker
+}
 const timelineSummary = root => all(root, el => el.props.class?.includes('live-recording-timeline-summary'))[0]
 const deferred = () => {
   let resolve, reject
@@ -191,9 +203,9 @@ async function verify() {
     assert.ok(splitCaret, 'product clip exposes split dropdown trigger')
     splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
     await settle()
-    assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes('live-segment-action-import')).length,
+    assert.ok(all(body, el => el.type === 'button' && el.props.class?.includes('live-segment-action-import')).length,
       'split dropdown exposes import action')
-    assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes('live-segment-action-finecut')).length,
+    assert.ok(all(body, el => el.type === 'button' && el.props.class?.includes('live-segment-action-finecut')).length,
       'split dropdown exposes send-to-finecut action')
     splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
     await settle()
@@ -304,14 +316,23 @@ async function verify() {
     assert.equal(input.props.max, '2026-10-23', 'today can be selected and future dates are disabled')
     assert.equal(input.props.value, '2026-10-23', 'calendar initially highlights today')
     assert.equal(all(dated.root, el => el.type === 'input' && el.props.type === 'date').length, 0, 'Cally replaces the native date input')
-    const picker = all(dated.root, el => el.type === 'details' && el.props.class?.includes('dropdown'))[0]
+    const picker = recordingDatePicker(dated.root)
     const dateTrigger = picker.children.find(el => el.type === 'summary')
-    // daisyUI disables pointer events on a focused dropdown's first [tabindex] child.
-    // Native summary is already keyboard-focusable; opting into this selector swallows clicks.
-    const dropdownCss = fs.readFileSync(path.resolve(__dirname, '../node_modules/daisyui/components/dropdown.css'), 'utf8')
-    if (dropdownCss.includes(':focus-within)>[tabindex]:first-child{pointer-events:none}')) {
-      assert.ok(dateTrigger.props.tabindex == null, 'enabled date summary must not match daisyUI focus-within pointer-events:none rule')
-    }
+    // Keep native focus behavior. An explicit tabindex previously swallowed a second click.
+    assert.equal(dateTrigger.props['aria-disabled'], false)
+    assert.ok(dateTrigger.props.tabindex == null, 'enabled summary uses native keyboard focus')
+    let focused = false
+    dateTrigger.focus = () => { focused = true }
+    picker.open = true
+    picker.props.onToggle()
+    await settle()
+    assert.equal(dateTrigger.props['aria-expanded'], true)
+    const escape = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
+    for (const listener of keyListeners) listener(escape)
+    await settle()
+    assert.ok(escape.defaultPrevented && focused, 'Escape consumes the event and restores date trigger focus')
+    assert.equal(picker.open, false)
+    assert.equal(dateTrigger.props['aria-expanded'], false)
     picker.open = true
     picker.props.onToggle()
     await input.props.onChange({ target: { value: '2026-10-24' } }); await settle()
@@ -553,7 +574,7 @@ async function verifyRouteRetention() {
     await click(otherRoom)
     await click(catalog())
     assert.deepEqual(openedCatalogs, ['甲', '乙'], 'catalog opens for the selected room with and without recording details')
-    assert.equal(all(body, el => el.type === 'dialog' && el.props.class === 'modal').length, 0)
+    assert.equal(all(body, el => el.type === 'dialog' || el.props.role === 'dialog').length, 0, 'catalog opens in its own window without an in-page dialog')
     await click(selectButton(root, '前一天'))
     await click(selectButton(root, '选择录制场次：'))
     await click(filter())
@@ -717,7 +738,7 @@ async function verifyCalendarRecordingDots() {
   const { root, app } = await mount()
   try {
     assert.equal(recordingDatesRequests.length, 0, 'calendar dates are not fetched before the user opens the picker')
-    const dropdown = all(root, el => el.type === 'details' && el.props.class?.includes('dropdown'))[0]
+    const dropdown = recordingDatePicker(root)
     const calendar = all(root, el => el.type === 'calendar-date' && el.props['aria-label'] === '录制日期')[0]
     dropdown.open = true
     await dropdown.props.onToggle()

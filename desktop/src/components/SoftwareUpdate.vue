@@ -56,19 +56,19 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
 </script>
 
 <template>
-  <li class="list-row update-overview">
+  <li class="ui-list-row update-overview">
     <div class="local-setting-copy">
       <div class="update-heading">
         <h3>当前版本</h3>
         <span class="update-version-badge">v{{ appVersion }}</span>
-        <span v-if="status?.hasUpdate" class="badge badge-soft badge-primary badge-sm">可升级至 v{{ status.latestVersion }}</span>
+        <span v-if="status?.hasUpdate" class="ui-badge ui-badge-accent">可升级至 v{{ status.latestVersion }}</span>
       </div>
       <p v-if="!desktop">请在 Windows 桌面应用中检查和安装更新。</p>
       <p v-else-if="development">开发模式可检查和下载，安装请使用正式安装版。</p>
       <p v-else>只下载变动文件，校验通过后等你确认安装。</p>
     </div>
     <div class="local-setting-actions">
-      <button class="btn btn-sm btn-outline settings-btn-outline" type="button" :disabled="!desktop || busy || status?.phase === 'ready'" @click="perform('check_for_update')">
+      <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="!desktop || busy || status?.phase === 'ready'" @click="perform('check_for_update')">
         {{ status?.phase === 'checking' ? '检查中…' : '检查更新' }}
       </button>
     </div>
@@ -105,34 +105,35 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
       </div>
       <progress
         v-if="status?.phase === 'downloading'"
-        class="progress progress-primary mt-2.5 w-full"
+        class="ui-progress mt-2.5 w-full"
         :value="status.totalBytes ? status.downloadedBytes : undefined"
         :max="status.totalBytes || 1"
         aria-label="安装包下载进度"></progress>
       <div v-if="status?.hasUpdate" class="update-heading update-buttons">
-        <button v-if="canDownload" class="btn btn-sm btn-primary" type="button" @click="perform('download_update')">下载 v{{ status.latestVersion }}</button>
-        <button v-if="status.phase === 'downloading'" class="btn btn-sm btn-outline settings-btn-outline" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
-        <button v-if="status.phase === 'ready'" class="btn btn-sm btn-primary" type="button" :disabled="development || busy" @click="install">退出并安装</button>
-        <button v-if="status.incremental && canDownload" class="btn btn-sm btn-ghost" type="button" @click="perform('download_full_update')">下载完整安装包</button>
+        <button v-if="canDownload" class="ui-btn ui-btn-primary ui-btn-sm" type="button" @click="perform('download_update')">下载 v{{ status.latestVersion }}</button>
+        <button v-if="status.phase === 'downloading'" class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
+        <button v-if="status.phase === 'ready'" class="ui-btn ui-btn-primary ui-btn-sm" type="button" :disabled="development || busy" @click="install">退出并安装</button>
+        <button v-if="status.incremental && canDownload" class="ui-btn ui-btn-ghost ui-btn-sm" type="button" @click="perform('download_full_update')">下载完整安装包</button>
       </div>
-      <details v-if="notes.trim()" class="collapse collapse-arrow update-notes-card">
-        <summary class="collapse-title update-notes-summary">
+      <details v-if="notes.trim()" class="update-notes-card">
+        <summary class="update-notes-summary">
           <span class="update-notes-title">v{{ status?.latestVersion }} 更新说明</span>
           <span class="update-notes-hint">展开查看完整变更</span>
+          <span class="update-notes-chevron" aria-hidden="true">▾</span>
         </summary>
-        <div class="collapse-content update-notes-body">
+        <div class="update-notes-body">
           <div class="update-notes" v-html="notesHtml"></div>
         </div>
       </details>
     </div>
   </li>
-  <li class="list-row">
+  <li class="ui-list-row">
     <div class="local-setting-copy">
       <h3 id="automatic-update-label">自动检查与下载</h3>
       <p>启动时静默检查，在后台下载变动文件。关闭后从下次启动起手动检查。</p>
     </div>
     <div class="local-setting-actions">
-      <button type="button" role="switch" class="toggle toggle-sm toggle-primary" aria-labelledby="automatic-update-label"
+      <button type="button" role="switch" class="ui-toggle ui-toggle-sm" aria-labelledby="automatic-update-label"
         :aria-checked="status?.automatic ?? true" :disabled="!desktop || !status || commandBusy"
         @click="perform('set_automatic_updates', { enabled: !status?.automatic })"></button>
     </div>
@@ -237,7 +238,7 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
   justify-content: space-between;
   gap: 8px;
   min-height: 0;
-  padding: 9px 36px 9px 12px;
+  padding: 9px 12px;
   font-size: 13px;
   font-weight: 500;
   list-style: none;
@@ -253,9 +254,20 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
 }
 
 .update-notes-hint {
+  margin-left: auto;
   font-size: 12px;
   font-weight: 400;
   color: var(--text-secondary);
+}
+
+.update-notes-chevron {
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: transform 160ms ease;
+}
+
+.update-notes-card[open] .update-notes-chevron {
+  transform: rotate(180deg);
 }
 
 .update-notes-card[open] .update-notes-hint {

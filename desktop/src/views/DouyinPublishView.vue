@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useWorkspace } from '../workspace'
 import { writeClipboard } from '../clipboard'
+import { provideOverlayPortal } from '../composables/useOverlayStack'
 import LiveIcon from '../components/live/LiveIcon.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import PublishSettings from '../components/PublishSettings.vue'
+import AppModal from '../components/ui/AppModal.vue'
 import {
   formatPublishDuration,
   formatTitleSuggestionFullText,
@@ -345,10 +347,17 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('douyincut-publish-updated', onAssistantUpdated)
 })
-const switchAccountDialog = ref<HTMLDialogElement>()
-watch(switchAccountDialog, dialog => dialog?.showModal(), { flush: 'post' })
-const previewDialog = ref<HTMLDialogElement>()
-watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
+
+const LocalModalHost = defineComponent({
+  name: 'LocalModalHost',
+  setup(_, { slots }) {
+    const portalHost = provideOverlayPortal()
+    return () => [
+      h('div', { ref: portalHost, class: 'ui-overlay-portal-host' }),
+      portalHost.value ? slots.default?.() : null,
+    ]
+  },
+})
 </script>
 
 <template>
@@ -359,10 +368,10 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         <span v-if="scannedAt" class="subtle" :title="formatTime(scannedAt)">上次扫描 {{ formatTime(scannedAt).slice(-5) }}</span>
       </div>
       <div class="flex gap-2">
-        <button class="btn btn-sm bg-base-100" @click="settings = 'accounts'">
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-md" @click="settings = 'accounts'">
           <LiveIcon name="settings" />发布设置
         </button>
-        <button class="btn btn-sm btn-primary" :disabled="loading" @click="loadOverview(false)">
+        <button type="button" class="ui-btn ui-btn-primary ui-btn-md" :disabled="loading" @click="loadOverview(false)">
           <LiveIcon name="refresh" :class="{ 'animate-spin': loading }" />
           {{ loading ? '扫描中…' : '刷新扫描' }}
         </button>
@@ -377,14 +386,14 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
           </button>
         </div>
         <div class="flex gap-2">
-          <select v-model="folderFilter" class="select select-sm w-36" aria-label="按导出目录筛选">
+          <select v-model="folderFilter" class="ui-select ui-select-sm w-36" aria-label="按导出目录筛选">
             <option value="all">全部目录</option>
             <option v-if="hasFinecuts" value="finecut">智能精剪</option>
             <option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option>
           </select>
-          <label class="input input-sm w-64">
-            <LiveIcon name="search" class="opacity-60" />
-            <input v-model="search" type="search" autocomplete="off" aria-label="搜索成片" placeholder="搜索商品、ID、主播或文件名" />
+          <label class="publish-search w-64">
+            <LiveIcon name="search" class="publish-search-icon" />
+            <input v-model="search" class="ui-input publish-search-input" type="search" autocomplete="off" aria-label="搜索成片" placeholder="搜索商品、ID、主播或文件名" />
           </label>
         </div>
       </div>
@@ -402,27 +411,29 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
           </button>
         </div>
       </div>
-      <div v-else class="alert alert-soft alert-info text-sm">
-        添加抖音账号后即可选择发布账号。
-        <button class="btn btn-xs" @click="settings = 'accounts'">添加账号</button>
+      <div v-else class="ui-alert ui-alert-info text-sm">
+        <span>添加抖音账号后即可选择发布账号。</span>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click="settings = 'accounts'">添加账号</button>
       </div>
-      <div v-if="missingFolders.length" class="alert alert-warning alert-soft text-sm py-2" role="alert">
-        <LiveIcon name="alert" />
-        <span class="truncate" :title="missingFolders.map(f => f.path).join('；')">
-          无法访问「{{ missingFolders.map(f => f.name).join('、') }}」，对应成片暂未显示
+      <div v-if="missingFolders.length" class="ui-alert ui-alert-warning text-sm py-2" role="alert">
+        <span class="flex items-center gap-2 min-w-0">
+          <LiveIcon name="alert" class="shrink-0" />
+          <span class="truncate" :title="missingFolders.map(f => f.path).join('；')">
+            无法访问「{{ missingFolders.map(f => f.name).join('、') }}」，对应成片暂未显示
+          </span>
         </span>
-        <button class="btn btn-xs btn-ghost" @click="settings = 'folders'">检查目录</button>
+        <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="settings = 'folders'">检查目录</button>
       </div>
     </template>
 
     <div ref="board" class="board">
-      <div v-for="item in finecutIssues" :key="item.version" class="alert alert-warning alert-soft mb-2" role="alert">
+      <div v-for="item in finecutIssues" :key="item.version" class="ui-alert ui-alert-warning mb-2" role="alert">
         <span>精剪「{{item.product}} · {{item.angle}} V{{item.revision}}」未通过核验。请检查视频或封面缺失、内容不符等问题，恢复文件后刷新。若缺少审片或本机核验记录，请回到精剪重新制作。</span>
-        <RouterLink class="btn btn-xs" :to="{name:'finecut',query:{session:item.session,version:item.version}}">查看原版本</RouterLink>
+        <RouterLink class="ui-btn ui-btn-secondary ui-btn-xs" :to="{name:'finecut',query:{session:item.session,version:item.version}}">查看原版本</RouterLink>
       </div>
       <div v-if="loadError" class="publish-empty">
         <p class="text-error">{{ loadError }}</p>
-        <button class="btn btn-sm btn-primary" :disabled="loading" @click="loadOverview(false)">重试扫描</button>
+        <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" :disabled="loading" @click="loadOverview(false)">重试扫描</button>
       </div>
       <div v-else-if="!folders.length && loading" class="publish-empty">正在扫描成片…</div>
       <div v-else-if="!folders.length && !videos.length && !finecutIssues.length" class="publish-empty">
@@ -433,7 +444,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <LiveIcon name="person" />
             <h3>抖音账号</h3>
             <p>绑定主播，自动匹配发布账号。</p>
-            <button class="btn btn-sm btn-primary" @click="settings = 'accounts'">
+            <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="settings = 'accounts'">
               {{ accounts.length ? '管理账号' : '添加账号' }}
             </button>
           </section>
@@ -441,14 +452,14 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             <LiveIcon name="folder" />
             <h3>导出目录</h3>
             <p>选择剪映导出成片的文件夹。</p>
-            <button class="btn btn-sm" @click="settings = 'folders'">添加目录</button>
+            <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="settings = 'folders'">添加目录</button>
           </section>
         </div>
       </div>
       <div v-else-if="!filteredVideos.length && (!finecutIssues.length || videos.length)" class="publish-empty">
         <p>{{ videos.length ? (statusFilter === 'discarded' && !discardedCount ? '暂无已弃用的成片' : '没有符合条件的成片') : '暂未扫描到视频文件（支持 MP4 / MOV / MKV / M4V）' }}</p>
-        <button v-if="videos.length" class="btn btn-sm" @click="clearFilters">清空筛选</button>
-        <button v-else class="btn btn-sm" @click="settings = 'folders'">检查目录</button>
+        <button v-if="videos.length" type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="clearFilters">清空筛选</button>
+        <button v-else type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="settings = 'folders'">检查目录</button>
       </div>
       <ul v-else class="video-grid">
         <li v-for="video in filteredVideos" :key="video.file_key" class="video-card" :class="{ 'is-discarded': video.status === 'discarded' }">
@@ -478,7 +489,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
                   已弃用
                 </span>
                 <span v-else-if="statusFilter === 'all'" class="subtle">待发布</span>
-                <span v-if="video.reexported_after_publish" class="badge badge-xs badge-soft badge-warning">已重新导出</span>
+                <span v-if="video.reexported_after_publish" class="ui-badge ui-badge-warning ui-badge-xs">已重新导出</span>
                 <span v-if="video.finecut_version" class="truncate" :title="video.recommended_title || video.title_suggestions[0]?.title">精剪 V{{ video.revision }} · {{ video.finecut_angle }}</span>
                 <span v-else-if="!video.matched_draft" class="subtle">未匹配草稿</span>
               </div>
@@ -514,7 +525,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             </div>
           </div>
           <div class="actions">
-            <button class="btn btn-sm btn-square btn-ghost more-btn" aria-label="更多操作" title="更多操作" @click="showVideoMenu(video, $event)">
+            <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon more-btn" aria-label="更多操作" title="更多操作" @click="showVideoMenu(video, $event)">
               <LiveIcon name="more" />
             </button>
             <ConfirmPopover
@@ -528,7 +539,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               :confirm-action="() => setVideoStatus(video, 'discarded')">
               <button
                 type="button"
-                class="btn btn-sm btn-square btn-ghost discard-btn"
+                class="ui-btn ui-btn-ghost-danger ui-btn-sm ui-btn-icon discard-btn"
                 aria-label="弃用"
                 title="弃用（不删除本地文件）"
                 :disabled="!!busyVideoKey"
@@ -541,8 +552,9 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               :confirm-label="video.status === 'pending' ? '确认已发布' : '确认恢复'" confirm-color="neutral"
               :disabled="!!busyVideoKey" :confirm-action="() => toggleVideoStatus(video)">
               <button
-                class="btn btn-sm"
-                :class="video.status === 'discarded' ? 'btn-soft btn-primary' : 'btn-ghost'"
+                type="button"
+                class="ui-btn ui-btn-sm"
+                :class="video.status === 'discarded' ? 'ui-btn-soft' : 'ui-btn-ghost'"
                 :disabled="!!busyVideoKey"
                 @click="open">
                 <LiveIcon :name="video.status === 'pending' ? 'check' : 'refresh'" />
@@ -551,7 +563,8 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
             </ConfirmPopover>
             <button
               v-if="video.status !== 'discarded'"
-              class="btn btn-sm btn-soft btn-primary"
+              type="button"
+              class="ui-btn ui-btn-soft ui-btn-sm"
               :disabled="!nativeSupported || !selectedAccountFor(video) || !!openingAccountId"
               :title="nativeSupported ? '打开所选账号的创作者上传页' : '请在 Windows 桌面端打开发布页'"
               @click="publishVideoWithSelectedAccount(video)">
@@ -599,12 +612,20 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
         @open="openCreatorForAccount" @close="settings = null" />
     </Transition>
 
-    <!-- 切换抖音号二次确认弹窗 -->
-    <Transition name="app-modal">
-      <dialog v-if="pendingAccountSwitch" ref="switchAccountDialog" class="modal" aria-labelledby="publish-switch-account-title" @cancel.prevent="cancelAccountSwitch">
-        <section class="modal-box max-w-md">
-          <h2 id="publish-switch-account-title" class="dialog-title"><LiveIcon name="person" />确认切换发布抖音号？</h2>
-          <p class="mt-2 text-sm">
+    <LocalModalHost>
+      <!-- 切换抖音号二次确认弹窗 -->
+      <AppModal
+        :open="Boolean(pendingAccountSwitch)"
+        title="确认切换发布抖音号？"
+        size="sm"
+        :show-close="false"
+        aria-labelledby="publish-switch-account-title"
+        @close="cancelAccountSwitch">
+        <template #icon>
+          <LiveIcon name="person" />
+        </template>
+        <template v-if="pendingAccountSwitch">
+          <p class="m-0 text-sm">
             视频「<strong>{{ pendingAccountSwitch.video.product_name || pendingAccountSwitch.video.filename }}</strong>」当前对应抖音号：
           </p>
           <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
@@ -618,37 +639,41 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
               :style="accountColorStyle(pendingAccountSwitch.toAccount.color)">
               <i aria-hidden="true"></i>{{ pendingAccountSwitch.toAccount.name }}
             </span>
-            <span v-else class="badge badge-sm badge-ghost">取消选择</span>
+            <span v-else class="ui-badge ui-badge-neutral">取消选择</span>
           </div>
-          <p class="mt-3 text-xs opacity-70">请核对确认后切换，避免将视频错发到其他抖音账号。</p>
-          <div class="modal-action">
-            <button type="button" class="btn btn-sm" @click="cancelAccountSwitch">取消</button>
-            <button type="button" class="btn btn-sm btn-primary" @click="confirmAccountSwitch">确认切换</button>
-          </div>
-        </section>
-        <button type="button" class="modal-backdrop" aria-label="取消切换账号" @click="cancelAccountSwitch"></button>
-      </dialog>
-    </Transition>
+          <p class="mt-3 mb-0 text-xs opacity-70">请核对确认后切换，避免将视频错发到其他抖音账号。</p>
+        </template>
+        <template #footer>
+          <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="cancelAccountSwitch">取消</button>
+          <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="confirmAccountSwitch">确认切换</button>
+        </template>
+      </AppModal>
 
-    <!-- 封面预览弹窗 -->
-    <Transition name="app-modal">
-      <dialog v-if="previewCover" ref="previewDialog" class="modal" aria-labelledby="publish-cover-preview-title" @cancel.prevent="closeCoverPreview">
-        <section class="modal-box max-w-md">
-          <h2 id="publish-cover-preview-title" class="dialog-title"><LiveIcon name="image" /><span class="truncate">{{ previewCover.title }}</span></h2>
-          <div class="mt-3 flex justify-center rounded-box bg-neutral/85 p-3">
-            <img :src="previewCover.url" :alt="previewCover.title" class="max-h-[65vh] w-auto rounded-lg object-contain" />
-          </div>
-          <div class="modal-action">
-            <button v-if="previewCover.path" type="button" class="btn btn-sm btn-outline border-[var(--app-border)]"
-              @click="copyText(previewCover.path, '3:4 封面路径')">
-              复制封面路径
-            </button>
-            <button type="button" class="btn btn-sm" @click="closeCoverPreview">关闭</button>
-          </div>
-        </section>
-        <button type="button" class="modal-backdrop" aria-label="关闭封面预览" @click="closeCoverPreview"></button>
-      </dialog>
-    </Transition>
+      <!-- 封面预览弹窗 -->
+      <AppModal
+        :open="Boolean(previewCover)"
+        :title="previewCover?.title"
+        size="sm"
+        aria-labelledby="publish-cover-preview-title"
+        @close="closeCoverPreview">
+        <template #icon>
+          <LiveIcon name="image" />
+        </template>
+        <div v-if="previewCover" class="flex justify-center rounded-xl bg-[var(--video)] p-3">
+          <img :src="previewCover.url" :alt="previewCover.title" class="max-h-[65vh] w-auto rounded-lg object-contain" />
+        </div>
+        <template #footer>
+          <button
+            v-if="previewCover?.path"
+            type="button"
+            class="ui-btn ui-btn-secondary ui-btn-sm"
+            @click="copyText(previewCover.path, '3:4 封面路径')">
+            复制封面路径
+          </button>
+          <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="closeCoverPreview">关闭</button>
+        </template>
+      </AppModal>
+    </LocalModalHost>
   </div>
 </template>
 
@@ -661,8 +686,6 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
   gap: 14px;
   container-type: inline-size;
 }
-.publish-page .btn { white-space: nowrap; }
-.publish-page .btn svg { width: 16px; height: 16px; flex: none; }
 .publish-header, .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -672,12 +695,26 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
   margin: 0;
 }
 .publish-header h1 { font-size: 24px; font-weight: 700; margin: 0; }
-.publish-header .btn { height: 36px; }
 .subtle { color: var(--text-muted); font-size: 12px; margin: 0; }
 .toolbar { border-bottom: 1px solid var(--app-border); padding: 4px 0 11px; }
 .toolbar label { margin: 0; }
-.toolbar .select, .toolbar .input { height: 35px; border-radius: 8px; }
-.toolbar input { padding: 0; font-size: 13px; }
+.toolbar .ui-select { height: 35px; border-radius: 8px; }
+.publish-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.publish-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.publish-search-input {
+  height: 35px;
+  padding-left: 32px;
+  font-size: 13px;
+}
 .account-bar { display: flex; gap: 8px; overflow-x: auto; flex: none; scrollbar-width: thin; }
 .account-chip {
   display: flex;
@@ -698,7 +735,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 .account-chip .quick-open { padding: 0 8px 0 0; }
 .quick-open::before { content: ""; height: 14px; border-left: 1px solid var(--app-border); }
 .quick-open:disabled { opacity: 0.45; }
-.file-menu svg, .account-picker svg, .alert svg, .toolbar svg { width: 16px; height: 16px; flex: none; }
+.file-menu svg, .account-picker svg, .ui-alert svg, .toolbar svg { width: 16px; height: 16px; flex: none; }
 .quick-open svg, .meta svg, .cart svg { width: 14px; height: 14px; }
 .account-chip small { font-size: 12px; opacity: .8; }
 .account-chip button:enabled:hover, .cart:hover { color: var(--accent-ink); }
@@ -809,11 +846,10 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
 .account-picker select:enabled:hover { border-color: var(--account-color); }
 .actions { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--app-border); margin-top: 13px; padding-top: 9px; }
 .actions-spacer { flex: 1; }
-.actions .btn { font-size: 13px; padding-inline: 9px; height: 32px; }
-.actions .btn-square { width: 32px; padding: 0; }
-.actions .btn-ghost { color: var(--text-muted); }
+.actions .ui-btn { font-size: 13px; padding-inline: 9px; height: 32px; min-height: 32px; }
+.actions .ui-btn-icon { width: 32px; padding: 0; }
+.actions .ui-btn-ghost { color: var(--text-muted); }
 .actions .more-btn svg { width: 19px; height: 19px; stroke-width: 3.5px; }
-.actions .discard-btn:enabled:hover { color: var(--color-error); }
 .menu-shade { position: fixed; inset: 0; z-index: 45; }
 .file-menu {
   position: fixed;
@@ -845,7 +881,7 @@ watch(previewDialog, dialog => dialog?.showModal(), { flush: 'post' })
   .video-card { padding: 12px 12px 9px; }
   .cover { width: 99px; }
   .summary { gap: 11px; }
-  .actions .btn:not(.btn-square) { padding-inline: 6px; }
+  .actions .ui-btn:not(.ui-btn-icon) { padding-inline: 6px; }
 }
 @container (max-width: 730px) {
   .toolbar { flex-direction: column-reverse; align-items: start; }

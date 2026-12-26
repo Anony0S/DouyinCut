@@ -37,7 +37,11 @@ function load(file) {
   if (cache.has(file)) return cache.get(file).exports
   if (file.endsWith('.css')) return {}
   let source = fs.readFileSync(file, 'utf8')
-  if (file.endsWith('.vue')) source = compileScript(parse(source).descriptor, { id: file, inlineTemplate: true }).content
+  if (file.endsWith('.vue')) {
+    const compilerOptions = { isCustomElement: tag => ['calendar-date', 'calendar-month'].includes(tag) }
+    const { descriptor } = parse(source, { filename: file, templateParseOptions: compilerOptions })
+    source = compileScript(descriptor, { id: file, inlineTemplate: true, templateOptions: { compilerOptions } }).content
+  }
   const result = { exports: {} }; cache.set(file, result)
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'module', 'exports', code)(name => {
@@ -116,7 +120,7 @@ async function verify() {
     has_question: false,
   }]
   await settle()
-  await checkConfirmation(projects.root, '删除', '/finecut/fc_sess_1', '源视频项目、原始视频文件与已导出文件夹会保留')
+  await checkConfirmation(projects.root, '删除', '/finecut/fc_sess_1', '清理仅该精剪使用的素材副本；普通粗剪项目、原始视频文件与已导出文件夹会保留')
   assert.equal(list.finecutSessions.length, 0)
   projects.app.unmount()
 
@@ -149,15 +153,21 @@ async function verify() {
   })
   assert.equal(all(panel.root, el => el.type === 'h3' && text(el) === '录制分段').length, 0, 'internal media chunks are not shown as a recording segment card')
   const importedRow = all(panel.root, el => el.type === 'article' && text(el).includes('商品二'))[0]
-  assert.deepEqual(all(importedRow, el => el.type === 'span' && el.props.class?.includes('badge')).map(text), ['粗剪中'])
+  const assertClipState = expected => {
+    const statuses = ['已导入', '粗剪中', '已生成剪映草稿', '项目已删除']
+    const labels = all(importedRow, el => !el.children.length && statuses.includes(el.text.trim()))
+    assert.deepEqual(labels.map(el => el.text.trim()), [expected], 'clip shows only its current project status')
+  }
+  assertClipState('粗剪中')
   assert.ok(button(importedRow, '打开项目'))
   liveSession.product_clips[1].project_status = 'draft_succeeded'
   await settle()
-  assert.deepEqual(all(importedRow, el => el.type === 'span' && el.props.class?.includes('badge')).map(text), ['已生成剪映草稿'])
+  assertClipState('已生成剪映草稿')
   assert.ok(button(importedRow, '打开项目'))
   await checkConfirmation(panel.root, '删除商品片段 商品二', '/clips/i', '已导入项目和文件会保留')
   liveSession.product_clips[1].project_status = 'project_missing'
   await settle()
+  assertClipState('项目已删除')
   assert.equal(button(importedRow, '打开项目'), undefined)
   await checkConfirmation(panel.root, '删除商品片段 商品二', '/clips/i', '保留片段文件')
   await checkConfirmation(panel.root, '删除商品片段 商品一', '/clips/c', '本地文件')

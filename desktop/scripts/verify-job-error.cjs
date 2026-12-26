@@ -4,6 +4,8 @@ const path = require('node:path')
 const vue = require('vue')
 const { parse, compileScript } = require('vue/compiler-sfc')
 const ts = require('typescript')
+const { modules } = require('./test-modules.cjs')
+const loaded = modules()
 const source = fs.readFileSync(path.join(__dirname, '../src/components/JobErrorDetails.vue'), 'utf8')
 const compiled = compileScript(parse(source).descriptor, { id: 'job-error-check', inlineTemplate: true })
 const code = ts.transpileModule(compiled.content, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
@@ -15,7 +17,10 @@ const mockApi = (url) => {
   return new Promise((resolve, reject) => { pending = resolve; rejectPending = reject })
 }
 new Function('require', 'module', 'exports', code)(
-  name => name === 'vue' ? { ...vue, Transition: vue.BaseTransition } : name === '../api' ? { api: mockApi } : require(name),
+  name => name === 'vue' ? { ...vue, Transition: vue.BaseTransition }
+    : name === '../api' ? { api: mockApi }
+    : name.startsWith('../composables/') ? loaded.load(name.slice(3) + '.ts')
+    : require(name),
   componentModule, componentModule.exports,
 )
 const component = componentModule.exports.default

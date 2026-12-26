@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import AppButton from '../ui/AppButton.vue'
 
 type CalendarDateElement = HTMLElement & {
   value: string
@@ -151,16 +152,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <details ref="dropdown" class="dropdown dropdown-end dropdown-bottom" @toggle="toggle">
-    <summary ref="trigger" class="btn btn-sm date-picker-trigger" aria-label="录制日期"
+  <details ref="dropdown" class="ui-dropdown ui-dropdown-end ui-dropdown-bottom" @toggle="toggle">
+    <summary ref="trigger" class="ui-btn ui-btn-secondary ui-btn-sm date-picker-trigger" aria-label="录制日期"
       :aria-expanded="open" :aria-disabled="disabled" :tabindex="disabled ? -1 : undefined"
       @click="disabled && $event.preventDefault()">
       {{ value || max }}
       <span aria-hidden="true">▾</span>
     </summary>
-    <div class="dropdown-content recording-calendar z-50 mt-2 w-max max-w-[calc(100vw-2rem)] p-2"
+    <div class="ui-dropdown-content recording-calendar z-50 mt-2 w-max max-w-[calc(100vw-2rem)] p-2"
       :inert="disabled || undefined" :aria-busy="disabled">
-      <calendar-date ref="calendar" class="cally" aria-label="录制日期" locale="zh-CN"
+      <calendar-date ref="calendar" class="ui-calendar" aria-label="录制日期" locale="zh-CN"
         :value="value || max" :max="max" :focused-date="value || max" :first-day-of-week="1"
         :getDayParts="dayParts" @change="changeDate" @focusday="onFocusDay">
         <span slot="previous" aria-label="上个月">‹</span>
@@ -168,8 +169,8 @@ onUnmounted(() => {
         <calendar-month />
       </calendar-date>
       <div class="border-t border-base-300 pt-2 text-right">
-        <button type="button" class="btn btn-ghost btn-sm" :disabled="disabled || !value"
-          aria-label="清空日期" @click="clear">清空日期</button>
+        <AppButton variant="ghost" size="sm" :disabled="disabled || !value"
+          aria-label="清空日期" @click="clear">清空日期</AppButton>
       </div>
     </div>
   </details>

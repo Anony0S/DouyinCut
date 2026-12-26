@@ -3,6 +3,7 @@ import { computed, nextTick, onDeactivated, onUnmounted, ref, useId, watch } fro
 import { duration } from "../../api";
 import type { LiveSession, LiveProductPeriod } from "../../services/liveMonitoring";
 import LiveIcon from "./LiveIcon.vue";
+import AppButton from "../ui/AppButton.vue";
 import ConfirmPopover from "../ConfirmPopover.vue";
 import SelectionSlider from "../SelectionSlider.vue";
 import ProductSearchDialog from "../product/ProductSearchDialog.vue";
@@ -30,6 +31,23 @@ const props = defineProps<{
 const visiblePathKey = ref<string | null>(null);
 const queryProductName = ref("");
 const selectedClipIds = ref<string[]>([]);
+const activePanel = ref<"periods" | "clips">("periods");
+const unseenClipCount = ref(0);
+function selectActivePanel(panel: "periods" | "clips") {
+  activePanel.value = panel;
+  if (panel === "clips") unseenClipCount.value = 0;
+}
+watch(() => props.session.id, () => {
+  unseenClipCount.value = 0;
+});
+watch(
+  () => props.session.product_clips.length,
+  (nextCount, prevCount) => {
+    if (typeof prevCount === "number" && nextCount > prevCount && activePanel.value !== "clips") {
+      unseenClipCount.value += nextCount - prevCount;
+    }
+  },
+);
 type ClipSortMode = "created" | "timeline";
 const CLIP_SORT_STORAGE_KEY = "douyincut.live.productClipSortMode";
 function readInitialClipSortMode(): ClipSortMode {
@@ -65,6 +83,11 @@ const emit = defineEmits<{
 const openSplitClipId = ref<string | null>(null);
 const splitMenuStyle = ref<Record<string, string>>({});
 let splitAnchorEl: HTMLElement | null = null;
+const openSplitClip = computed(() =>
+  openSplitClipId.value
+    ? sortedClips.value.find(clip => clip.id === openSplitClipId.value) ?? null
+    : null,
+);
 
 function positionSplitMenu() {
   if (!splitAnchorEl || typeof window === "undefined") return;
@@ -346,6 +369,7 @@ function clipPeriodTime(periodId: string) {
   return period ? `${formatOffset(period.started, props.session.started)} – ${period.ended === null ? "至今" : formatOffset(period.ended, props.session.started)}` : "";
 }
 async function selectClipPeriod(periodId: string) {
+  activePanel.value = "periods";
   emit("select-period", periodId);
   await nextTick();
   document.getElementById(`live-period-${periodId}`)?.scrollIntoView({ block: "nearest" });
@@ -364,9 +388,9 @@ const listenerNeedsAttention = computed(
   () => listenerHasError.value || Boolean(props.session.product_listener?.silent),
 );
 const listenerBadgeClass = computed(() => {
-  if (listenerHasError.value) return "badge-soft badge-error";
-  if (listenerNeedsAttention.value) return "badge-soft badge-warning";
-  return listenerBadgeClasses[listenerStatus.value] || "badge-soft badge-neutral";
+  if (listenerHasError.value) return "ui-badge-error";
+  if (listenerNeedsAttention.value) return "ui-badge-warning";
+  return listenerBadgeClasses[listenerStatus.value] || "ui-badge-neutral";
 });
 const listenerTooltipId = useId();
 const canRetryProductListener = computed(
@@ -387,23 +411,47 @@ const listenerNote = computed(() => {
 
 <template>
   <div class="live-session-content">
+    <div class="live-panel-switcher" role="group" aria-label="切换讲解与视频片段面板">
+      <SelectionSlider :selection="activePanel" />
+      <button
+        type="button"
+        class="live-panel-switch-btn"
+        :aria-pressed="activePanel === 'periods'"
+        @click="selectActivePanel('periods')">
+        <LiveIcon name="bag" />
+        <span>商品讲解</span>
+        <span class="live-panel-switch-count">{{ periods.length }}</span>
+      </button>
+      <button
+        type="button"
+        class="live-panel-switch-btn"
+        :aria-pressed="activePanel === 'clips'"
+        @click="selectActivePanel('clips')">
+        <LiveIcon name="layers" />
+        <span>商品视频片段</span>
+        <span class="live-panel-switch-count" :class="{ 'is-accent': unseenClipCount > 0 }">
+          {{ session.product_clips.length }}
+        </span>
+      </button>
+    </div>
     <div class="live-content-columns">
       <section
-        class="card card-border bg-base-100 w-full live-content-card live-events-card">
+        class="ui-panel w-full live-content-card live-events-card"
+        :class="{ 'is-panel-hidden': activePanel !== 'periods' }">
         <div class="live-content-card-heading relative">
           <div>
             <span class="live-section-icon"><LiveIcon name="bag" /></span>
             <h3>商品讲解</h3>
-            <span class="badge badge-ghost badge-sm live-count">
+            <span class="ui-badge live-count">
               {{ periods.length }}
             </span>
           </div>
-          <span class="ml-auto" :class="{ 'tooltip tooltip-bottom tooltip-end live-listener-tooltip': listenerNote }">
-            <span v-if="listenerNote" :id="listenerTooltipId" class="tooltip-content" role="tooltip">
+          <span class="ml-auto" :class="{ 'live-listener-tooltip': listenerNote }">
+            <span v-if="listenerNote" :id="listenerTooltipId" class="live-listener-tooltip-content" role="tooltip">
               {{ listenerNote }}
             </span>
             <span
-              class="badge badge-sm"
+              class="ui-badge"
               :class="[listenerBadgeClass, { 'live-listener-attention': listenerNeedsAttention }]"
               :tabindex="listenerNote ? 0 : undefined"
               :aria-describedby="listenerNote ? listenerTooltipId : undefined">
@@ -421,28 +469,28 @@ const listenerNote = computed(() => {
             JSON.stringify(session.product_catalog_error.detail, null, 2)
           }}</pre>
         </details>
-        <button
+        <AppButton
           v-if="canRetryProductListener"
-          type="button"
-          class="btn btn-outline btn-sm mx-4 mt-3"
+          variant="secondary"
+          size="sm"
+          class="mx-4 mt-3"
           :disabled="busy"
           @click="onRetryProductListener(monitorId, session.id)">
           <LiveIcon name="refresh" />
           重试商品连接
-        </button>
+        </AppButton>
         <div class="live-subheading">
           <div class="flex items-center gap-2">
             <span class="font-semibold text-base-content">讲解列表</span>
-            <button
+            <AppButton
               v-if="selectedPeriod && mergeCandidates.length > 1"
-              type="button"
-              class="btn btn-xs h-5 min-h-0 px-2 text-[11px]!"
-              :class="onlySelectedProduct ? 'btn-primary' : 'btn-ghost border border-base-300'"
+              :variant="onlySelectedProduct ? 'primary' : 'secondary'"
+              size="xs"
               :aria-pressed="onlySelectedProduct"
               title="仅展示当前选中商品在本场的全部讲解"
               @click="onlySelectedProduct = !onlySelectedProduct">
               只看同商品 ({{ mergeCandidates.length }})
-            </button>
+            </AppButton>
           </div>
           <slot name="catalog" />
         </div>
@@ -470,45 +518,43 @@ const listenerNote = computed(() => {
                   {{ formatOffset(period.started, session.started) }} –
                   {{ period.ended === null ? "至今" : formatOffset(period.ended, session.started) }}
                 </time>
-                <span v-if="period.ended === null" class="badge badge-soft badge-info badge-xs">正在讲解</span>
+                <span v-if="period.ended === null" class="ui-badge ui-badge-info ui-badge-xs">正在讲解</span>
                 <span v-else-if="period.id === latestPeriodId">最近讲解</span>
                 <span v-if="period.ended !== null">{{ duration(Math.max(0, period.ended - period.started) * 1000000) }}</span>
               </div>
-              <div class="flex items-center gap-4">
-                <div class="live-event-info min-w-0 flex-1">
-                  <strong>
-                    {{ period.product_name || `商品 ${period.promotion_id}` }}
-                  </strong>
-                  <div class="live-event-meta mb-1 items-center">
-                    <span>商品 ID {{ period.promotion_id }}</span>
-                    <span
-                      v-if="platformBadge"
-                      class="badge badge-xs badge-soft shrink-0"
-                      :class="platformBadge.color"
-                      :title="platformBadge.title">
-                      {{ platformBadge.label }}
-                    </span>
-                  </div>
-                  <p v-if="splitSummary(period)" class="text-base-content/60 text-xs mt-2">{{ splitSummary(period) }}</p>
-                  <p v-if="period.mapping_error" class="live-product-clip-error">{{ period.mapping_error }}</p>
-                  <p v-if="period.clip_job?.state === 'failed' && period.clip_job.error" class="live-product-clip-error">
-                    切分失败：{{ period.clip_job.error }}
-                  </p>
+              <div class="live-event-info min-w-0">
+                <strong>
+                  {{ period.product_name || `商品 ${period.promotion_id}` }}
+                </strong>
+                <div class="live-event-meta mb-1 items-center">
+                  <span>商品 ID {{ period.promotion_id }}</span>
+                  <span
+                    v-if="platformBadge"
+                    class="ui-badge ui-badge-xs shrink-0"
+                    :class="platformBadge.color"
+                    :title="platformBadge.title">
+                    {{ platformBadge.label }}
+                  </span>
                 </div>
-                <div class="flex h-8 shrink-0 items-center gap-2">
-                  <label v-if="mergeCandidateIds.has(period.id) && mergeCandidates.length > 1" class="m-0 inline-flex h-8 min-h-8 cursor-pointer items-center justify-start gap-2 px-1 py-0 leading-none"
-                    @click.stop>
-                    <input type="checkbox" class="checkbox checkbox-sm m-0"
-                      :checked="props.mergePeriodIds.includes(period.id)"
-                      :aria-label="`合并讲解 ${formatOffset(period.started, session.started)}`"
-                      @change="toggleMergePeriod(period.id, ($event.target as HTMLInputElement).checked)" />
-                    <span class="label-text text-xs">合并</span>
-                  </label>
-                  <button type="button" class="btn btn-soft btn-sm h-8 min-h-8"
-                    :disabled="busy || !period.product_name.trim()"
-                    :title="period.product_name.trim() ? '查询商品信息' : '暂无商品名称，无法查询'"
-                    @click.stop="queryProductName = period.product_name.trim()"><LiveIcon name="search" />查询商品</button>
-                </div>
+                <p v-if="splitSummary(period)" class="live-event-split-summary text-base-content/60 text-xs">{{ splitSummary(period) }}</p>
+                <p v-if="period.mapping_error" class="live-product-clip-error">{{ period.mapping_error }}</p>
+                <p v-if="period.clip_job?.state === 'failed' && period.clip_job.error" class="live-product-clip-error">
+                  切分失败：{{ period.clip_job.error }}
+                </p>
+              </div>
+              <div class="live-event-actions">
+                <label v-if="mergeCandidateIds.has(period.id) && mergeCandidates.length > 1" class="live-event-merge-label"
+                  @click.stop>
+                  <input type="checkbox" class="ui-checkbox ui-checkbox-sm m-0"
+                    :checked="props.mergePeriodIds.includes(period.id)"
+                    :aria-label="`合并讲解 ${formatOffset(period.started, session.started)}`"
+                    @change="toggleMergePeriod(period.id, ($event.target as HTMLInputElement).checked)" />
+                  <span class="text-xs">合并</span>
+                </label>
+                <AppButton variant="soft" size="sm" class="live-event-query-btn"
+                  :disabled="busy || !period.product_name.trim()"
+                  :title="period.product_name.trim() ? '查询商品信息' : '暂无商品名称，无法查询'"
+                  @click.stop="queryProductName = period.product_name.trim()"><LiveIcon name="search" />查询商品</AppButton>
               </div>
             </div>
           </article>
@@ -520,12 +566,13 @@ const listenerNote = computed(() => {
       </section>
 
       <section
-        class="card card-border bg-base-100 w-full live-content-card live-product-clips-card">
+        class="ui-panel w-full live-content-card live-product-clips-card"
+        :class="{ 'is-panel-hidden': activePanel !== 'clips' }">
         <div class="live-content-card-heading">
           <div>
             <span class="live-section-icon"><LiveIcon name="layers" /></span>
             <h3>商品视频片段</h3>
-            <span class="badge badge-ghost badge-sm live-count">
+            <span class="ui-badge live-count">
               {{ session.product_clips.length }}
             </span>
           </div>
@@ -534,7 +581,7 @@ const listenerNote = computed(() => {
               <SelectionSlider :selection="clipSortMode" />
               <button
                 type="button"
-                class="btn btn-xs btn-ghost"
+                class="live-clip-sort-btn"
                 :aria-pressed="clipSortMode === 'created'"
                 title="默认按切分先后排序（最新切分在前）"
                 @click="setClipSortMode('created')">
@@ -542,7 +589,7 @@ const listenerNote = computed(() => {
               </button>
               <button
                 type="button"
-                class="btn btn-xs btn-ghost"
+                class="live-clip-sort-btn"
                 :aria-pressed="clipSortMode === 'timeline'"
                 title="按场次录制时间线正序排序"
                 @click="setClipSortMode('timeline')">
@@ -557,7 +604,7 @@ const listenerNote = computed(() => {
           <label class="inline-flex cursor-pointer items-center gap-2 select-none">
             <input
               type="checkbox"
-              class="checkbox checkbox-xs"
+              class="ui-checkbox ui-checkbox-xs"
               :checked="allImportableSelected"
               :indeterminate="someImportableSelected"
               :disabled="busy"
@@ -568,30 +615,30 @@ const listenerNote = computed(() => {
             </span>
           </label>
           <div v-if="selectedClipIds.length" class="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              class="btn btn-primary btn-xs"
+            <AppButton
+              variant="primary"
+              size="xs"
               :disabled="busy"
               @click="triggerBatchImport(false)">
-              <LiveIcon name="arrow" class="size-3.5" />
+              <LiveIcon name="arrow" />
               批量导入 ({{ selectedClipIds.length }})
-            </button>
-            <button
-              type="button"
-              class="btn btn-soft btn-primary btn-xs"
+            </AppButton>
+            <AppButton
+              variant="soft"
+              size="xs"
               :disabled="busy || !hasSelectedNamedClip"
               :title="hasSelectedNamedClip ? '批量导入后按默认剪辑模板自动开始粗剪' : '所选片段均暂无商品名称，无法自动粗剪'"
               @click="triggerBatchImport(true)">
-              <LiveIcon name="bolt" class="size-3.5" />
+              <LiveIcon name="bolt" />
               批量导入并粗剪 ({{ selectedClipIds.length }})
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs"
+            </AppButton>
+            <AppButton
+              variant="ghost"
+              size="xs"
               :disabled="busy"
               @click="clearClipSelection">
               清空
-            </button>
+            </AppButton>
           </div>
         </div>
         <div v-if="session.product_clips.length" class="live-segment-list">
@@ -604,7 +651,7 @@ const listenerNote = computed(() => {
                 <input
                   v-if="clip.status === 'completed'"
                   type="checkbox"
-                  class="checkbox checkbox-xs shrink-0"
+                  class="ui-checkbox ui-checkbox-xs shrink-0"
                   :checked="selectedClipIds.includes(clip.id)"
                   :disabled="busy"
                   :aria-label="`选择商品片段 ${clip.product_name || clip.promotion_id}`"
@@ -612,7 +659,7 @@ const listenerNote = computed(() => {
                 <strong :title="clip.product_name || clip.promotion_id">
                   {{ clip.product_name || `商品 ${clip.promotion_id}` }}
                 </strong>
-                <span class="badge badge-xs badge-soft shrink-0" :class="badge.color">
+                <span class="ui-badge ui-badge-xs shrink-0" :class="badge.color">
                   {{ badge.label }}
                 </span>
                 <button
@@ -633,7 +680,7 @@ const listenerNote = computed(() => {
                     <summary>所属讲解 {{ clip.source_periods.length }} 次</summary>
                     <div class="live-clip-source-list">
                       <button v-for="source in clip.source_periods" :key="source.id" type="button"
-                        class="btn btn-link btn-xs h-auto min-h-0 border-0 p-0 text-xs text-inherit no-underline hover:underline"
+                        class="live-clip-period-link"
                         :aria-pressed="source.id === selectedPeriodId"
                         :aria-controls="`live-period-${source.id}`"
                         @click="selectClipPeriod(source.id)">
@@ -644,7 +691,7 @@ const listenerNote = computed(() => {
                 </div>
                 <span v-else-if="clipPeriodTime(clip.period_id)" class="live-clip-period-time" :style="productColorStyle(clip.promotion_id)">
                   <button type="button"
-                    class="btn btn-link btn-xs h-auto min-h-0 border-0 p-0 text-xs text-inherit no-underline hover:underline"
+                    class="live-clip-period-link"
                     :aria-pressed="clip.period_id === selectedPeriodId"
                     :aria-controls="`live-period-${clip.period_id}`"
                     title="选中对应讲解并定位到讲解列表"
@@ -659,12 +706,10 @@ const listenerNote = computed(() => {
                 <span
                   v-if="clip.path"
                   class="live-segment-path-tooltip"
-                  :class="visiblePathKey === pathKey('clip', clip.id)
-                    ? 'tooltip tooltip-bottom tooltip-center tooltip-open'
-                    : ''">
+                  :class="{ 'is-open': visiblePathKey === pathKey('clip', clip.id) }">
                   <button
                     type="button"
-                    class="btn btn-ghost btn-square btn-xs live-segment-path-trigger"
+                    class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon live-segment-path-trigger"
                     :aria-label="`查看商品片段 ${clip.product_name || clip.promotion_id} 的文件位置`"
                     :aria-expanded="visiblePathKey === pathKey('clip', clip.id)"
                     :aria-describedby="pathTooltipId('clip', clip.id)"
@@ -675,7 +720,7 @@ const listenerNote = computed(() => {
                   </button>
                   <span
                     :id="pathTooltipId('clip', clip.id)"
-                    class="tooltip-content live-segment-path-content"
+                    class="live-segment-path-content"
                     role="tooltip">
                     <code>{{ clip.path }}</code>
                   </span>
@@ -736,38 +781,6 @@ const listenerNote = computed(() => {
                   @click="toggleSplitMenu(clip.id, $event)">
                   <LiveIcon name="chevron-down" />
                 </button>
-                <div
-                  v-if="openSplitClipId === clip.id"
-                  class="live-clip-split-menu clip-context-menu"
-                  role="menu"
-                  :style="splitMenuStyle">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="live-clip-menu-item live-segment-action-finecut"
-                    :disabled="busy || !hasClipProductName(clip)"
-                    :title="hasClipProductName(clip) ? '留在当前页，后台自动导入并按默认参数开始智能精剪' : '暂无商品名称，无法自动精剪'"
-                    aria-label="直接去智能精剪"
-                    @click="runSplitFinecut(clip)">
-                    <LiveIcon name="sparkles" />
-                    <span class="live-clip-menu-copy">
-                      <strong>直接去智能精剪</strong>
-                      <small>后台自动导入并开剪，完成后通知你</small>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="live-clip-menu-item live-segment-action-import"
-                    aria-label="导入剪辑"
-                    @click="runSplitImport(clip.id)">
-                    <LiveIcon name="arrow" />
-                    <span class="live-clip-menu-copy">
-                      <strong>仅导入剪辑</strong>
-                      <small>导入为项目并打开智能粗剪</small>
-                    </span>
-                  </button>
-                </div>
               </div>
 
               <button
@@ -808,26 +821,6 @@ const listenerNote = computed(() => {
                   @click="toggleSplitMenu(clip.id, $event)">
                   <LiveIcon name="chevron-down" />
                 </button>
-                <div
-                  v-if="openSplitClipId === clip.id"
-                  class="live-clip-split-menu clip-context-menu"
-                  role="menu"
-                  :style="splitMenuStyle">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="live-clip-menu-item live-segment-action-finecut"
-                    :disabled="busy || (!isFinecutActive(clip) && !hasClipProductName(clip))"
-                    :title="isFinecutActive(clip) ? '查看当前后台精剪进度' : (hasClipProductName(clip) ? '留在当前页，按默认参数后台直接开始智能精剪' : '暂无商品名称，无法自动精剪')"
-                    :aria-label="isFinecutActive(clip) ? '查看精剪进度' : '直接去智能精剪'"
-                    @click="runSplitFinecut(clip)">
-                    <LiveIcon name="sparkles" />
-                    <span class="live-clip-menu-copy">
-                      <strong>{{ isFinecutActive(clip) ? '查看精剪进度' : '直接去智能精剪' }}</strong>
-                      <small>{{ isFinecutActive(clip) ? '后台正在精剪，点击查看进度' : '留在当前页，按默认参数后台开剪' }}</small>
-                    </span>
-                  </button>
-                </div>
               </div>
 
               <ConfirmPopover
@@ -862,6 +855,56 @@ const listenerNote = computed(() => {
       </section>
     </div>
     <Teleport to="body">
+      <div
+        v-if="openSplitClip && (openSplitClip.status === 'completed' || (openSplitClip.status === 'imported' && openSplitClip.asset_id && openSplitClip.project_status !== 'project_missing'))"
+        class="live-clip-split-menu clip-context-menu"
+        role="menu"
+        :style="splitMenuStyle">
+        <template v-if="openSplitClip.status === 'completed'">
+          <button
+            type="button"
+            role="menuitem"
+            class="live-clip-menu-item live-segment-action-finecut"
+            :disabled="busy || !hasClipProductName(openSplitClip)"
+            :title="hasClipProductName(openSplitClip) ? '留在当前页，后台自动导入并按默认参数开始智能精剪' : '暂无商品名称，无法自动精剪'"
+            aria-label="直接去智能精剪"
+            @click="runSplitFinecut(openSplitClip)">
+            <LiveIcon name="sparkles" />
+            <span class="live-clip-menu-copy">
+              <strong>直接去智能精剪</strong>
+              <small>后台自动导入并开剪，完成后通知你</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="live-clip-menu-item live-segment-action-import"
+            aria-label="导入剪辑"
+            @click="runSplitImport(openSplitClip.id)">
+            <LiveIcon name="arrow" />
+            <span class="live-clip-menu-copy">
+              <strong>仅导入剪辑</strong>
+              <small>导入为项目并打开智能粗剪</small>
+            </span>
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            role="menuitem"
+            class="live-clip-menu-item live-segment-action-finecut"
+            :disabled="busy || (!isFinecutActive(openSplitClip) && !hasClipProductName(openSplitClip))"
+            :title="isFinecutActive(openSplitClip) ? '查看当前后台精剪进度' : (hasClipProductName(openSplitClip) ? '留在当前页，按默认参数后台直接开始智能精剪' : '暂无商品名称，无法自动精剪')"
+            :aria-label="isFinecutActive(openSplitClip) ? '查看精剪进度' : '直接去智能精剪'"
+            @click="runSplitFinecut(openSplitClip)">
+            <LiveIcon name="sparkles" />
+            <span class="live-clip-menu-copy">
+              <strong>{{ isFinecutActive(openSplitClip) ? '查看精剪进度' : '直接去智能精剪' }}</strong>
+              <small>{{ isFinecutActive(openSplitClip) ? '后台正在精剪，点击查看进度' : '留在当前页，按默认参数后台开剪' }}</small>
+            </span>
+          </button>
+        </template>
+      </div>
       <Transition name="app-modal">
         <ProductSearchDialog v-if="queryProductName" :keyword="queryProductName" :monitor-id="monitorId"
           @searched="$emit('product-searched')"

@@ -531,7 +531,7 @@ onUnmounted(() => {
           <button
             v-if="providers.length"
             type="button"
-            class="btn btn-xs btn-ghost btn-square"
+            class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon"
             aria-label="收起预设"
             @click="showPresetPicker = false"
           >
@@ -548,10 +548,10 @@ onUnmounted(() => {
           >
             <div class="flex items-center justify-between gap-2">
               <strong class="text-xs font-semibold truncate">{{ preset.name }}</strong>
-              <span v-if="preset.protocol === 'dashscope'" class="badge badge-xs badge-info badge-soft shrink-0">
+              <span v-if="preset.protocol === 'dashscope'" class="ui-badge ui-badge-xs ui-badge-info shrink-0">
                 含原生 ASR
               </span>
-              <span v-else-if="preset.id === 'local_proxy'" class="badge badge-xs badge-ghost shrink-0">
+              <span v-else-if="preset.id === 'local_proxy'" class="ui-badge ui-badge-xs ui-badge-neutral shrink-0">
                 本机 HTTP
               </span>
             </div>
@@ -633,14 +633,14 @@ onUnmounted(() => {
                 v-model="draft.name"
                 type="text"
                 maxlength="80"
-                class="input input-sm input-bordered font-semibold flex-1 min-w-0"
+                class="ui-input ui-input-sm font-semibold flex-1 min-w-0"
                 placeholder="服务商名称（如：阿里云百炼、我的中转站）"
                 aria-label="服务商名称"
               />
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <label class="flex items-center gap-1.5 text-xs cursor-pointer select-none m-0!">
-                <input v-model="draft.enabled" type="checkbox" class="toggle toggle-xs toggle-primary" />
+                <input v-model="draft.enabled" type="checkbox" class="ui-toggle ui-toggle-xs" />
                 <span>启用</span>
               </label>
               <ConfirmPopover
@@ -654,7 +654,7 @@ onUnmounted(() => {
                 <template #default="{ open }">
                   <button
                     type="button"
-                    class="btn btn-xs btn-ghost text-error"
+                    class="ui-btn ui-btn-ghost-danger ui-btn-xs"
                     :disabled="deleting || saving"
                     @click="open($event)"
                   >
@@ -666,7 +666,7 @@ onUnmounted(() => {
               <button
                 v-else-if="creatingNew"
                 type="button"
-                class="btn btn-xs btn-ghost"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
                 @click="cancelCreate"
               >
                 取消
@@ -680,7 +680,7 @@ onUnmounted(() => {
                 <span>接口协议</span>
                 <span class="settings-field-meta">决定请求路径规则</span>
               </label>
-              <select id="mp-protocol" v-model="draft.protocol" class="select select-sm select-bordered w-full">
+              <select id="mp-protocol" v-model="draft.protocol" class="ui-select ui-select-sm w-full">
                 <option value="openai_compatible">OpenAI 兼容接口（对话 / 视觉 / /images/edits）</option>
                 <option value="dashscope">阿里云百炼 DashScope（兼容对话 + 原生语音 ASR）</option>
               </select>
@@ -795,7 +795,7 @@ onUnmounted(() => {
               <button
                 v-if="!creatingNew && activeProvider?.has_api_key && !draft.clear_api_key"
                 type="button"
-                class="btn btn-xs btn-ghost text-error shrink-0 h-5 min-h-0 px-1.5"
+                class="ui-btn ui-btn-ghost-danger ui-btn-xs shrink-0"
                 @click="draft.clear_api_key = true; draft.api_key = ''"
               >
                 清除密钥
@@ -803,7 +803,7 @@ onUnmounted(() => {
               <button
                 v-else-if="draft.clear_api_key"
                 type="button"
-                class="btn btn-xs btn-ghost shrink-0 h-5 min-h-0 px-1.5"
+                class="ui-btn ui-btn-ghost ui-btn-xs shrink-0"
                 @click="draft.clear_api_key = false"
               >
                 撤销清除
@@ -821,17 +821,17 @@ onUnmounted(() => {
               <div class="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  class="btn btn-xs btn-outline settings-btn-outline"
+                  class="ui-btn ui-btn-secondary ui-btn-xs"
                   :disabled="fetchingModels || !draft.base_url.trim() || !connected"
                   @click="handleFetchModels"
                 >
-                  <span v-if="fetchingModels" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+                  <span v-if="fetchingModels" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
                   <LiveIcon v-else name="refresh" />
                   <span>{{ fetchingModels ? '拉取中…' : '获取模型列表' }}</span>
                 </button>
                 <button
                   type="button"
-                  class="btn btn-xs btn-ghost"
+                  class="ui-btn ui-btn-ghost ui-btn-xs"
                   @click="showManualAdd = !showManualAdd"
                 >
                   <LiveIcon name="plus" />
@@ -849,17 +849,17 @@ onUnmounted(() => {
                   远端发现 {{ fetchedModels.length }} 个模型（已勾选 {{ selectedFetchIds.length }} 个）
                 </span>
                 <div class="flex items-center gap-1">
-                  <button type="button" class="btn btn-xs btn-ghost" @click="selectAllFilteredFetched">全选当前</button>
-                  <button type="button" class="btn btn-xs btn-ghost" @click="selectedFetchIds = []">清空</button>
+                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="selectAllFilteredFetched">全选当前</button>
+                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="selectedFetchIds = []">清空</button>
                   <button
                     type="button"
-                    class="btn btn-xs btn-primary"
+                    class="ui-btn ui-btn-primary ui-btn-xs"
                     :disabled="!selectedFetchIds.length"
                     @click="addSelectedFetchedModels"
                   >
                     添加所选 ({{ selectedFetchIds.length }})
                   </button>
-                  <button type="button" class="btn btn-xs btn-ghost btn-square" aria-label="关闭" @click="fetchedOpen = false">
+                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon" aria-label="关闭" @click="fetchedOpen = false">
                     <LiveIcon name="close" />
                   </button>
                 </div>
@@ -867,7 +867,7 @@ onUnmounted(() => {
               <input
                 v-model="fetchedQuery"
                 type="text"
-                class="input input-xs input-bordered w-full mb-2"
+                class="ui-input ui-input-sm w-full mb-2"
                 autocomplete="off"
                 placeholder="按模型 ID 关键字筛选（如 qwen、gpt、gemini、image、asr）…"
               />
@@ -880,7 +880,7 @@ onUnmounted(() => {
                 >
                   <input
                     type="checkbox"
-                    class="checkbox checkbox-xs checkbox-primary"
+                    class="ui-checkbox ui-checkbox-xs"
                     :checked="existingModelIdSet.has(item.id) || selectedFetchIds.includes(item.id)"
                     :disabled="existingModelIdSet.has(item.id)"
                     @change="toggleFetchedPick(item.id)"
@@ -890,7 +890,7 @@ onUnmounted(() => {
                     <span
                       v-for="cap in item.capabilities"
                       :key="cap"
-                      class="badge badge-xs badge-soft"
+                      class="ui-badge ui-badge-xs"
                       :class="CAPABILITY_BADGE_CLASS[cap]"
                     >
                       {{ CAPABILITY_LABELS[cap] }}
@@ -910,7 +910,7 @@ onUnmounted(() => {
                 <input
                   v-model="manualModelId"
                   type="text"
-                  class="input input-xs input-bordered font-mono"
+                  class="ui-input ui-input-sm font-mono"
                   autocomplete="off"
                   placeholder="模型 API ID（如 qwen3.5-flash、gpt-image-1）"
                   @keydown.enter.prevent="addManualModel"
@@ -918,7 +918,7 @@ onUnmounted(() => {
                 <input
                   v-model="manualModelName"
                   type="text"
-                  class="input input-xs input-bordered"
+                  class="ui-input ui-input-sm"
                   autocomplete="off"
                   placeholder="显示名称（可选，留空直接显示 ID）"
                   @keydown.enter.prevent="addManualModel"
@@ -940,8 +940,8 @@ onUnmounted(() => {
                   </button>
                 </div>
                 <div class="flex items-center gap-1.5">
-                  <button type="button" class="btn btn-xs btn-ghost" @click="showManualAdd = false">取消</button>
-                  <button type="button" class="btn btn-xs btn-primary" @click="addManualModel">加入列表</button>
+                  <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="showManualAdd = false">取消</button>
+                  <button type="button" class="ui-btn ui-btn-primary ui-btn-xs" @click="addManualModel">加入列表</button>
                 </div>
               </div>
             </div>
@@ -951,7 +951,7 @@ onUnmounted(() => {
               v-if="draft.models.length > 6"
               v-model="modelFilter"
               type="text"
-              class="input input-xs input-bordered w-full"
+              class="ui-input ui-input-sm w-full"
               autocomplete="off"
               placeholder="筛选已添加的模型…"
             />
@@ -968,7 +968,7 @@ onUnmounted(() => {
                   <input
                     v-model="model.enabled"
                     type="checkbox"
-                    class="checkbox checkbox-xs checkbox-primary shrink-0"
+                    class="ui-checkbox ui-checkbox-xs shrink-0"
                     :aria-label="`启用模型 ${model.id}`"
                   />
                   <div class="min-w-0 flex-1">
@@ -1011,17 +1011,17 @@ onUnmounted(() => {
                   </button>
                   <button
                     type="button"
-                    class="btn btn-xs btn-ghost h-6 min-h-0 px-1.5 ml-1"
+                    class="ui-btn ui-btn-ghost ui-btn-xs ml-1"
                     :disabled="Boolean(testingModelId) || !connected"
                     title="测试该模型连通性"
                     @click="testSingleModel(model)"
                   >
-                    <span v-if="testingModelId === model.id" class="loading loading-spinner loading-xs"></span>
-                    <span v-else class="text-[11px]">测试</span>
+                    <span v-if="testingModelId === model.id" class="ui-spinner ui-spinner-xs"></span>
+                    <span v-else>测试</span>
                   </button>
                   <button
                     type="button"
-                    class="btn btn-xs btn-ghost btn-square h-6 w-6 min-h-0 text-base-content/55 hover:text-error"
+                    class="ui-btn ui-btn-ghost-danger ui-btn-xs ui-btn-icon"
                     :aria-label="`移除模型 ${model.id}`"
                     title="移除模型"
                     @click="removeModel(model.id)"
@@ -1041,18 +1041,18 @@ onUnmounted(() => {
       <div v-if="providers.length || creatingNew" class="settings-card-footer mp-card-footer">
         <p class="settings-footer-note">
           保存后前往
-          <button type="button" class="link link-primary text-xs" @click="emit('open-assignments')">默认模型</button>
+          <button type="button" class="text-[var(--accent-ink)] underline-offset-2 hover:underline text-xs font-medium" @click="emit('open-assignments')">默认模型</button>
           为粗剪、精剪、语音与封面分配模型。
         </p>
         <div class="settings-actions">
-          <span v-if="dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+          <span v-if="dirty" class="ui-badge ui-badge-accent">未保存</span>
           <button
             type="submit"
             form="mp-provider-form"
-            class="btn btn-sm btn-primary"
+            class="ui-btn ui-btn-primary ui-btn-sm"
             :disabled="busy || saving || !connected"
           >
-            <span v-if="saving" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+            <span v-if="saving" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
             {{ saving ? '保存中…' : creatingNew ? '创建服务商' : '保存服务商' }}
           </button>
         </div>

@@ -59,41 +59,41 @@ onUnmounted(() => clearTimeout(clearStatus))
 </script>
 
 <template>
-  <article v-if="paginated" class="group card card-border shrink-0 rounded-2xl border-base-300 bg-base-100 transition-colors hover:border-primary/50 focus-within:border-primary/50 motion-reduce:transition-none">
-    <div class="card-body gap-0 p-3.5 sm:p-4 lg:p-5">
+  <article v-if="paginated" class="group ui-card shrink-0 focus-within:border-[var(--accent-border)]">
+    <div class="flex flex-col p-3.5 sm:p-4 lg:p-5">
       <div class="flex items-start gap-3 sm:gap-4">
-        <div class="grid aspect-square w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-base-300 bg-base-200 sm:w-24 lg:w-28">
+        <div class="grid aspect-square w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--surface-secondary)] sm:w-24 lg:w-28">
           <img v-if="cover" :src="cover" :alt="product.title || '商品封面'" class="h-full w-full object-contain"
             loading="lazy" referrerpolicy="no-referrer" @error="imageFailed = true" />
-          <div v-else class="flex flex-col items-center gap-1 text-xs text-base-content/55">
+          <div v-else class="flex flex-col items-center gap-1 text-xs text-[var(--text-muted)]">
             <LiveIcon name="bag" class="size-5" />暂无图片
           </div>
         </div>
         <div class="min-w-0 flex-1">
-          <h3 class="m-0! break-words text-base! leading-snug font-bold group-hover:text-primary group-focus-within:text-primary lg:text-xl!">{{ product.title || '未提供商品名称' }}</h3>
-          <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-base-content/75">
+          <h3 class="product-card-title break-words font-bold group-hover:text-[var(--accent-ink)] group-focus-within:text-[var(--accent-ink)]">{{ product.title || '未提供商品名称' }}</h3>
+          <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-[var(--text-secondary)]">
             <span v-if="product.shop_name" class="flex items-center gap-1.5 break-words">
-              <LiveIcon name="store" class="size-4 shrink-0 text-base-content/50" />{{ product.shop_name }}
+              <LiveIcon name="store" class="size-4 shrink-0 text-[var(--text-muted)]" />{{ product.shop_name }}
             </span>
-            <span v-if="product.platform_product_id" class="rounded-lg bg-base-200 px-2 py-1 font-mono text-xs font-medium tracking-tight text-base-content/75">ID: {{ product.platform_product_id }}</span>
+            <span v-if="product.platform_product_id" class="rounded-lg bg-[var(--surface-secondary)] px-2 py-1 font-mono text-xs font-medium tracking-tight text-[var(--text-secondary)]">ID: {{ product.platform_product_id }}</span>
           </div>
-          <p class="mt-2 flex flex-wrap items-center gap-x-1.5 text-xs text-base-content/60 sm:text-sm">
+          <p class="mt-2 flex flex-wrap items-center gap-x-1.5 text-xs text-[var(--text-muted)] sm:text-sm">
             <LiveIcon name="clock" class="size-4 shrink-0" /><span>上架时间</span><span class="tabular-nums">{{ product.listing_time || '平台未提供' }}</span>
           </p>
         </div>
       </div>
-      <div class="mt-3.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 border-t border-base-300 pt-3.5 sm:mt-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:pt-4 lg:gap-x-6">
+      <div class="mt-3.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 border-t border-[var(--app-border)] pt-3.5 sm:mt-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:pt-4 lg:gap-x-6">
         <div class="flex flex-col items-start gap-1.5 sm:min-w-20">
-          <span class="text-lg font-bold text-error tabular-nums sm:text-2xl">{{ price }}</span>
-          <span v-if="product.commission_ratio != null" class="badge badge-soft badge-warning badge-sm rounded-md font-medium">佣金 {{ product.commission_ratio }}%</span>
+          <span class="text-lg font-bold text-[var(--ui-status-error-text)] tabular-nums sm:text-2xl">{{ price }}</span>
+          <span v-if="product.commission_ratio != null" class="ui-badge ui-badge-warning">佣金 {{ product.commission_ratio }}%</span>
         </div>
         <dl class="col-span-2 row-start-2 grid min-w-0 grid-cols-4 gap-1 text-center sm:col-span-1 sm:row-start-auto sm:gap-2">
           <div v-for="fact in catalogFacts" :key="fact.label" class="min-w-0">
-            <dt class="text-xs text-base-content/60">{{ fact.label }}</dt>
-            <dd class="mt-1 break-words text-sm font-semibold tabular-nums sm:text-base" :class="{ 'text-base-content/50': fact.value === 0 || fact.value === '0' || fact.value == null }">{{ displayCount(fact.value) }}</dd>
+            <dt class="text-xs text-[var(--text-muted)]">{{ fact.label }}</dt>
+            <dd class="mt-1 break-words text-sm font-semibold tabular-nums sm:text-base" :class="{ 'text-[var(--text-muted)]': fact.value === 0 || fact.value === '0' || fact.value == null }">{{ displayCount(fact.value) }}</dd>
           </div>
         </dl>
-        <button type="button" class="btn btn-primary btn-soft btn-sm col-start-2 row-start-1 justify-self-end rounded-xl sm:col-start-auto sm:row-start-auto"
+        <button type="button" class="ui-btn ui-btn-soft ui-btn-sm col-start-2 row-start-1 justify-self-end sm:col-start-auto sm:row-start-auto"
           :disabled="!product.promotion_url" @click="copyProductLink">
           <LiveIcon :name="copyStatus === '已复制商品链接' ? 'check' : 'copy'" class="size-4" />
           {{ product.promotion_url ? (copyStatus || '复制商品链接') : '暂无商品链接' }}
@@ -102,20 +102,20 @@ onUnmounted(() => clearTimeout(clearStatus))
       </div>
     </div>
   </article>
-  <article v-else class="card card-border bg-base-100">
-    <div class="card-body gap-5">
+  <article v-else class="ui-card">
+    <div class="flex flex-col gap-5 p-5">
       <div class="flex flex-col gap-5 sm:flex-row">
-        <div class="grid aspect-square w-40 shrink-0 place-items-center self-center overflow-hidden rounded-box bg-base-200 sm:self-start">
+        <div class="grid aspect-square w-40 shrink-0 place-items-center self-center overflow-hidden rounded-[12px] bg-[var(--surface-secondary)] sm:self-start">
           <img v-if="cover" :src="cover" :alt="product.title || '商品封面'" class="h-full w-full object-contain"
             referrerpolicy="no-referrer" @error="imageFailed = true" />
-          <span v-else class="text-sm text-base-content/50">暂无图片</span>
+          <span v-else class="text-sm text-[var(--text-muted)]">暂无图片</span>
         </div>
         <div class="min-w-0 flex-1">
-          <h3 class="break-words text-lg leading-relaxed font-semibold">{{ product.title || '未提供商品名称' }}</h3>
-          <p class="mt-2 text-sm text-base-content/60">{{ product.shop_name || '店铺名称暂无' }}</p>
-          <p class="mt-4 text-2xl font-semibold text-primary">{{ price }}</p>
-          <p class="mt-3 break-all text-xs text-base-content/60">商品 ID：{{ product.platform_product_id || '—' }}</p>
-          <button v-if="product.promotion_url !== undefined" type="button" class="btn btn-primary btn-soft btn-sm mt-3 rounded-xl"
+          <h3 class="product-card-detail-title break-words font-semibold">{{ product.title || '未提供商品名称' }}</h3>
+          <p class="mt-2 text-sm text-[var(--text-muted)]">{{ product.shop_name || '店铺名称暂无' }}</p>
+          <p class="mt-4 text-2xl font-semibold text-[var(--accent-ink)]">{{ price }}</p>
+          <p class="mt-3 break-all text-xs text-[var(--text-muted)]">商品 ID：{{ product.platform_product_id || '—' }}</p>
+          <button v-if="product.promotion_url !== undefined" type="button" class="ui-btn ui-btn-soft ui-btn-sm mt-3"
             :disabled="!product.promotion_url" @click="copyProductLink">
             <LiveIcon :name="copyStatus === '已复制商品链接' ? 'check' : 'copy'" class="size-4" />
             {{ product.promotion_url ? (copyStatus || '复制商品链接') : '暂无商品链接' }}
@@ -123,23 +123,43 @@ onUnmounted(() => clearTimeout(clearStatus))
           <span class="sr-only" role="status">{{ copyStatus }}</span>
         </div>
       </div>
-      <dl v-if="facts.length" class="grid grid-cols-2 gap-x-5 gap-y-4 border-t border-base-300 pt-5 sm:grid-cols-3 lg:grid-cols-4">
+      <dl v-if="facts.length" class="grid grid-cols-2 gap-x-5 gap-y-4 border-t border-[var(--app-border)] pt-5 sm:grid-cols-3 lg:grid-cols-4">
         <div v-for="fact in facts" :key="fact.label">
-          <dt class="text-xs text-base-content/60">{{ fact.label }}</dt>
+          <dt class="text-xs text-[var(--text-muted)]">{{ fact.label }}</dt>
           <dd class="mt-1 break-words text-sm font-medium">{{ fact.value }}</dd>
         </div>
       </dl>
       <dl v-if="canAddToShowcase || product.listing_time || product.last_explained_at !== undefined"
-        class="grid grid-cols-2 gap-x-5 border-t border-base-300 pt-4 text-sm">
+        class="grid grid-cols-2 gap-x-5 border-t border-[var(--app-border)] pt-4 text-sm">
         <div>
-          <dt class="text-xs text-base-content/60">上架时间</dt>
+          <dt class="text-xs text-[var(--text-muted)]">上架时间</dt>
           <dd class="mt-1">{{ product.listing_time || '—' }}</dd>
         </div>
         <div v-if="product.last_explained_at !== undefined">
-          <dt class="text-xs text-base-content/60">最近讲解</dt>
+          <dt class="text-xs text-[var(--text-muted)]">最近讲解</dt>
           <dd class="mt-1">{{ product.last_explained_at || '—' }}</dd>
         </div>
       </dl>
     </div>
   </article>
 </template>
+
+<style scoped>
+.product-card-title {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.375;
+}
+
+@media (min-width: 1024px) {
+  .product-card-title {
+    font-size: 1.25rem;
+  }
+}
+
+.product-card-detail-title {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.625;
+}
+</style>

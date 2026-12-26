@@ -260,7 +260,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="stage" class="floating-stage" :class="{ upward: layout?.upward, 'menu-open': menu }"
+  <div ref="stage" class="floating-stage" :class="{ upward: layout?.upward, 'is-menu-open': menu }"
     :style="{
       '--island-anchor': layout ? layout.anchorX + 'px' : '50vw',
       '--island-y': layout ? layout.anchorY + 'px' : '8px',

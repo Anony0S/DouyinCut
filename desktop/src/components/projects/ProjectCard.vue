@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { duration, seconds, type ProjectPrimaryJob, type VideoProject } from '../../api'
-import { kindLabels, projectStatusLabels, stateLabels, updatedTime } from '../../presentation'
+import { kindLabels, projectStatusLabels, stateLabels, updatedTime, type UiStatusTone } from '../../presentation'
 import type { ProjectSort } from '../../services/projects'
 import ConfirmPopover from '../ConfirmPopover.vue'
 import JobErrorDetails from '../JobErrorDetails.vue'
 import LiveIcon from '../live/LiveIcon.vue'
+import AppButton from '../ui/AppButton.vue'
+import AppBadge from '../ui/AppBadge.vue'
 
 const props = defineProps<{
   project: VideoProject
@@ -53,13 +55,13 @@ const thumbBadge = computed(() => {
   return ''
 })
 
-const statusBadgeClass = computed(() => {
+const statusTone = computed<UiStatusTone>(() => {
   return ({
-    completed: 'badge-success',
-    processing: 'badge-info',
-    failed: 'badge-error',
-    paused: 'badge-warning',
-  } as Record<string, string>)[props.project.status] || 'badge-ghost'
+    completed: 'success',
+    processing: 'info',
+    failed: 'error',
+    paused: 'warning',
+  } as Record<string, UiStatusTone>)[props.project.status] || 'neutral'
 })
 
 const primaryJob = computed(() => props.project.primary_job)
@@ -126,7 +128,7 @@ function onCardClick() {
 
 <template>
   <article
-    class="project-card"
+    class="ui-card project-card"
     :class="{
       'is-running': project.status === 'processing',
       'is-failed': project.status === 'failed',
@@ -174,9 +176,9 @@ function onCardClick() {
           >
             {{ project.product_name || '尚未填写商品名称' }}
           </h3>
-          <span class="badge badge-sm project-card-status" :class="statusBadgeClass">
+          <AppBadge class="project-card-status" :tone="statusTone" size="sm">
             {{ projectStatusLabels[project.status] || project.status }}
-          </span>
+          </AppBadge>
         </div>
 
         <div class="project-card-filename" :title="project.name">{{ project.name }}</div>
@@ -194,7 +196,7 @@ function onCardClick() {
 
     <!-- Fixed-height task/pipeline slot to prevent card height jitter during SSE updates -->
     <div
-      class="project-task-slot"
+      class="ui-surface-subtle project-task-slot"
       :class="{
         'slot-running': primaryActive,
         'slot-paused': primaryPaused,
@@ -212,7 +214,7 @@ function onCardClick() {
           <span class="task-slot-pct">{{ progressPercent }}%</span>
         </div>
         <progress
-          class="progress progress-primary project-slot-progress"
+          class="ui-progress project-slot-progress"
           :value="progressPercent"
           max="100"
           :aria-label="`${kindLabels[primaryJob.kind] || primaryJob.kind}进度`"
@@ -220,20 +222,20 @@ function onCardClick() {
         <div class="task-slot-sub">
           <span>检查点支持暂停</span>
           <div class="task-slot-ctrls">
-            <button
+            <AppButton
               v-if="['queued', 'running'].includes(primaryJob.state)"
-              type="button"
-              class="btn btn-xs"
+              variant="secondary"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', primaryJob, 'pause')"
-            >暂停</button>
-            <button
+            >暂停</AppButton>
+            <AppButton
               v-if="['queued', 'running', 'pause_requested'].includes(primaryJob.state)"
-              type="button"
-              class="btn btn-ghost btn-xs"
+              variant="ghost"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', primaryJob, 'cancel')"
-            >取消</button>
+            >取消</AppButton>
           </div>
         </div>
       </template>
@@ -247,7 +249,7 @@ function onCardClick() {
           <span class="task-slot-pct is-warning">{{ progressPercent }}%</span>
         </div>
         <progress
-          class="progress progress-warning project-slot-progress"
+          class="ui-progress ui-progress-warning project-slot-progress"
           :value="progressPercent"
           max="100"
           :aria-label="`${kindLabels[primaryJob.kind] || primaryJob.kind}已暂停进度`"
@@ -255,8 +257,8 @@ function onCardClick() {
         <div class="task-slot-sub">
           <span>保留当前检查点进度</span>
           <div class="task-slot-ctrls">
-            <button type="button" class="btn btn-xs btn-soft btn-primary" :disabled="busy" @click="emit('controlJob', primaryJob, 'resume')">恢复</button>
-            <button type="button" class="btn btn-ghost btn-xs" :disabled="busy" @click="emit('controlJob', primaryJob, 'cancel')">取消</button>
+            <AppButton variant="soft" size="xs" :disabled="busy" @click="emit('controlJob', primaryJob, 'resume')">恢复</AppButton>
+            <AppButton variant="ghost" size="xs" :disabled="busy" @click="emit('controlJob', primaryJob, 'cancel')">取消</AppButton>
           </div>
         </div>
       </template>
@@ -268,21 +270,21 @@ function onCardClick() {
             <span class="task-slot-kind">{{ kindLabels[primaryJob.kind] || primaryJob.kind }}失败</span>
           </span>
           <div class="task-slot-ctrls">
-            <button
+            <AppButton
               v-if="primaryJob.error?.includes('请求结果不确定')"
-              type="button"
-              class="btn btn-xs btn-primary"
+              variant="primary"
+              size="xs"
               :disabled="busy"
               title="确认已核查云端请求记录后，解除防重复提交保护"
               @click="emit('controlJob', primaryJob, 'acknowledge_asr_uncertain')"
-            >已核查重试</button>
-            <button
+            >已核查重试</AppButton>
+            <AppButton
               v-else
-              type="button"
-              class="btn btn-xs btn-primary"
+              variant="primary"
+              size="xs"
               :disabled="busy"
               @click="emit('controlJob', primaryJob, 'retry')"
-            >重试</button>
+            >重试</AppButton>
           </div>
         </div>
         <p class="task-slot-error-text" :title="primaryJob.error || '任务执行失败'">
@@ -320,15 +322,14 @@ function onCardClick() {
         </button>
       </div>
       <div class="project-card-foot-actions">
-        <button
-          type="button"
-          class="btn btn-xs"
-          :class="project.status === 'pending' ? 'btn-primary' : 'btn-soft btn-primary'"
+        <AppButton
+          :variant="project.status === 'pending' ? 'primary' : 'soft'"
+          size="xs"
           :disabled="busy"
           @click="emit('open', project.id)"
         >
           {{ project.status === 'pending' ? '开始粗剪' : '进入粗剪' }}
-        </button>
+        </AppButton>
         <ConfirmPopover
           :title="`删除项目“${project.product_name || project.name}”？`"
           message="将删除本机导入副本、项目资料、ASR 对话、粗剪方案及本地产物；原始视频文件和 OSS 临时 ASR 音频会保留。此操作不可撤销。"
@@ -336,9 +337,9 @@ function onCardClick() {
           :disabled="busy || loading"
           v-slot="{ open, expanded, popoverId }"
         >
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs project-delete-btn"
+          <AppButton
+            variant="ghost-danger"
+            size="xs"
             :disabled="busy || loading"
             :aria-expanded="expanded"
             :aria-controls="popoverId"
@@ -346,7 +347,7 @@ function onCardClick() {
             @click="open"
           >
             删除
-          </button>
+          </AppButton>
         </ConfirmPopover>
       </div>
     </div>

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSessionStore, type SettingsSectionId } from '../stores/session'
+import { provideOverlayPortal, useOverlayEntry } from '../composables/useOverlayStack'
 import LiveIcon from './live/LiveIcon.vue'
 import LocalSettingsView from '../views/LocalSettingsView.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -273,9 +274,9 @@ function cloudStatusLabel(status: 'ready' | 'partial' | 'empty') {
 }
 
 function cloudStatusBadgeClass(status: 'ready' | 'partial' | 'empty') {
-  if (status === 'ready') return 'badge-success'
-  if (status === 'partial') return 'badge-warning'
-  return 'badge-ghost'
+  if (status === 'ready') return 'ui-badge-success'
+  if (status === 'partial') return 'ui-badge-warning'
+  return 'ui-badge-neutral'
 }
 
 function dotFor(id: SettingsSectionId): { cls: string; title: string } | null {
@@ -298,28 +299,38 @@ function dotFor(id: SettingsSectionId): { cls: string; title: string } | null {
   return null
 }
 
+const modalBoxRef = ref<HTMLElement | null>(null)
+const portalHost = provideOverlayPortal()
+
+useOverlayEntry(
+  () => settingsModalOpen.value && !skillsManagerOpen.value,
+  {
+    kind: 'dialog',
+    lockScroll: true,
+    restoreFocus: true,
+    container: () => modalBoxRef.value,
+    onEscape: () => {
+      if (confirmDiscard.value) {
+        confirmDiscard.value = false
+        return true
+      }
+      if (document.activeElement === searchInput.value && searchQuery.value) {
+        searchQuery.value = ''
+        return true
+      }
+      requestClose()
+      return true
+    },
+  },
+)
+
 function onModalKeydown(event: KeyboardEvent) {
   if (!settingsModalOpen.value || skillsManagerOpen.value) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     searchInput.value?.focus()
     searchInput.value?.select()
-    return
   }
-  if (event.key !== 'Escape') return
-  if (event.defaultPrevented) return
-  if (confirmDiscard.value) {
-    event.preventDefault()
-    confirmDiscard.value = false
-    return
-  }
-  if (document.activeElement === searchInput.value && searchQuery.value) {
-    event.preventDefault()
-    searchQuery.value = ''
-    return
-  }
-  event.preventDefault()
-  requestClose()
 }
 
 onMounted(() => {
@@ -334,10 +345,10 @@ defineExpose({ requestClose })
 </script>
 
 <template>
-  <Transition name="app-modal">
+  <Transition name="ui-modal">
     <div
       v-if="settingsModalOpen"
-      class="modal modal-open unified-settings-modal"
+      class="ui-modal-root unified-settings-modal"
       :class="{
         'is-suspended': skillsManagerOpen,
         'is-resumed': !skillsManagerOpen && wasSuspendedByChild,
@@ -345,8 +356,10 @@ defineExpose({ requestClose })
       :aria-hidden="skillsManagerOpen || undefined"
       role="presentation"
     >
+      <button class="ui-modal-scrim" type="button" aria-label="关闭设置弹窗" @click="requestClose"></button>
       <section
-        class="modal-box unified-settings-box"
+        ref="modalBoxRef"
+        class="ui-modal-box unified-settings-box"
         role="dialog"
         aria-modal="true"
         aria-labelledby="unified-settings-title"
@@ -438,10 +451,10 @@ defineExpose({ requestClose })
               <p class="usm-section-subtitle">{{ currentItem.subtitle }}</p>
             </div>
             <div class="flex shrink-0 items-center gap-2">
-              <span v-if="activeCloudMeta?.dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+              <span v-if="activeCloudMeta?.dirty" class="ui-badge ui-badge-accent">未保存</span>
               <span
                 v-if="activeCloudMeta"
-                class="badge badge-soft badge-sm"
+                class="ui-badge"
                 :class="cloudStatusBadgeClass(activeCloudMeta.status)"
               >
                 {{ cloudStatusLabel(activeCloudMeta.status) }}
@@ -456,7 +469,7 @@ defineExpose({ requestClose })
               </span>
               <button
                 type="button"
-                class="btn btn-ghost btn-sm btn-square dialog-close"
+                class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon"
                 aria-label="关闭设置"
                 title="关闭设置 (Esc)"
                 :disabled="busy"
@@ -500,20 +513,20 @@ defineExpose({ requestClose })
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 flex-wrap">
                       <h4 class="usm-about-name">DouyinCut</h4>
-                      <span class="badge badge-soft badge-primary badge-sm font-mono">v{{ appVersion }}</span>
+                      <span class="ui-badge ui-badge-accent font-mono">v{{ appVersion }}</span>
                     </div>
                     <p class="usm-about-desc">服装直播切片、ASR 粗剪、AI 精剪与剪映工程协作工作台</p>
                   </div>
                   <button
                     type="button"
-                    class="btn btn-sm btn-outline settings-btn-outline"
+                    class="ui-btn ui-btn-secondary ui-btn-sm"
                     @click="selectSection('update')"
                   >
                     <LiveIcon name="download" />检查更新
                   </button>
                 </div>
 
-                <ul class="list usm-about-list">
+                <ul class="ui-list usm-about-list">
                   <li class="usm-about-row">
                     <div>
                       <strong>本地后端服务</strong>
@@ -530,7 +543,7 @@ defineExpose({ requestClose })
                       <button
                         v-if="!connected"
                         type="button"
-                        class="btn btn-xs btn-primary"
+                        class="ui-btn ui-btn-primary ui-btn-xs"
                         :disabled="reconnecting"
                         @click="retryConnect"
                       >
@@ -556,10 +569,10 @@ defineExpose({ requestClose })
                       <p>任意页面随时打开设置，不中断当前预览、草稿或后台任务。</p>
                     </div>
                     <div class="flex items-center gap-2 text-xs text-base-content/70">
-                      <kbd class="kbd kbd-xs">Ctrl</kbd>+<kbd class="kbd kbd-xs">,</kbd>
+                      <kbd class="ui-kbd ui-kbd-xs">Ctrl</kbd>+<kbd class="ui-kbd ui-kbd-xs">,</kbd>
                       <span>打开 / 关闭</span>
                       <span class="opacity-40">·</span>
-                      <kbd class="kbd kbd-xs">Ctrl</kbd>+<kbd class="kbd kbd-xs">F</kbd>
+                      <kbd class="ui-kbd ui-kbd-xs">Ctrl</kbd>+<kbd class="ui-kbd ui-kbd-xs">F</kbd>
                       <span>搜索</span>
                     </div>
                   </li>
@@ -574,15 +587,15 @@ defineExpose({ requestClose })
                 <h4 id="usm-discard-title"><LiveIcon name="alert" />有未保存的设置修改</h4>
                 <p>当前设置的更改尚未保存，直接关闭将放弃这些未保存内容。</p>
                 <div class="usm-discard-actions">
-                  <button type="button" class="btn btn-sm btn-primary" @click="confirmDiscard = false">继续编辑</button>
-                  <button type="button" class="btn btn-sm btn-ghost text-error" @click="discardAndClose">放弃并关闭</button>
+                  <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="confirmDiscard = false">继续编辑</button>
+                  <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-sm" @click="discardAndClose">放弃并关闭</button>
                 </div>
               </div>
             </div>
           </Transition>
         </div>
       </section>
-      <button class="modal-backdrop" type="button" aria-label="关闭设置弹窗" @click="requestClose"></button>
+      <div ref="portalHost" class="ui-overlay-portal-host"></div>
     </div>
   </Transition>
 </template>
@@ -596,17 +609,17 @@ defineExpose({ requestClose })
   pointer-events: none;
 }
 
-.unified-settings-modal.is-suspended::before {
+.unified-settings-modal.is-suspended > .ui-modal-scrim {
   opacity: 0;
   transition: opacity 150ms var(--overlay-ease);
 }
 
-.unified-settings-modal.is-resumed::before {
+.unified-settings-modal.is-resumed > .ui-modal-scrim {
   opacity: 1;
   transition: opacity 180ms var(--overlay-ease);
 }
 
-.unified-settings-modal > .modal-box.unified-settings-box {
+.unified-settings-modal > .ui-modal-box.unified-settings-box {
   width: min(1080px, calc(100vw - 48px));
   max-width: 1080px;
   height: min(clamp(620px, 86dvh, 1080px), calc(100dvh - var(--titlebar-height) - 48px));
@@ -617,7 +630,7 @@ defineExpose({ requestClose })
   overflow: hidden;
 }
 
-.unified-settings-modal.is-suspended > .modal-box.unified-settings-box {
+.unified-settings-modal.is-suspended > .ui-modal-box.unified-settings-box {
   animation: none;
   opacity: 0;
   transform: translate3d(0, 8px, 0) scale(.978);
@@ -626,7 +639,7 @@ defineExpose({ requestClose })
   transition: opacity 140ms ease-in, transform 140ms var(--overlay-ease);
 }
 
-.unified-settings-modal.is-resumed > .modal-box.unified-settings-box {
+.unified-settings-modal.is-resumed > .ui-modal-box.unified-settings-box {
   animation: none;
   opacity: 1;
   transform: none;
@@ -634,10 +647,10 @@ defineExpose({ requestClose })
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .unified-settings-modal.is-suspended::before,
-  .unified-settings-modal.is-resumed::before,
-  .unified-settings-modal.is-suspended > .modal-box.unified-settings-box,
-  .unified-settings-modal.is-resumed > .modal-box.unified-settings-box {
+  .unified-settings-modal.is-suspended > .ui-modal-scrim,
+  .unified-settings-modal.is-resumed > .ui-modal-scrim,
+  .unified-settings-modal.is-suspended > .ui-modal-box.unified-settings-box,
+  .unified-settings-modal.is-resumed > .ui-modal-box.unified-settings-box {
     transition: none;
     transform: none;
   }

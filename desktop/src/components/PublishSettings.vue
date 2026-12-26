@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
+import { provideOverlayPortal, useOverlayEntry } from '../composables/useOverlayStack'
 import LiveIcon from './live/LiveIcon.vue'
 import ConfirmPopover from './ConfirmPopover.vue'
 import {
@@ -29,6 +30,7 @@ const emit = defineEmits<{ close: []; open: [account: PublishAccount] }>()
 const session = useSessionStore()
 const nativeSupported = hasNativePublishBridge()
 const panel = ref<HTMLElement | null>(null)
+const portalHost = provideOverlayPortal()
 const tab = ref(props.initialTab)
 const editing = ref(false)
 const savingAccount = ref(false)
@@ -57,12 +59,16 @@ const folderForm = reactive<{
 })
 const folderFormError = ref('')
 
-function handleEscape(event: KeyboardEvent) {
-  // Let the browser dismiss the option list before closing the drawer.
-  if (event.target instanceof HTMLOptionElement || event.defaultPrevented) return
-  if (CSS.supports('selector(select:open)') && panel.value?.querySelector('select:open')) return
-  emit('close')
-}
+useOverlayEntry(() => true, {
+  kind: 'drawer',
+  lockScroll: true,
+  restoreFocus: true,
+  container: () => panel.value,
+  onEscape: () => {
+    emit('close')
+    return true
+  },
+})
 
 function switchTab(next: Tab) {
   tab.value = next
@@ -252,12 +258,12 @@ async function removeFolder(folder: PublishFolder) {
 </script>
 
 <template>
-  <div class="settings-shade" @click.self="emit('close')" @keydown.esc="handleEscape">
+  <div class="settings-shade" @click.self="emit('close')">
     <section ref="panel" class="settings-panel" tabindex="-1" role="dialog" aria-modal="true" aria-label="发布设置">
       <div class="drawer-head">
         <div class="flex items-center justify-between">
           <h2 class="text-lg font-semibold">发布设置</h2>
-          <button class="btn btn-ghost btn-sm btn-square" aria-label="关闭设置" @click="emit('close')"><LiveIcon name="close" /></button>
+          <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon" aria-label="关闭设置" @click="emit('close')"><LiveIcon name="close" /></button>
         </div>
         <div class="publish-tabs" role="group" aria-label="设置分类">
           <button :disabled="savingAccount || savingFolder" :aria-pressed="tab === 'accounts'" @click="switchTab('accounts')">
@@ -272,7 +278,7 @@ async function removeFolder(folder: PublishFolder) {
         <template v-if="!editing">
           <div class="flex items-center justify-between">
             <h3 class="font-semibold">{{ tab === 'accounts' ? '抖音发布账号' : '剪映成片目录' }}</h3>
-            <button class="btn btn-primary btn-sm" @click="editing = true">
+            <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" @click="editing = true">
               <LiveIcon name="plus" />{{ tab === 'accounts' ? '添加账号' : '添加目录' }}
             </button>
           </div>
@@ -287,11 +293,11 @@ async function removeFolder(folder: PublishFolder) {
                   <h3>{{ account.name }}</h3>
                   <p>{{ account.monitor_names.join('、') || '未绑定直播间' }}</p>
                 </div>
-                <button class="btn btn-xs btn-ghost" @click="startEditAccount(account)">编辑</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="startEditAccount(account)">编辑</button>
               </div>
               <div class="manage-actions">
                 <span class="mr-auto">{{ videos.filter(v => v.status === 'pending' && selectedAccount(v) === account.id).length }} 条待发布</span>
-                <button class="btn btn-xs btn-primary btn-soft" :disabled="!nativeSupported" @click="emit('open', account)">
+                <button type="button" class="ui-btn ui-btn-soft ui-btn-xs" :disabled="!nativeSupported" @click="emit('open', account)">
                   <LiveIcon name="external" />打开发布页
                 </button>
               </div>
@@ -302,10 +308,10 @@ async function removeFolder(folder: PublishFolder) {
               <div class="identity">
                 <LiveIcon name="folder" />
                 <div class="flex-1 min-w-0">
-                  <h3>{{ folder.name }} <span v-if="!folder.exists" class="badge badge-xs badge-warning badge-soft">无法访问</span></h3>
+                  <h3>{{ folder.name }} <span v-if="!folder.exists" class="ui-badge ui-badge-warning ui-badge-xs">无法访问</span></h3>
                   <p>{{ folder.path }}</p>
                 </div>
-                <button class="btn btn-xs btn-ghost" @click="startEditFolder(folder)">编辑</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="startEditFolder(folder)">编辑</button>
               </div>
               <div class="manage-actions">
                 <span class="mr-auto">{{ folder.default_account_name || '无默认账号' }} · {{ folder.default_monitor_name || '无默认主播' }}</span>
@@ -317,7 +323,7 @@ async function removeFolder(folder: PublishFolder) {
         <form v-else-if="tab === 'accounts'" class="space-y-4" autocomplete="off" @submit.prevent="saveAccount">
           <div class="flex items-center justify-between gap-2">
             <strong class="text-sm">{{ editingAccountId ? '编辑抖音账号' : '添加抖音账号' }}</strong>
-            <button type="button" class="btn btn-xs btn-ghost" :disabled="savingAccount" @click="resetAccountForm(); editing = false">取消</button>
+            <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="savingAccount" @click="resetAccountForm(); editing = false">取消</button>
           </div>
           <div>
             <label for="publish-account-name" class="mt-0! mb-1.5">账号备注名</label>
@@ -325,7 +331,7 @@ async function removeFolder(folder: PublishFolder) {
               id="publish-account-name"
               v-model="accountForm.name"
               type="text"
-              class="input input-sm w-full"
+              class="ui-input ui-input-sm"
               maxlength="60"
               placeholder="例如：女装主号、特卖小号" />
           </div>
@@ -356,7 +362,7 @@ async function removeFolder(folder: PublishFolder) {
                 class="m-0! inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-base-300 bg-base-100 px-2.5 py-1.5 text-xs">
                 <input
                   type="checkbox"
-                  class="checkbox checkbox-xs checkbox-primary"
+                  class="ui-checkbox ui-checkbox-xs"
                   :checked="accountForm.monitor_ids.includes(monitor.id)"
                   @change="toggleAccountMonitor(monitor.id)" />
                 <span>{{ monitor.name }}</span>
@@ -375,7 +381,7 @@ async function removeFolder(folder: PublishFolder) {
                 confirm-label="确认清空"
                 confirm-color="neutral"
                 :confirm-action="() => clearAccountLogin(currentAccount!)">
-                <button type="button" class="btn btn-xs btn-ghost" @click="open">清空登录</button>
+                <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="open">清空登录</button>
               </ConfirmPopover>
               <ConfirmPopover
                 v-slot="{ open }"
@@ -383,10 +389,10 @@ async function removeFolder(folder: PublishFolder) {
                 :message="`将移除「${currentAccount.name}」并清理其独立浏览器登录态；不会删除已导出的视频文件。`"
                 confirm-label="确认删除"
                 :confirm-action="() => removeAccount(currentAccount!)">
-                <button type="button" class="btn btn-xs btn-ghost text-error" @click="open">删除</button>
+                <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-xs" @click="open">删除</button>
               </ConfirmPopover>
             </div>
-            <button type="submit" class="btn btn-sm btn-primary" :disabled="savingAccount">
+            <button type="submit" class="ui-btn ui-btn-primary ui-btn-sm" :disabled="savingAccount">
               {{ savingAccount ? '保存中…' : editingAccountId ? '保存修改' : '添加账号' }}
             </button>
           </div>
@@ -394,7 +400,7 @@ async function removeFolder(folder: PublishFolder) {
         <form v-else class="space-y-4" autocomplete="off" @submit.prevent="saveFolder">
           <div class="flex items-center justify-between gap-2">
             <strong class="text-sm">{{ editingFolderId ? '编辑导出目录' : '添加导出目录' }}</strong>
-            <button type="button" class="btn btn-xs btn-ghost" :disabled="savingFolder" @click="resetFolderForm(); editing = false">取消</button>
+            <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="savingFolder" @click="resetFolderForm(); editing = false">取消</button>
           </div>
           <div>
             <label for="publish-folder-path" class="mt-0! mb-1.5">文件夹路径</label>
@@ -403,9 +409,9 @@ async function removeFolder(folder: PublishFolder) {
                 id="publish-folder-path"
                 v-model="folderForm.path"
                 type="text"
-                class="input input-sm min-w-0 flex-1 font-mono"
+                class="ui-input ui-input-sm min-w-0 flex-1 font-mono"
                 placeholder="例如：D:\剪映导出\女装主号" />
-              <button type="button" class="btn btn-sm btn-outline border-[var(--app-border)] shrink-0" :disabled="!nativeSupported" @click="browseFolder">
+              <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm shrink-0" :disabled="!nativeSupported" @click="browseFolder">
                 选择目录
               </button>
             </div>
@@ -417,20 +423,20 @@ async function removeFolder(folder: PublishFolder) {
                 id="publish-folder-name"
                 v-model="folderForm.name"
                 type="text"
-                class="input input-sm w-full"
+                class="ui-input ui-input-sm"
                 maxlength="80"
                 placeholder="默认取文件夹名" />
             </div>
             <div>
               <label for="publish-folder-monitor" class="mt-0! mb-1.5">默认主播 / 直播间（可选）</label>
-              <select id="publish-folder-monitor" v-model="folderForm.default_monitor_id" class="select select-sm w-full">
+              <select id="publish-folder-monitor" v-model="folderForm.default_monitor_id" class="ui-select ui-select-sm w-full">
                 <option value="">不指定</option>
                 <option v-for="monitor in monitors" :key="monitor.id" :value="monitor.id">{{ monitor.name }}</option>
               </select>
             </div>
             <div>
               <label for="publish-folder-account" class="mt-0! mb-1.5">默认抖音号（可选）</label>
-              <select id="publish-folder-account" v-model="folderForm.default_account_id" class="select select-sm w-full">
+              <select id="publish-folder-account" v-model="folderForm.default_account_id" class="ui-select ui-select-sm w-full">
                 <option value="">不指定</option>
                 <option v-for="account in accounts" :key="account.id" :value="account.id"
                   class="account-option" :style="{ '--account-color': account.color }">{{ account.name }}</option>
@@ -446,16 +452,17 @@ async function removeFolder(folder: PublishFolder) {
                 :message="`仅从扫描列表中移除「${currentFolder.name}」，不会删除磁盘上的任何视频文件。`"
                 confirm-label="确认移除"
                 :confirm-action="() => removeFolder(currentFolder!)">
-                <button type="button" class="btn btn-xs btn-ghost text-error" @click="open">移除</button>
+                <button type="button" class="ui-btn ui-btn-ghost-danger ui-btn-xs" @click="open">移除</button>
               </ConfirmPopover>
             </div>
-            <button type="submit" class="btn btn-sm btn-primary" :disabled="savingFolder">
+            <button type="submit" class="ui-btn ui-btn-primary ui-btn-sm" :disabled="savingFolder">
               {{ savingFolder ? '保存中…' : editingFolderId ? '保存修改' : '添加目录' }}
             </button>
           </div>
         </form>
       </div>
     </section>
+    <div ref="portalHost" class="ui-overlay-portal-host"></div>
   </div>
 </template>
 
@@ -506,12 +513,10 @@ async function removeFolder(folder: PublishFolder) {
 .drawer-head { padding: 22px 22px 11px; border-bottom: 1px solid var(--sidebar-border); }
 .publish-tabs { margin-top: 16px; }
 .drawer-head h2 { font-size: 19px; }
-.settings-panel .btn svg { width: 16px; height: 16px; flex: none; }
-.settings-panel .btn { white-space: nowrap; }
 .drawer-body { padding: 22px; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .drawer-body h3 { margin: 0; }
-.drawer-body input.input, .drawer-body select { padding-block: 0; height: 35px; }
-.drawer-body input.checkbox { padding: 0; }
+.drawer-body select { padding-block: 0; height: 35px; }
+.drawer-body input.ui-checkbox { padding: 0; }
 .description, .identity p, .manage-actions { font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 article, form { border-radius: 13px; border: 1px solid var(--app-border); background: var(--card-bg); box-shadow: var(--card-shadow); padding: 16px; }
 .identity { display: flex; align-items: center; gap: 10px; }

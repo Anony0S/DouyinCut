@@ -127,38 +127,38 @@ export function buildSessionProductColors(
 }
 
 export const listenerNames: Record<string, string> = { preparing: '准备连接', connecting: '正在连接', listening: '商品消息连接已建立', retrying: '正在重试', error: '商品连接中断', stopped: '已停止' }
-export const listenerBadgeClasses: Record<string, string> = { preparing: 'badge-soft badge-warning', connecting: 'badge-soft badge-info', listening: 'badge-soft badge-success', retrying: 'badge-soft badge-warning', error: 'badge-soft badge-error', stopped: 'badge-soft badge-neutral' }
+export const listenerBadgeClasses: Record<string, string> = { preparing: 'ui-badge-warning', connecting: 'ui-badge-info', listening: 'ui-badge-success', retrying: 'ui-badge-warning', error: 'ui-badge-error', stopped: 'ui-badge-neutral' }
 type ClipBadge = { label: string; color: string }
 const clipBadges: Record<string, ClipBadge> = {
-  processing: { label: '生成中', color: 'badge-neutral' },
-  completed: { label: '待导入', color: 'badge-info' },
-  failed: { label: '生成失败', color: 'badge-error' },
-  importing: { label: '导入中', color: 'badge-warning' },
+  processing: { label: '生成中', color: 'ui-badge-neutral' },
+  completed: { label: '待导入', color: 'ui-badge-info' },
+  failed: { label: '生成失败', color: 'ui-badge-error' },
+  importing: { label: '导入中', color: 'ui-badge-warning' },
 }
 
 const clipProjectBadges: Record<LiveClipProjectStatus, ClipBadge> = {
-  roughcut_pending: { label: '已导入 · 待粗剪', color: 'badge-neutral' },
-  roughcut_queued: { label: '粗剪排队中', color: 'badge-info' },
-  roughcut_running: { label: '粗剪中', color: 'badge-info' },
-  roughcut_pause_requested: { label: '粗剪暂停中', color: 'badge-warning' },
-  roughcut_paused: { label: '粗剪暂停', color: 'badge-warning' },
-  roughcut_cancel_requested: { label: '粗剪取消中', color: 'badge-warning' },
-  roughcut_cancelled: { label: '粗剪已取消', color: 'badge-neutral' },
-  roughcut_failed: { label: '粗剪失败', color: 'badge-error' },
-  roughcut_completed: { label: '粗剪已完成', color: 'badge-success' },
-  draft_queued: { label: '剪映草稿排队中', color: 'badge-info' },
-  draft_running: { label: '剪映草稿生成中', color: 'badge-info' },
-  draft_pause_requested: { label: '剪映草稿暂停中', color: 'badge-warning' },
-  draft_paused: { label: '剪映草稿已暂停', color: 'badge-warning' },
-  draft_cancel_requested: { label: '剪映草稿取消中', color: 'badge-warning' },
-  draft_failed: { label: '剪映草稿生成失败', color: 'badge-error' },
-  draft_succeeded: { label: '已生成剪映草稿', color: 'badge-success' },
-  project_missing: { label: '项目已删除', color: 'badge-neutral' },
+  roughcut_pending: { label: '已导入 · 待粗剪', color: 'ui-badge-neutral' },
+  roughcut_queued: { label: '粗剪排队中', color: 'ui-badge-info' },
+  roughcut_running: { label: '粗剪中', color: 'ui-badge-info' },
+  roughcut_pause_requested: { label: '粗剪暂停中', color: 'ui-badge-warning' },
+  roughcut_paused: { label: '粗剪暂停', color: 'ui-badge-warning' },
+  roughcut_cancel_requested: { label: '粗剪取消中', color: 'ui-badge-warning' },
+  roughcut_cancelled: { label: '粗剪已取消', color: 'ui-badge-neutral' },
+  roughcut_failed: { label: '粗剪失败', color: 'ui-badge-error' },
+  roughcut_completed: { label: '粗剪已完成', color: 'ui-badge-success' },
+  draft_queued: { label: '剪映草稿排队中', color: 'ui-badge-info' },
+  draft_running: { label: '剪映草稿生成中', color: 'ui-badge-info' },
+  draft_pause_requested: { label: '剪映草稿暂停中', color: 'ui-badge-warning' },
+  draft_paused: { label: '剪映草稿已暂停', color: 'ui-badge-warning' },
+  draft_cancel_requested: { label: '剪映草稿取消中', color: 'ui-badge-warning' },
+  draft_failed: { label: '剪映草稿生成失败', color: 'ui-badge-error' },
+  draft_succeeded: { label: '已生成剪映草稿', color: 'ui-badge-success' },
+  project_missing: { label: '项目已删除', color: 'ui-badge-neutral' },
 }
 
 export function productClipBadge(clip: Pick<LiveProductClip, 'status' | 'project_status'>): ClipBadge {
   if (clip.project_status) return clipProjectBadges[clip.project_status]
-  return clipBadges[clip.status] || { label: clip.status, color: 'badge-neutral' }
+  return clipBadges[clip.status] || { label: clip.status, color: 'ui-badge-neutral' }
 }
 
 const stockNumberFormat = new Intl.NumberFormat('zh-CN')
@@ -191,34 +191,34 @@ export function periodPlatformBadge(info?: LivePeriodPlatformProduct | null): Pe
     const formatted = formatStockValue(info.stock)
     return {
       label: formatted ? `库存 ${formatted}` : '平台有货',
-      color: 'badge-success',
+      color: 'ui-badge-success',
       title: `${platformName} · ${matchNote}${timeNote}`,
     }
   }
   if (info.state === 'out_of_stock') {
     return {
       label: '无库存',
-      color: 'badge-warning',
+      color: 'ui-badge-warning',
       title: `${platformName} · ${matchNote}${timeNote}`,
     }
   }
   if (info.state === 'stock_unknown') {
     return {
       label: '平台有货',
-      color: 'badge-info',
+      color: 'ui-badge-info',
       title: `${platformName} · ${matchNote}（平台未提供库存）${timeNote}`,
     }
   }
   if (info.state === 'not_found') {
     return {
       label: '平台无此商品',
-      color: 'badge-neutral',
+      color: 'ui-badge-neutral',
       title: `${platformName}未找到匹配商品${timeNote}`,
     }
   }
   return {
     label: '检测失败',
-    color: 'badge-error',
+    color: 'ui-badge-error',
     title: `${platformName}检测失败：${info.error || '请重试'}${timeNote}`,
   }
 }
@@ -242,12 +242,12 @@ export const activeClipJobStates = new Set(['queued', 'running', 'pause_requeste
 export function liveness(monitor: LiveMonitor) {
   if (monitor.is_live === null) {
     return monitor.live_checked
-      ? { label: '检测异常', classes: 'badge-soft badge-warning', status: 'status-warning' }
-      : { label: '等待检测', classes: 'badge-ghost', status: 'status-neutral' }
+      ? { label: '检测异常', classes: 'ui-badge-warning', status: 'is-warning' }
+      : { label: '等待检测', classes: 'ui-badge-neutral', status: 'is-neutral' }
   }
   return monitor.is_live
-    ? { label: '已开播', classes: 'badge-soft badge-success', status: 'status-success' }
-    : { label: '未开播', classes: 'badge-soft badge-neutral', status: 'status-neutral' }
+    ? { label: '已开播', classes: 'ui-badge-success', status: 'is-success' }
+    : { label: '未开播', classes: 'ui-badge-neutral', status: 'is-neutral' }
 }
 export function isRecording(monitor: LiveMonitor) {
   return monitor.live_state === 'recording'

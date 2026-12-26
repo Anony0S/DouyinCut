@@ -21,7 +21,7 @@ defineEmits<{
       @click="$emit('update:open', !open)"
     >
       <span class="flex items-center gap-2 min-w-0">
-        <span v-if="running" class="loading loading-spinner loading-xs text-primary"></span>
+        <span v-if="running" class="ui-spinner ui-spinner-xs"></span>
         <span>
           {{
             running
@@ -34,12 +34,12 @@ defineEmits<{
     </button>
     <ul v-if="open" class="fc-trace-list">
       <li v-for="(trace, tIdx) in traces" :key="tIdx" class="fc-trace-item">
-        <span class="badge badge-xs badge-soft" :class="trace.ok === false ? 'badge-error' : 'badge-primary'">
+        <span class="ui-badge ui-badge-xs" :class="trace.ok === false ? 'ui-badge-error' : 'ui-badge-accent'">
           {{ toolTraceLabel(trace.tool) }}
         </span>
         <span class="fc-trace-summary">{{ trace.summary }}</span>
         <span class="fc-trace-meta">
-          <span v-if="trace.cached" class="badge badge-xs badge-ghost">缓存</span>
+          <span v-if="trace.cached" class="ui-badge ui-badge-neutral ui-badge-xs">缓存</span>
           <span>{{ trace.ms }}ms</span>
         </span>
       </li>

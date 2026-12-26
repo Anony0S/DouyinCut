@@ -8,10 +8,11 @@ import type { Clip, Plan } from '../api'
 import { useTranscriptWindow } from '../composables/useTranscriptWindow'
 import { transcriptSelection, findMatchingTranscriptIndices, isTranscriptSentenceCoveredByClip, isTranscriptSentenceSelected, transcriptTextForSpan, useProjectStore, type TranscriptSentence } from '../stores/project'
 import { useSessionStore } from '../stores/session'
-import { jobStateBadgeClass, kindLabels, stateLabels } from '../presentation'
+import { jobStateTone, kindLabels, stateLabels } from '../presentation'
 import { useWorkspace } from '../workspace'
 import { useVideoImport } from '../composables/useVideoImport'
 import LiveIcon from '../components/live/LiveIcon.vue'
+import AppModal from '../components/ui/AppModal.vue'
 import JobErrorDetails from '../components/JobErrorDetails.vue'
 import ConfirmPopover from '../components/ConfirmPopover.vue'
 import CoverPromptPicker from '../components/CoverPromptPicker.vue'
@@ -102,10 +103,10 @@ const platformImageError=ref(''), platformLoginRequired=ref<'xingdou' | 'xingdon
 const loadingUploadedImages=ref(false), deletingCoverImage=ref('')
 const coverUploadInput=ref<HTMLInputElement|null>(null)
 let coverDialogVersion=0
-const coverDialog=ref<HTMLDialogElement|null>(null)
-const originalDialog=ref<HTMLDialogElement|null>(null)
+const coverDialogOpen=ref(false)
 const originalState=ref<'loading'|'loaded'|'error'>('loading')
 const originalJobId=ref('')
+const originalDialogOpen=computed(()=>Boolean(originalJobId.value))
 const coverPreviewState=ref<'loading'|'loaded'|'error'>('loading')
 const matchingCoverJobs=computed(()=>assetJobs.value.filter(job=>job.kind==='cover'&&job.payload?.plan_id===selectedPlan.value?.id&&job.payload?.revision===selectedPlan.value?.revision).sort((a,b)=>b.created-a.created))
 const successfulCoverJobs=computed(()=>matchingCoverJobs.value.filter(job=>job.state==='succeeded'&&typeof job.result?.cover_id==='string'))
@@ -114,8 +115,8 @@ const activeCoverJob=computed(()=>matchingCoverJobs.value.find(job=>['queued','r
 watch(()=>selectedCoverJob.value?.id,()=>{coverPreviewState.value='loading'})
 function coverMediaUrl(jobId:string) { return `/api/v1/assets/${encodeURIComponent(assetId.value)}/covers/${encodeURIComponent(jobId)}/media` }
 function originalMediaUrl(jobId:string) { return `/api/v1/assets/${encodeURIComponent(assetId.value)}/covers/${encodeURIComponent(jobId)}/original` }
-async function openOriginal() { originalState.value='loading'; originalJobId.value=selectedCoverJob.value?.id||''; await nextTick(); originalDialog.value?.showModal() }
-function closeOriginal() { originalDialog.value?.close(); originalJobId.value='' }
+function openOriginal() { originalState.value='loading'; originalJobId.value=selectedCoverJob.value?.id||'' }
+function closeOriginal() { originalJobId.value='' }
 function markCoverPreviewLoaded() { coverPreviewState.value='loaded' }
 function markCoverPreviewFailed() { coverPreviewState.value='error' }
 const canGenerateCover=computed(()=>Boolean(connected.value&&selectedPlan.value&&activeAsset.value&&coverPrompt.value.trim()&&
@@ -142,18 +143,18 @@ async function openCoverDraftDialog() {
   showCoverPrompts.value=true
   await nextTick()
   if(version!==coverDialogVersion) return
-  coverDialog.value?.showModal()
+  coverDialogOpen.value=true
   await Promise.all([loadUploadedCoverImages(asset.id,version),loadCoverImages(false)])
 }
 function closeCoverDraftDialog() {
   if(coverBusy.value) return
   coverDialogVersion++
-  coverDialog.value?.close()
+  coverDialogOpen.value=false
   showCoverPrompts.value=false
 }
 watch([assetId,()=>selectedPlan.value?.id,()=>selectedPlan.value?.revision],()=>{
   coverDialogVersion++
-  if(coverDialog.value?.open) coverDialog.value.close()
+  coverDialogOpen.value=false
   showCoverPrompts.value=false
 },{flush:'sync'})
 async function loadCoverImages(refresh=false) {
@@ -791,20 +792,20 @@ function addTranscriptSentence(sentence: TranscriptSentence, atIndex?: number) {
     session.message = '已插入片段（Ctrl+Z 可撤回），请点击保存调整'
   }
 }
-const switchPlanDialog = ref<HTMLDialogElement>()
+const switchPlanOpen = ref(false)
 const pendingPlanId = ref<Plan['id']>()
 function selectPlan(plan: Plan) {
   if (busy.value || plan.id === selectedPlan.value?.id) return
   if (planDirty.value) {
     pendingPlanId.value = plan.id
-    switchPlanDialog.value?.showModal()
+    switchPlanOpen.value = true
     return
   }
   applyPlan(plan)
 }
 function cancelPlanSwitch() {
   pendingPlanId.value = undefined
-  if (switchPlanDialog.value?.open) switchPlanDialog.value.close()
+  switchPlanOpen.value = false
 }
 watch([assetId, () => selectedPlan.value?.id], cancelPlanSwitch)
 function confirmPlanSwitch() {
@@ -885,7 +886,7 @@ function onClipMenuGlobalPointerDown(event: PointerEvent) {
   closeClipContextMenu()
 }
 function onClipGlobalKeyDown(event: KeyboardEvent) {
-  if (!props.active || switchPlanDialog.value?.open) return
+  if (!props.active || switchPlanOpen.value) return
   if (event.key === 'Escape') {
     if (clipContextMenu.value) {
       event.preventDefault()
@@ -1384,20 +1385,20 @@ onUnmounted(()=>{
 </script>
 <template><template v-if="routeProjectId && activeAsset?.id===routeProjectId">
         <div class="workspace-project-bar">
-          <button type="button" class="btn btn-sm border border-base-300 bg-base-100 text-base-content hover:bg-base-200 font-medium" :disabled="busy" @click="workspace.goProjects()"><LiveIcon name="sidebar-collapse" />返回视频项目</button>
+          <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="busy" @click="workspace.goProjects()"><LiveIcon name="sidebar-collapse" />返回视频项目</button>
           <div class="workspace-project-name"><LiveIcon name="video" /><strong :title="activeAsset.name">{{ activeAsset.name }}</strong><small>{{ duration(activeAsset.duration_us) }} · {{ activeAsset.width }} × {{ activeAsset.height }}</small></div>
-          <button type="button" class="btn btn-sm btn-soft btn-primary border border-primary/25 font-medium" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo"><LiveIcon name="plus" />{{ pendingImportId?'正在导入…':'新建视频项目' }}</button>
+          <button type="button" class="ui-btn ui-btn-soft ui-btn-sm" :disabled="busy||!connected||Boolean(pendingImportId)" @click="chooseNewVideo"><LiveIcon name="plus" />{{ pendingImportId?'正在导入…':'新建视频项目' }}</button>
         </div>
         <div ref="roughcutGridRef" class="roughcut-grid" :style="roughcutGridStyle">
           <div class="workspace-pane">
-          <section ref="stagePanelRef" class="panel roughcut-stage-panel">
+          <section ref="stagePanelRef" class="ui-panel roughcut-stage-panel flex-1 min-w-0 min-h-0 p-3.5">
             <div class="stage-header">
-              <div class="join" role="tablist" aria-label="预览画面切换">
+              <div class="ui-btn-group" role="tablist" aria-label="预览画面切换">
                 <button
                   type="button"
                   role="tab"
-                  class="btn btn-xs join-item"
-                  :class="activeStageTab === 'joined' ? 'btn-primary' : 'btn-ghost'"
+                  class="ui-btn ui-btn-xs"
+                  :class="activeStageTab === 'joined' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                   :aria-selected="activeStageTab === 'joined'"
                   @click="setStageTab('joined')"
                 >
@@ -1406,8 +1407,8 @@ onUnmounted(()=>{
                 <button
                   type="button"
                   role="tab"
-                  class="btn btn-xs join-item"
-                  :class="activeStageTab === 'source' ? 'btn-primary' : 'btn-ghost'"
+                  class="ui-btn ui-btn-xs"
+                  :class="activeStageTab === 'source' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                   :aria-selected="activeStageTab === 'source'"
                   @click="setStageTab('source')"
                 >原素材</button>
@@ -1459,14 +1460,14 @@ onUnmounted(()=>{
               <summary>粗剪方案 · {{ numberedPlans.length }}</summary>
               <div class="saved-plan-list">
                 <div v-for="{ plan, number } in numberedPlans" :key="plan.id" class="saved-plan-row">
-                  <button class="secondary saved-plan" :class="{ 'saved-plan-selected': plan.id === selectedPlan?.id }"
+                  <button class="ui-btn ui-btn-secondary ui-btn-sm justify-start saved-plan" :class="{ 'saved-plan-selected': plan.id === selectedPlan?.id }"
                     :title="`方案 ${number}${plan.prompt_name ? ` · ${plan.prompt_name}` : ''} · ${seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0))} 秒 · 修订 ${plan.revision}`"
                     :aria-pressed="plan.id === selectedPlan?.id" :disabled="busy" @click="selectPlan(plan)">
                     方案 {{ number }}<template v-if="plan.prompt_name"> · {{ plan.prompt_name }}</template> · {{ seconds(plan.clips.reduce((sum, clip) => sum + clip.source_end_us - clip.source_start_us, 0)) }} 秒 · 修订 {{ plan.revision }}
                   </button>
                   <ConfirmPopover :title="planDeleteTitle(plan, number)" :message="planDeleteMessage(plan)"
                     :confirm-action="() => deletePlan(plan.id)" :disabled="busy" v-slot="{ open, expanded, popoverId }">
-                    <button class="danger-button saved-plan-delete" :aria-label="`删除方案 ${number}`" title="删除方案"
+                    <button class="ui-btn ui-btn-ghost-danger ui-btn-sm saved-plan-delete" :aria-label="`删除方案 ${number}`" title="删除方案"
                       :disabled="busy" :aria-expanded="expanded" :aria-controls="popoverId" aria-haspopup="dialog" @click="open">删除</button>
                   </ConfirmPopover>
                 </div>
@@ -1476,7 +1477,7 @@ onUnmounted(()=>{
           </div>
           <div class="workspace-pane">
           <div class="roughcut-work-columns">
-            <section ref="controlsPanelRef" class="panel roughcut-controls" :class="{ 'is-task-resizing': taskListResizing }">
+            <section ref="controlsPanelRef" class="ui-panel roughcut-controls min-w-0 min-h-0 p-3.5" :class="{ 'is-task-resizing': taskListResizing }">
               <div class="roughcut-config-top">
                 <div class="panel-title"><h2 class="editor-title"><span class="editor-emblem"><LiveIcon name="bag" /></span>商品资料与要求</h2></div>
                 <form id="roughcut-analysis-form" class="hidden" autocomplete="off" novalidate
@@ -1506,8 +1507,8 @@ onUnmounted(()=>{
                         title="点击调整成片目标时长"
                         @click="toggleParamPopover('target')"
                       >
-                        <span class="param-chip-label">目标</span>
-                        <strong class="tabular-nums">约 {{ targetSeconds }} 秒</strong>
+                        <LiveIcon name="clock" />
+                        <strong class="tabular-nums">约 {{ targetSeconds }}s</strong>
                         <span class="param-chip-caret" aria-hidden="true">▾</span>
                       </button>
                       <button
@@ -1522,7 +1523,7 @@ onUnmounted(()=>{
                         @click="toggleParamPopover('tolerance')"
                       >
                         <span class="param-chip-label">偏差</span>
-                        <strong class="tabular-nums">± {{ toleranceSeconds }} 秒</strong>
+                        <strong class="tabular-nums">±{{ toleranceSeconds }}s</strong>
                         <span class="param-chip-caret" aria-hidden="true">▾</span>
                       </button>
                       <button
@@ -1579,96 +1580,96 @@ onUnmounted(()=>{
                 >
                   <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'target' }">
                     <div class="flex items-center justify-between gap-2">
-                      <label for="target-duration" class="m-0! text-xs font-semibold text-base-content">目标时长</label>
-                      <output for="target-duration" class="text-xs font-semibold tabular-nums text-primary">约 {{ targetSeconds }} 秒</output>
+                      <label for="target-duration" class="m-0! text-xs font-semibold text-[var(--text)]">目标时长</label>
+                      <output for="target-duration" class="text-xs font-semibold tabular-nums text-[var(--accent-ink)]">约 {{ targetSeconds }} 秒</output>
                     </div>
                     <div class="mt-2 flex flex-wrap gap-1">
                       <button v-for="sec in TARGET_PRESETS" :key="sec" type="button"
-                        class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
-                        :class="targetSeconds === sec ? 'btn-primary' : 'btn-ghost'"
+                        class="ui-btn ui-btn-xs"
+                        :class="targetSeconds === sec ? 'ui-btn-primary' : 'ui-btn-ghost'"
                         :disabled="busy || analyzingAsset"
                         @click="targetSeconds = sec">{{ sec }}s</button>
                     </div>
-                    <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
-                    <p class="mt-2 mb-0 text-[11px] leading-relaxed text-base-content/65">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；素材不足可更短。</p>
+                    <input id="target-duration" form="roughcut-analysis-form" v-model.number="targetSeconds" class="ui-range ui-range-xs mt-2.5 w-full min-w-0" type="range" min="15" max="120" step="15" :disabled="busy||analyzingAsset" :aria-valuetext="'目标时长约 ' + targetSeconds + ' 秒'" />
+                    <p class="mt-2 mb-0 text-[11px] leading-relaxed text-[var(--text-muted)]">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；素材不足可更短。</p>
                   </div>
                   <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'tolerance' }">
                     <div class="flex items-center justify-between gap-2">
-                      <label for="duration-tolerance" class="m-0! text-xs font-semibold text-base-content">允许偏差</label>
-                      <output for="duration-tolerance" class="text-xs font-semibold tabular-nums text-primary">± {{ toleranceSeconds }} 秒</output>
+                      <label for="duration-tolerance" class="m-0! text-xs font-semibold text-[var(--text)]">允许偏差</label>
+                      <output for="duration-tolerance" class="text-xs font-semibold tabular-nums text-[var(--accent-ink)]">± {{ toleranceSeconds }} 秒</output>
                     </div>
                     <div class="mt-2 flex flex-wrap gap-1">
                       <button v-for="sec in TOLERANCE_PRESETS" :key="sec" type="button"
-                        class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
-                        :class="toleranceSeconds === sec ? 'btn-primary' : 'btn-ghost'"
+                        class="ui-btn ui-btn-xs"
+                        :class="toleranceSeconds === sec ? 'ui-btn-primary' : 'ui-btn-ghost'"
                         :disabled="busy || analyzingAsset"
                         @click="toleranceSeconds = sec">±{{ sec }}s</button>
                     </div>
-                    <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
-                    <p id="duration-tolerance-hint" class="mt-2 mb-0 text-[11px] leading-relaxed text-base-content/65">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
+                    <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="ui-range ui-range-xs mt-2.5 w-full min-w-0" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
+                    <p id="duration-tolerance-hint" class="mt-2 mb-0 text-[11px] leading-relaxed text-[var(--text-muted)]">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
                   </div>
                   <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'filler' }">
-                    <label class="m-0! flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-base-content">
+                    <label class="m-0! flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-[var(--text)]">
                       <span>过滤短语气词</span>
-                      <input form="roughcut-analysis-form" v-model="filterShortFillers" class="toggle toggle-xs toggle-primary" type="checkbox" :disabled="busy||analyzingAsset" />
+                      <input form="roughcut-analysis-form" v-model="filterShortFillers" class="ui-toggle ui-toggle-xs" type="checkbox" :disabled="busy||analyzingAsset" />
                     </label>
-                    <p class="mt-1.5 mb-0 text-[11px] leading-relaxed text-base-content/65">开启后从模型输入省略纯语气词短句（如“嗯”“啊”），保留完整原声与转写。</p>
+                    <p class="mt-1.5 mb-0 text-[11px] leading-relaxed text-[var(--text-muted)]">开启后从模型输入省略纯语气词短句（如“嗯”“啊”），保留完整原声与转写。</p>
                     <div v-if="filterShortFillers" class="mt-2.5 flex items-center gap-2 text-xs">
                       <label class="m-0! flex items-center gap-1">
                         <span>少于</span>
-                        <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="input input-xs w-12 px-1! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
+                        <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="ui-input ui-input-sm h-6 w-12 px-1 text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
                         <span>字</span>
                       </label>
                       <label class="m-0! flex items-center gap-1">
                         <span>且短于</span>
-                        <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="input input-xs w-12 px-1! py-0! text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
+                        <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="ui-input ui-input-sm h-6 w-12 px-1 text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
                         <span>秒</span>
                       </label>
                     </div>
                   </div>
                 </div>
-                <button type="submit" form="roughcut-analysis-form" class="primary full mt-2.5" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset"><LiveIcon name="sparkles" />{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
+                <button type="submit" form="roughcut-analysis-form" class="ui-btn ui-btn-primary ui-btn-md mt-2.5 w-full" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset"><LiveIcon name="sparkles" />{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>
               </div>
 
               <div class="roughcut-asr-pane">
                 <div class="roughcut-asr-header">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <h3 class="field-section-title m-0">全量 ASR 对话</h3>
-                    <span v-if="transcript?.ready" class="text-[11px] text-base-content/60 tabular-nums">
+                    <span v-if="transcript?.ready" class="text-[11px] text-[var(--text-muted)] tabular-nums">
                       {{ transcript.sentences.length }} 句<template v-if="selectedPlan"> · 已选 {{ selectedTranscriptCount }}</template>
                     </span>
                   </div>
                   <div class="flex items-center gap-1">
-                    <div v-if="transcript?.ready && transcriptVisible && selectedPlan" class="join" role="group" aria-label="口播筛选">
-                      <button type="button" class="btn btn-xs join-item h-5 min-h-0 px-1.5 text-[11px]!"
-                        :class="transcriptFilter === 'all' ? 'btn-primary' : 'btn-ghost'"
+                    <div v-if="transcript?.ready && transcriptVisible && selectedPlan" class="ui-btn-group" role="group" aria-label="口播筛选">
+                      <button type="button" class="ui-btn ui-btn-xs"
+                        :class="transcriptFilter === 'all' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                         @click="transcriptFilter = 'all'">全部</button>
-                      <button type="button" class="btn btn-xs join-item h-5 min-h-0 px-1.5 text-[11px]!"
-                        :class="transcriptFilter === 'unselected' ? 'btn-primary' : 'btn-ghost'"
+                      <button type="button" class="ui-btn ui-btn-xs"
+                        :class="transcriptFilter === 'unselected' ? 'ui-btn-primary' : 'ui-btn-secondary'"
                         @click="transcriptFilter = 'unselected'">未入选</button>
                     </div>
-                    <button v-if="latestAnalysis" type="button" class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]! font-normal!" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible ? '收起' : '展开' }}</button>
+                    <button v-if="latestAnalysis" type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="busy" :aria-expanded="transcriptVisible" @click="toggleTranscript">{{ transcriptVisible ? '收起' : '展开' }}</button>
                   </div>
                 </div>
                 <div v-if="!latestAnalysis" class="roughcut-asr-empty">
-                  <p class="m-0 text-xs text-base-content/60 leading-relaxed">每 2 分钟分段识别语音，完成分析后将在此展示全量口播，支持点击时间试听或一键补入片段。</p>
+                  <p class="m-0 text-xs text-[var(--text-muted)] leading-relaxed">每 2 分钟分段识别语音，完成分析后将在此展示全量口播，支持点击时间试听或一键补入片段。</p>
                 </div>
                 <div v-else-if="!transcriptVisible && analyzingAsset && !transcript?.ready" class="roughcut-asr-empty">
-                  <p class="m-0 text-xs text-base-content/60 leading-relaxed">正在分段识别语音，完成后将自动展示全量口播…</p>
+                  <p class="m-0 text-xs text-[var(--text-muted)] leading-relaxed">正在分段识别语音，完成后将自动展示全量口播…</p>
                 </div>
                 <div v-else-if="transcriptVisible" ref="asrScrollRef" class="roughcut-asr-scroll" style="overflow-anchor: none" @scroll.passive="onAsrScroll">
-                  <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">正在加载全量转写…</p>
-                  <p v-else-if="!transcript?.ready" class="m-0 py-4 text-center text-xs text-base-content/60">全量转写尚未完成，请稍后再次查看。</p>
-                  <p v-else-if="!filteredTranscriptRows.length" class="m-0 py-4 text-center text-xs text-base-content/60">当前筛选下没有口播句子。</p>
+                  <p v-if="transcriptLoading && !transcript?.ready" class="m-0 py-4 text-center text-xs text-[var(--text-muted)]">正在加载全量转写…</p>
+                  <p v-else-if="!transcript?.ready" class="m-0 py-4 text-center text-xs text-[var(--text-muted)]">全量转写尚未完成，请稍后再次查看。</p>
+                  <p v-else-if="!filteredTranscriptRows.length" class="m-0 py-4 text-center text-xs text-[var(--text-muted)]">当前筛选下没有口播句子。</p>
                   <div v-else class="flex flex-col" :style="asrWindow.style">
                     <div
                       v-for="{ line, index, selected } in asrWindow.items"
                       :key="index"
-                      class="roughcut-asr-item rounded-field border border-base-300 px-2.5 py-1.5 transition-colors"
+                      class="roughcut-asr-item rounded-[9px] border border-[var(--app-border)] px-2.5 py-1.5 transition-colors"
                       :class="[
                         selected
                           ? 'is-selected'
-                          : 'bg-base-100/80 hover:bg-base-200/60',
+                          : 'bg-[var(--color-base-100)]/80 hover:bg-[var(--surface-soft)]',
                         {
                           'is-linked-active': isSentenceLinkedActive(line),
                           'is-linked-pulse': asrLocatePulse && isSentenceLinkedActive(line),
@@ -1682,7 +1683,7 @@ onUnmounted(()=>{
                       <div class="flex flex-wrap items-center justify-between gap-1.5">
                         <button
                           type="button"
-                          class="btn btn-ghost btn-xs h-auto min-h-0 px-1 py-0.5 inline-flex items-center gap-1.5 font-semibold tabular-nums text-base-content asr-play-btn"
+                          class="ui-btn ui-btn-ghost ui-btn-xs px-1 font-semibold tabular-nums asr-play-btn"
                           :disabled="busy || !activeAsset"
                           title="切至原素材播放器试听该句"
                           @click="playTranscriptSentence(line)"
@@ -1690,17 +1691,17 @@ onUnmounted(()=>{
                           <svg class="asr-play-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                           <span>{{ seconds(line.start_us) }}～{{ seconds(line.end_us) }} 秒</span>
                         </button>
-                        <span v-if="selected" class="badge badge-soft badge-primary badge-xs">已入选</span>
+                        <span v-if="selected" class="ui-badge ui-badge-success ui-badge-xs">已入选</span>
                         <button
                           v-else-if="selectedPlan"
                           type="button"
-                          class="btn btn-soft btn-primary btn-xs h-5 min-h-0 px-1.5 text-[11px]!"
+                          class="ui-btn ui-btn-soft ui-btn-xs"
                           :disabled="busy"
                           title="追加到入选片段末尾，或按住整条拖入指定位置"
                           @click="addTranscriptSentence(line)"
                         >+ 加入片段</button>
                       </div>
-                      <div class="asr-text mt-0.5 text-base-content/90 break-words">{{ line.text }}</div>
+                      <div class="asr-text mt-0.5 text-[var(--text)] break-words">{{ line.text }}</div>
                     </div>
                   </div>
                 </div>
@@ -1731,11 +1732,11 @@ onUnmounted(()=>{
                     :class="{ 'is-finished': ['succeeded', 'cancelled'].includes(job.state) }">
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <small>{{ kindLabels[job.kind] || job.kind }}</small>
-                      <span class="badge badge-soft badge-xs roughcut-job-status" :class="jobStateBadgeClass(job.state)">
+                      <span class="ui-badge ui-badge-xs roughcut-job-status" :class="`ui-badge-${jobStateTone(job.state)}`">
                         {{ stateLabels[job.state] || job.state }}
                       </span>
                     </div>
-                    <progress v-if="!['succeeded', 'cancelled'].includes(job.state)" class="progress progress-primary roughcut-job-progress"
+                    <progress v-if="!['succeeded', 'cancelled'].includes(job.state)" class="ui-progress mt-2 roughcut-job-progress"
                       :value="job.progress" max="1" :aria-label="`${kindLabels[job.kind] || job.kind}进度`" />
                     <div v-if="job.kind === 'jianying' && job.result?.draft_path" class="jianying-job-path">
                       <strong>剪映草稿目录</strong>
@@ -1746,15 +1747,15 @@ onUnmounted(()=>{
                       <JobErrorDetails :key="`${job.id}-${job.attempts}`" :job-id="job.id" />
                       <p class="error-text">{{ job.error }}</p>
                     </div>
-                    <button v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')" class="secondary"
+                    <button v-if="job.state === 'failed' && job.error?.includes('请求结果不确定')" class="ui-btn ui-btn-secondary ui-btn-sm mt-2"
                       title="确认已核查云端请求记录后，解除防重复提交保护" @click="controlJob(job, 'acknowledge_asr_uncertain')">已核查云端，重试</button>
-                    <button v-else-if="job.state === 'failed'" class="secondary" @click="controlJob(job, 'retry')">重试任务</button>
+                    <button v-else-if="job.state === 'failed'" class="ui-btn ui-btn-secondary ui-btn-sm mt-2" @click="controlJob(job, 'retry')">重试任务</button>
                   </div>
                 </div>
               </section>
             </section>
 
-            <section class="panel roughcut-editor-panel">
+            <section class="ui-panel roughcut-editor-panel min-w-0 min-h-0 p-3.5">
               <div class="roughcut-editor">
                 <div class="clip-list-heading">
                   <h3 class="editor-title"><span class="editor-emblem"><LiveIcon name="layers" /></span>入选片段 <span class="editor-count" v-if="selectedPlan">{{ selectedPlan.clips.length }} 段 · {{ seconds(selectedPlanDurationUs) }} 秒</span></h3>
@@ -1762,7 +1763,7 @@ onUnmounted(()=>{
                     <button
                       v-if="canUndoClips"
                       type="button"
-                      class="btn btn-soft btn-primary btn-xs h-6 min-h-0 px-2 gap-1 text-xs font-medium"
+                      class="ui-btn ui-btn-soft ui-btn-xs"
                       :disabled="busy"
                       title="撤回上一步片段调整 (Ctrl+Z)"
                       @click="undoClipEdit"
@@ -1830,10 +1831,10 @@ onUnmounted(()=>{
                       {{ planDirty ? '有未保存的调整，保存后会重新生成预览；支持 Ctrl+Z 撤回或恢复已保存版本。' : '单击片段播放画面，拖动调整顺序，右键删除，或从左侧全量 ASR 拖入未选句子。' }}
                     </p>
                     <div class="roughcut-save-actions">
-                      <button v-if="planDirty" type="button" class="secondary" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button>
-                      <button class="secondary" :disabled="busy||!planDirty||!selectedPlan.clips.length" :title="planDirty ? undefined : '当前片段暂无修改'" @click="savePlan">保存并重新预览</button>
-                      <button class="secondary" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button>
-                      <button class="primary" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog"><LiveIcon name="image" />生成带封面剪映草稿</button>
+                      <button v-if="planDirty" type="button" class="ui-btn ui-btn-secondary ui-btn-md" :disabled="busy" title="放弃未保存的片段调整，恢复到上次保存的版本（不会重新生成预览）" @click="restorePlan">恢复已保存</button>
+                      <button class="ui-btn ui-btn-secondary ui-btn-md" :disabled="busy||!planDirty||!selectedPlan.clips.length" :title="planDirty ? undefined : '当前片段暂无修改'" @click="savePlan">保存并重新预览</button>
+                      <button class="ui-btn ui-btn-secondary ui-btn-md" :disabled="busy||planDirty||!selectedPlan.clips.length" @click="createJianyingDraft(selectedPlan)">生成剪映草稿</button>
+                      <button class="ui-btn ui-btn-primary ui-btn-md basis-full" :disabled="busy||planDirty||!selectedPlan.clips.length||!connected" @click="openCoverDraftDialog"><LiveIcon name="image" />生成带封面剪映草稿</button>
                     </div>
                   </div>
                 </template>
@@ -1844,7 +1845,7 @@ onUnmounted(()=>{
           </div>
         </div>
       </template>
-<section v-else-if="!routeProjectId" class="panel project-empty-state min-h-80">
+<section v-else-if="!routeProjectId" class="ui-panel project-empty-state min-h-80">
   <span class="workspace-empty-icon" aria-hidden="true">
     <LiveIcon name="video" />
   </span>
@@ -1853,13 +1854,13 @@ onUnmounted(()=>{
   <div class="project-empty-actions">
     <button
       type="button"
-      class="btn btn-primary"
+      class="ui-btn ui-btn-primary ui-btn-md"
       :disabled="busy || !connected || Boolean(pendingImportId)"
       @click="chooseNewVideo"
     >
       <LiveIcon name="plus" />{{ pendingImportId ? '正在导入…' : '新建视频项目' }}
     </button>
-    <button type="button" class="btn" :disabled="busy" @click="workspace.go('live-monitoring')">
+    <button type="button" class="ui-btn ui-btn-secondary ui-btn-md" :disabled="busy" @click="workspace.go('live-monitoring')">
       <LiveIcon name="radio" />前往直播监控
     </button>
   </div>
@@ -1867,100 +1868,120 @@ onUnmounted(()=>{
     视频正在导入，完成后会自动进入智能粗剪。
   </p>
 </section>
-<section v-else class="panel empty">项目暂未加载，请刷新状态或返回视频项目。<button class="secondary" @click="workspace.goProjects()">返回视频项目</button></section>
+<section v-else class="ui-panel empty">项目暂未加载，请刷新状态或返回视频项目。<button class="ui-btn ui-btn-secondary ui-btn-md mt-3" @click="workspace.goProjects()">返回视频项目</button></section>
 
-<dialog ref="switchPlanDialog" class="modal" aria-labelledby="switch-plan-title" aria-describedby="switch-plan-description" @cancel.prevent="cancelPlanSwitch">
-  <div class="modal-box max-w-md">
-    <h2 id="switch-plan-title" class="dialog-title is-danger"><LiveIcon name="alert" />切换粗剪方案？</h2>
-    <p id="switch-plan-description" class="dialog-description">当前方案有未保存的片段调整，切换后将丢失这些调整。</p>
-    <div class="modal-action">
-      <button type="button" class="btn" autofocus @click="cancelPlanSwitch">取消</button>
-      <button type="button" class="btn btn-error" :disabled="busy" @click="confirmPlanSwitch">放弃调整并切换</button>
+<AppModal
+  :open="switchPlanOpen"
+  title="切换粗剪方案？"
+  description="当前方案有未保存的片段调整，切换后将丢失这些调整。"
+  size="sm"
+  danger
+  flush-body
+  :closable="!busy"
+  aria-labelledby="switch-plan-title"
+  @close="cancelPlanSwitch"
+>
+  <template #icon><LiveIcon name="alert" /></template>
+  <template #footer>
+    <button type="button" class="ui-btn ui-btn-secondary ui-btn-md" autofocus @click="cancelPlanSwitch">取消</button>
+    <button type="button" class="ui-btn ui-btn-danger ui-btn-md" :disabled="busy" @click="confirmPlanSwitch">放弃调整并切换</button>
+  </template>
+</AppModal>
+
+<AppModal
+  :open="coverDialogOpen"
+  title="生成带封面剪映草稿"
+  size="lg"
+  :closable="!coverBusy"
+  aria-labelledby="cover-dialog-title"
+  box-class="cover-dialog-box"
+  @close="closeCoverDraftDialog"
+>
+  <template #icon><LiveIcon name="image" /></template>
+  <form class="cover-image-search" autocomplete="off" @submit.prevent="loadCoverImages(true)">
+    <label for="cover-image-keyword" class="sr-only">用于获取图片的商品标题</label>
+    <input id="cover-image-keyword" v-model="coverImageKeyword" class="ui-input ui-input-sm w-full"
+      type="text" maxlength="200" placeholder="输入商品标题" :disabled="loadingCoverImages" />
+    <button type="submit" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="!coverImageKeyword.trim()||loadingCoverImages||coverBusy">
+      <span v-if="loadingCoverImages" class="ui-spinner ui-spinner-xs text-current" aria-hidden="true"></span>获取图片
+    </button>
+    <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" :disabled="uploadingCoverImage||loadingUploadedImages||coverBusy||Boolean(deletingCoverImage)"
+      @click="coverUploadInput?.click()">
+      <span v-if="uploadingCoverImage" class="ui-spinner ui-spinner-xs text-current" aria-hidden="true"></span>上传图片
+    </button>
+    <input ref="coverUploadInput" type="file" hidden
+      accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" @change="uploadCoverImage" />
+  </form>
+  <p v-if="matchedProductTitle" class="hint">匹配商品：{{ matchedProductTitle }}</p>
+  <h4 class="cover-dialog-image-heading">商品参考图</h4>
+  <div v-if="!coverReferences.length&&(loadingCoverImages||loadingUploadedImages)" class="cover-dialog-images" aria-label="商品参考图加载中" aria-busy="true">
+    <div class="cover-reference-skeleton"><div class="h-full w-full animate-pulse bg-[var(--surface-secondary)]"></div></div>
+  </div>
+  <div v-else-if="coverReferences.length" class="cover-dialog-images" role="group" aria-label="选择商品参考图">
+    <div v-for="image in coverReferences" :key="image.id" class="cover-reference-item">
+      <button type="button" class="cover-reference" :class="{'is-selected':selectedReferenceId===image.id}" :aria-pressed="selectedReferenceId===image.id" :disabled="productImageStates[image.id]==='error'" @click="selectedReferenceId=image.id">
+        <div v-if="productImageStates[image.id]!=='loaded'" class="cover-reference-skeleton" :class="{'has-error':productImageStates[image.id]==='error'}" aria-hidden="true">
+          <span v-if="productImageStates[image.id]==='error'">图片暂不可用</span>
+          <div v-else class="h-full w-full animate-pulse bg-[var(--surface-secondary)]"></div>
+        </div>
+        <img :src="image.url" :alt="image.uploaded?'本地参考图':'平台商品参考图'" :loading="selectedReferenceId===image.id?'eager':'lazy'" :class="{'is-loaded':productImageStates[image.id]==='loaded'}" @load="markProductImageLoaded(image.id)" @error="markProductImageFailed(image.id)" />
+        <span v-if="selectedReferenceId===image.id">已选择</span>
+      </button>
+      <button v-if="image.uploaded" type="button" class="ui-btn ui-btn-secondary ui-btn-xs ui-btn-icon rounded-full! cover-reference-delete"
+        aria-label="删除上传的参考图" title="删除上传的参考图"
+        :disabled="Boolean(deletingCoverImage)||coverBusy||uploadingCoverImage" @click="deleteCoverImage(image.id)">×</button>
     </div>
   </div>
-  <form method="dialog" class="modal-backdrop" @submit.prevent="cancelPlanSwitch"><button>取消</button></form>
-</dialog>
-<dialog ref="coverDialog" class="modal" aria-labelledby="cover-dialog-title" @cancel.prevent="closeCoverDraftDialog">
-  <div class="modal-box cover-dialog-box">
-    <h3 id="cover-dialog-title" class="dialog-title"><LiveIcon name="image" />生成带封面剪映草稿</h3>
-    <form class="cover-image-search" autocomplete="off" @submit.prevent="loadCoverImages(true)">
-      <label for="cover-image-keyword" class="sr-only">用于获取图片的商品标题</label>
-      <input id="cover-image-keyword" v-model="coverImageKeyword" class="input input-sm w-full"
-        type="text" maxlength="200" placeholder="输入商品标题" :disabled="loadingCoverImages" />
-      <button type="submit" class="btn btn-sm" :disabled="!coverImageKeyword.trim()||loadingCoverImages||coverBusy">
-        <span v-if="loadingCoverImages" class="loading loading-spinner loading-xs" aria-hidden="true"></span>获取图片
-      </button>
-      <button type="button" class="btn btn-sm" :disabled="uploadingCoverImage||loadingUploadedImages||coverBusy||Boolean(deletingCoverImage)"
-        @click="coverUploadInput?.click()">
-        <span v-if="uploadingCoverImage" class="loading loading-spinner loading-xs" aria-hidden="true"></span>上传图片
-      </button>
-      <input ref="coverUploadInput" type="file" hidden
-        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" @change="uploadCoverImage" />
-    </form>
-    <p v-if="matchedProductTitle" class="hint">匹配商品：{{ matchedProductTitle }}</p>
-    <h4 class="cover-dialog-image-heading">商品参考图</h4>
-    <div v-if="!coverReferences.length&&(loadingCoverImages||loadingUploadedImages)" class="cover-dialog-images" aria-label="商品参考图加载中" aria-busy="true">
-      <div class="cover-reference-skeleton"><div class="skeleton"></div></div>
-    </div>
-    <div v-else-if="coverReferences.length" class="cover-dialog-images" role="group" aria-label="选择商品参考图">
-      <div v-for="image in coverReferences" :key="image.id" class="cover-reference-item">
-        <button type="button" class="cover-reference" :class="{'is-selected':selectedReferenceId===image.id}" :aria-pressed="selectedReferenceId===image.id" :disabled="productImageStates[image.id]==='error'" @click="selectedReferenceId=image.id">
-          <div v-if="productImageStates[image.id]!=='loaded'" class="cover-reference-skeleton" :class="{'has-error':productImageStates[image.id]==='error'}" aria-hidden="true">
-            <span v-if="productImageStates[image.id]==='error'">图片暂不可用</span>
-            <div v-else class="skeleton"></div>
-          </div>
-          <img :src="image.url" :alt="image.uploaded?'本地参考图':'平台商品参考图'" :loading="selectedReferenceId===image.id?'eager':'lazy'" :class="{'is-loaded':productImageStates[image.id]==='loaded'}" @load="markProductImageLoaded(image.id)" @error="markProductImageFailed(image.id)" />
-          <span v-if="selectedReferenceId===image.id">已选择</span>
-        </button>
-        <button v-if="image.uploaded" type="button" class="btn btn-circle btn-xs cover-reference-delete"
-          aria-label="删除上传的参考图" title="删除上传的参考图"
-          :disabled="Boolean(deletingCoverImage)||coverBusy||uploadingCoverImage" @click="deleteCoverImage(image.id)">×</button>
+  <p v-if="platformImageError" class="hint">
+    {{ platformImageError }}
+    <button v-if="platformLoginRequired" type="button" class="ui-btn ui-btn-ghost ui-btn-xs text-[var(--accent-ink)]"
+      @click="router.push({path:'/settings',query:{cloudTab:'product-platform',platform:platformLoginRequired}})">打开平台设置</button>
+  </p>
+  <p v-else-if="!coverReferences.length&&!loadingCoverImages&&!loadingUploadedImages" class="hint">获取商品图片，或上传 PNG、JPEG、WebP 图片（最大 20 MB）。</p>
+  <div class="cover-dialog-workarea">
+    <CoverPromptPicker v-if="showCoverPrompts" v-model="coverPrompt" :disabled="Boolean(activeCoverJob)||coverBusy" />
+    <section class="cover-dialog-preview" aria-label="生成的封面预览">
+      <div class="cover-preview-heading">
+        <span class="cover-dialog-preview-label">生成封面</span>
+        <button v-if="selectedCoverJob" type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="openOriginal">查看原图</button>
       </div>
-    </div>
-    <p v-if="platformImageError" class="hint">
-      {{ platformImageError }}
-      <button v-if="platformLoginRequired" type="button" class="btn btn-link btn-xs"
-        @click="router.push({path:'/settings',query:{cloudTab:'product-platform',platform:platformLoginRequired}})">打开平台设置</button>
-    </p>
-    <p v-else-if="!coverReferences.length&&!loadingCoverImages&&!loadingUploadedImages" class="hint">获取商品图片，或上传 PNG、JPEG、WebP 图片（最大 20 MB）。</p>
-    <div class="cover-dialog-workarea">
-      <CoverPromptPicker v-if="showCoverPrompts" v-model="coverPrompt" :disabled="Boolean(activeCoverJob)||coverBusy" />
-      <section class="cover-dialog-preview" aria-label="生成的封面预览">
-        <div class="cover-preview-heading">
-          <span class="cover-dialog-preview-label">生成封面</span>
-          <button v-if="selectedCoverJob" type="button" class="btn btn-ghost btn-xs" @click="openOriginal">查看原图</button>
-        </div>
-        <div class="cover-preview-frame" :aria-busy="Boolean(activeCoverJob)||Boolean(selectedCoverJob&&coverPreviewState==='loading')">
-          <template v-if="selectedCoverJob">
-            <div v-if="coverPreviewState==='loading'" class="cover-preview-skeleton"><div class="skeleton"></div></div>
-            <div v-else-if="coverPreviewState==='error'" class="cover-preview-empty">封面预览加载失败</div>
-            <img :src="coverMediaUrl(selectedCoverJob.id)" alt="生成的 3:4 剪映草稿封面预览" :class="{'is-loaded':coverPreviewState==='loaded'}" @load="markCoverPreviewLoaded" @error="markCoverPreviewFailed" />
-          </template>
-          <div v-else-if="activeCoverJob" class="cover-preview-skeleton" aria-live="polite"><div class="skeleton"></div><span>封面生成中…</span></div>
-          <div v-else class="cover-preview-empty">生成后在此预览</div>
-        </div>
-      </section>
-    </div>
-    <p v-if="coverError" class="error-text" role="alert">{{ coverError }}</p>
-    <div class="modal-action">
-      <button type="button" class="btn" :disabled="coverBusy" @click="closeCoverDraftDialog">关闭</button>
-      <button type="button" class="btn btn-primary" :disabled="!canGenerateCover" @click="generateCover">{{ activeCoverJob?'封面生成中…':coverBusy?'正在提交…':'生成封面' }}</button>
-      <button v-if="selectedCoverJob" type="button" class="btn btn-success" :disabled="!canCreateCoveredDraft" @click="createCoveredDraft">创建带封面草稿</button>
-    </div>
+      <div class="cover-preview-frame" :aria-busy="Boolean(activeCoverJob)||Boolean(selectedCoverJob&&coverPreviewState==='loading')">
+        <template v-if="selectedCoverJob">
+          <div v-if="coverPreviewState==='loading'" class="cover-preview-skeleton"><div class="h-full w-full animate-pulse bg-[var(--surface-secondary)]"></div></div>
+          <div v-else-if="coverPreviewState==='error'" class="cover-preview-empty">封面预览加载失败</div>
+          <img :src="coverMediaUrl(selectedCoverJob.id)" alt="生成的 3:4 剪映草稿封面预览" :class="{'is-loaded':coverPreviewState==='loaded'}" @load="markCoverPreviewLoaded" @error="markCoverPreviewFailed" />
+        </template>
+        <div v-else-if="activeCoverJob" class="cover-preview-skeleton" aria-live="polite"><div class="h-full w-full animate-pulse bg-[var(--surface-secondary)]"></div><span>封面生成中…</span></div>
+        <div v-else class="cover-preview-empty">生成后在此预览</div>
+      </div>
+    </section>
   </div>
-  <form method="dialog" class="modal-backdrop" @submit.prevent="closeCoverDraftDialog"><button>关闭</button></form>
-</dialog>
-<dialog ref="originalDialog" class="modal" aria-labelledby="original-dialog-title" @cancel.prevent="closeOriginal">
-  <div class="modal-box cover-original-box">
-    <div class="cover-original-heading"><h3 id="original-dialog-title" class="dialog-title"><LiveIcon name="image" />封面原图</h3><button type="button" class="btn btn-sm" @click="closeOriginal">关闭</button></div>
-    <div class="cover-original-content" :aria-busy="originalState==='loading'">
-      <p v-if="originalState==='loading'" class="hint">原图加载中…</p>
-      <p v-else-if="originalState==='error'" class="error-text" role="alert">原图不可用，请重新生成封面。</p>
-      <img v-if="originalJobId" v-show="originalState==='loaded'" :src="originalMediaUrl(originalJobId)" alt="生图服务返回的完整原图" @load="originalState='loaded'" @error="originalState='error'" />
-    </div>
+  <p v-if="coverError" class="error-text" role="alert">{{ coverError }}</p>
+  <template #footer>
+    <button type="button" class="ui-btn ui-btn-secondary ui-btn-md" :disabled="coverBusy" @click="closeCoverDraftDialog">关闭</button>
+    <button type="button" class="ui-btn ui-btn-md" :class="selectedCoverJob ? 'ui-btn-soft' : 'ui-btn-primary'" :disabled="!canGenerateCover" @click="generateCover">{{ activeCoverJob?'封面生成中…':coverBusy?'正在提交…':'生成封面' }}</button>
+    <button v-if="selectedCoverJob" type="button" class="ui-btn ui-btn-primary ui-btn-md" :disabled="!canCreateCoveredDraft" @click="createCoveredDraft">创建带封面草稿</button>
+  </template>
+</AppModal>
+
+<AppModal
+  :open="originalDialogOpen"
+  title="封面原图"
+  size="xl"
+  aria-labelledby="original-dialog-title"
+  box-class="cover-original-box"
+  @close="closeOriginal"
+>
+  <template #icon><LiveIcon name="image" /></template>
+  <div class="cover-original-content" :aria-busy="originalState==='loading'">
+    <p v-if="originalState==='loading'" class="hint">原图加载中…</p>
+    <p v-else-if="originalState==='error'" class="error-text" role="alert">原图不可用，请重新生成封面。</p>
+    <img v-if="originalJobId" v-show="originalState==='loaded'" :src="originalMediaUrl(originalJobId)" alt="生图服务返回的完整原图" @load="originalState='loaded'" @error="originalState='error'" />
   </div>
-  <form method="dialog" class="modal-backdrop" @submit.prevent="closeOriginal"><button>关闭</button></form>
-</dialog>
+  <template #footer>
+    <button type="button" class="ui-btn ui-btn-secondary ui-btn-md" @click="closeOriginal">关闭</button>
+  </template>
+</AppModal>
 <Teleport to="body">
   <div
     v-if="activeDrag && dragGhostStyle"

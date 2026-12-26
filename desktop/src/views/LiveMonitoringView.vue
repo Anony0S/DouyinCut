@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSessionStore } from "../stores/session";
@@ -16,6 +16,8 @@ import {
   type LiveSplitResult,
 } from "../services/liveMonitoring";
 import LiveIcon from "../components/live/LiveIcon.vue";
+import AppButton from "../components/ui/AppButton.vue";
+import AppModal from "../components/ui/AppModal.vue";
 import LiveRoomList from "../components/live/LiveRoomList.vue";
 import LiveRoomPlatform from "../components/live/LiveRoomPlatform.vue";
 import LiveSessionAvailability from "../components/live/LiveSessionAvailability.vue";
@@ -25,7 +27,8 @@ import { readRoomOrder, sortRooms } from "../components/live/roomOrder";
 import LiveSessionPanel from "../components/live/LiveSessionPanel.vue";
 import LiveRecordingTimeline from "../components/live/LiveRecordingTimeline.vue";
 import LiveProductTimeline from "../components/live/LiveProductTimeline.vue";
-import { formatOffset } from "../components/live/presentation";
+import { formatOffset, isRecording, liveness, monitorNeedsAttention } from "../components/live/presentation";
+import { matchesMainWindowSize } from "../window-preferences";
 import "../styles/live-monitoring.css";
 
 const session = useSessionStore(),
@@ -52,13 +55,177 @@ let chooseRoomDefault = false;
 let pendingRecordingMonitorId = "";
 // A clicked timeline session is applied by the next refresh, which reads its detail.
 let requestedSessionId = "";
-const urlInput = ref<HTMLInputElement>(),
-  createDialog = ref<HTMLDialogElement>();
+const urlInput = ref<HTMLInputElement>();
 let timer: ReturnType<typeof setInterval> | undefined;
 const currentTime = ref(Date.now() / 1000);
 const selectedDate = ref("");
 const recordingDatesVersion = ref(0);
 const recordingWindow = ref(dateWindow("", currentTime.value));
+const ROOM_COMPACT_BREAKPOINT = 1480;
+function currentViewportWidth() {
+  return typeof window !== "undefined" && typeof window.innerWidth === "number" ? window.innerWidth : 0;
+}
+function currentViewportHeight() {
+  return typeof window !== "undefined" && typeof window.innerHeight === "number" ? window.innerHeight : 0;
+}
+function isRoomViewportUnavailable() {
+  return (typeof document !== "undefined" && document.hidden) || !currentViewportWidth() || !currentViewportHeight();
+}
+const initialRoomWidth = currentViewportWidth();
+const narrowRoomViewport = ref(initialRoomWidth > 0 && initialRoomWidth <= ROOM_COMPACT_BREAKPOINT);
+const roomListManualCollapsed = ref<boolean | null>(null);
+const roomDrawerOpen = ref(false);
+const roomAnimating = ref(false);
+const roomSlotRef = ref<HTMLElement | null>(null);
+let restoringRoomViewport = isRoomViewportUnavailable();
+let roomViewportSuspended = false;
+let roomStableWidth = initialRoomWidth;
+let roomRestoreWidth: number | undefined;
+let roomLastNarrow = narrowRoomViewport.value;
+let roomViewportTimer: ReturnType<typeof setTimeout> | undefined;
+let roomAnimateTimer: ReturnType<typeof setTimeout> | undefined;
+let roomViewportRevision = 0;
+
+function triggerRoomAnimation() {
+  if (roomAnimateTimer !== undefined) clearTimeout(roomAnimateTimer);
+  roomAnimating.value = true;
+  roomAnimateTimer = setTimeout(() => {
+    roomAnimateTimer = undefined;
+    roomAnimating.value = false;
+  }, 280);
+}
+function stopRoomAnimation() {
+  if (roomAnimateTimer !== undefined) clearTimeout(roomAnimateTimer);
+  roomAnimateTimer = undefined;
+  roomAnimating.value = false;
+}
+
+const roomListCollapsed = computed(() =>
+  monitors.value.length > 0 && (narrowRoomViewport.value || roomListManualCollapsed.value === true),
+);
+const roomOverlayExpanded = computed(() => narrowRoomViewport.value && roomDrawerOpen.value);
+const roomPanelVisible = computed(() => !roomListCollapsed.value || roomOverlayExpanded.value);
+const roomRailVisible = computed(() => monitors.value.length > 0 && !roomPanelVisible.value);
+const orderedMonitors = computed(() => sortRooms(monitors.value, readRoomOrder()));
+
+function cancelRoomViewportCheck() {
+  roomViewportRevision++;
+  if (roomViewportTimer !== undefined) clearTimeout(roomViewportTimer);
+  roomViewportTimer = undefined;
+}
+function freezeRoomViewport() {
+  if (!restoringRoomViewport && roomStableWidth > 0) roomRestoreWidth = roomStableWidth;
+  restoringRoomViewport = true;
+  stopRoomAnimation();
+}
+function suspendRoomViewport() {
+  cancelRoomViewportCheck();
+  roomViewportSuspended = true;
+  freezeRoomViewport();
+}
+function resumeRoomViewport() {
+  roomViewportSuspended = false;
+  checkRoomViewport();
+}
+function checkRoomViewport() {
+  cancelRoomViewportCheck();
+  if (roomViewportSuspended) return;
+  if (isRoomViewportUnavailable()) {
+    freezeRoomViewport();
+    return;
+  }
+  const width = currentViewportWidth();
+  const nextNarrow = width <= ROOM_COMPACT_BREAKPOINT;
+  if (!restoringRoomViewport && nextNarrow === roomLastNarrow) {
+    roomStableWidth = width;
+    return;
+  }
+  const revision = roomViewportRevision;
+  roomViewportTimer = setTimeout(async () => {
+    roomViewportTimer = undefined;
+    if (isRoomViewportUnavailable()) return;
+    const matchesWindow = await matchesMainWindowSize();
+    if (revision !== roomViewportRevision || isRoomViewportUnavailable()) return;
+    if (!matchesWindow) {
+      freezeRoomViewport();
+      return;
+    }
+    const settledWidth = currentViewportWidth();
+    const settledNarrow = settledWidth <= ROOM_COMPACT_BREAKPOINT;
+    const resuming = roomRestoreWidth !== undefined && (restoringRoomViewport || settledWidth === roomRestoreWidth);
+    if (!resuming && settledNarrow !== roomLastNarrow) {
+      stopRoomAnimation();
+      narrowRoomViewport.value = settledNarrow;
+      roomDrawerOpen.value = false;
+      roomListManualCollapsed.value = null;
+    }
+    roomLastNarrow = settledNarrow;
+    roomStableWidth = settledWidth;
+    if (!resuming || roomStableWidth === roomRestoreWidth) roomRestoreWidth = undefined;
+    restoringRoomViewport = false;
+  }, 100);
+}
+function onRoomWindowResize() {
+  if (restoringRoomViewport || isRoomViewportUnavailable()) {
+    checkRoomViewport();
+    return;
+  }
+  const width = currentViewportWidth();
+  const nextNarrow = width <= ROOM_COMPACT_BREAKPOINT;
+  if (nextNarrow !== roomLastNarrow) checkRoomViewport();
+  else roomStableWidth = width;
+}
+function openRoomList() {
+  cancelRoomViewportCheck();
+  restoringRoomViewport = false;
+  roomRestoreWidth = undefined;
+  triggerRoomAnimation();
+  if (narrowRoomViewport.value) {
+    roomDrawerOpen.value = !roomDrawerOpen.value;
+  } else {
+    roomListManualCollapsed.value = false;
+  }
+}
+function collapseRoomList() {
+  cancelRoomViewportCheck();
+  restoringRoomViewport = false;
+  roomRestoreWidth = undefined;
+  triggerRoomAnimation();
+  if (narrowRoomViewport.value) {
+    roomDrawerOpen.value = false;
+  } else {
+    roomListManualCollapsed.value = true;
+  }
+}
+function onRoomDrawerKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && roomDrawerOpen.value) {
+    event.preventDefault();
+    triggerRoomAnimation();
+    roomDrawerOpen.value = false;
+  }
+}
+function onRoomOutsidePointerdown(event: PointerEvent) {
+  if (!roomDrawerOpen.value) return;
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (roomSlotRef.value?.contains(target)) return;
+  if (target.closest?.(".live-compact-room-chip, .live-room-settings-panel, .ui-modal-root, [role='dialog']")) return;
+  triggerRoomAnimation();
+  roomDrawerOpen.value = false;
+}
+function roomRailTooltip(monitor: LiveMonitor) {
+  const name = monitor.name || "抖音直播间";
+  const parts = [name, liveness(monitor).label];
+  if (isRecording(monitor)) parts.push("录制中");
+  else if (monitorNeedsAttention(monitor)) parts.push("需要关注");
+  return parts.join(" · ");
+}
+function roomRailStatusClass(monitor: LiveMonitor) {
+  if (isRecording(monitor)) return "is-recording";
+  if (monitorNeedsAttention(monitor)) return "is-warning";
+  if (monitor.is_live) return "is-live";
+  return "is-offline";
+}
 const dateLoading = computed(() => loading.value
   && (updatedAt.value === null || selectedDate.value !== recordingWindow.value.date));
 const latestSelectableDate = computed(() => localDate(new Date(currentTime.value * 1000)));
@@ -120,6 +287,10 @@ function latestSession(items: LiveSessionSummary[]) {
   return [...items].sort((a, b) => b.started - a.started)[0];
 }
 function selectMonitor(id: string) {
+  if (roomDrawerOpen.value) {
+    triggerRoomAnimation();
+    roomDrawerOpen.value = false;
+  }
   if (id === selectedMonitor.value?.id) return;
   pendingRecordingMonitorId = "";
   requestedSessionId = "";
@@ -142,14 +313,10 @@ function focusPeriod(id: string) {
 function viewSelectedDate() {
   if (selectedSession.value) void changeDate(localDate(new Date(selectedSession.value.started * 1000)));
 }
-watch(showCreate, async () => {
+watch(showCreate, async (opened) => {
+  if (!opened) return;
   await nextTick();
-  if (showCreate.value) {
-    if (!createDialog.value?.open) createDialog.value?.showModal();
-    urlInput.value?.focus();
-  } else if (createDialog.value?.open) {
-    createDialog.value.close();
-  }
+  urlInput.value?.focus();
 });
 
 function closeCreate() {
@@ -466,7 +633,39 @@ function openRecordingTarget() {
   return true;
 }
 watch(() => session.recordingTarget, openRecordingTarget);
+onMounted(() => {
+  checkRoomViewport();
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", onRoomWindowResize);
+    window.addEventListener("blur", suspendRoomViewport);
+    window.addEventListener("focus", resumeRoomViewport);
+    window.addEventListener("douyincut-window-hiding", suspendRoomViewport);
+    window.addEventListener("douyincut-window-restored", resumeRoomViewport);
+    window.addEventListener("keydown", onRoomDrawerKeydown);
+    window.addEventListener("pointerdown", onRoomOutsidePointerdown, true);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", checkRoomViewport);
+  }
+});
+onUnmounted(() => {
+  cancelRoomViewportCheck();
+  stopRoomAnimation();
+  if (typeof window !== "undefined") {
+    window.removeEventListener("resize", onRoomWindowResize);
+    window.removeEventListener("blur", suspendRoomViewport);
+    window.removeEventListener("focus", resumeRoomViewport);
+    window.removeEventListener("douyincut-window-hiding", suspendRoomViewport);
+    window.removeEventListener("douyincut-window-restored", resumeRoomViewport);
+    window.removeEventListener("keydown", onRoomDrawerKeydown);
+    window.removeEventListener("pointerdown", onRoomOutsidePointerdown, true);
+  }
+  if (typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", checkRoomViewport);
+  }
+});
 onActivated(() => {
+  checkRoomViewport();
   timer = setInterval(syncWhenVisible, 5000);
   document.addEventListener("visibilitychange", syncWhenVisible);
   if (!openRecordingTarget()) syncWhenVisible();
@@ -477,93 +676,164 @@ onDeactivated(() => {
   refreshVersion++;
   loading.value = false;
   document.removeEventListener("visibilitychange", syncWhenVisible);
+  roomDrawerOpen.value = false;
+  stopRoomAnimation();
   closeCreate();
 });
 </script>
 
 <template>
   <section class="live-page" aria-label="直播监控工作台">
-    <dialog
-      ref="createDialog"
-      class="modal live-add-dialog"
-      aria-labelledby="live-create-title"
-      @close="showCreate = false">
-      <div class="modal-box">
-        <div class="live-add-heading">
-          <div>
-            <h2 id="live-create-title" class="dialog-title"><LiveIcon name="radio" />添加抖音直播间</h2>
-            <p class="dialog-description">支持直播间链接或分享短链，备注留空时自动获取主播名称。</p>
-          </div>
-          <button
-            class="btn btn-ghost btn-square btn-sm dialog-close live-add-close"
-            type="button"
-            aria-label="关闭"
-            @click="closeCreate">
-            <LiveIcon name="close" />
-          </button>
+    <AppModal
+      v-model:open="showCreate"
+      size="sm"
+      title="添加抖音直播间"
+      description="支持直播间链接或分享短链，备注留空时自动获取主播名称。"
+      box-class="live-add-dialog-box"
+      @close="closeCreate">
+      <template #icon><LiveIcon name="radio" /></template>
+      <form id="live-create-form" autocomplete="off" novalidate @submit.prevent="validateForm($event) && addMonitor()">
+        <div class="live-add-fields">
+          <label>
+            直播间链接
+            <input
+              ref="urlInput"
+              v-model="url"
+              class="ui-input ui-input-sm w-full"
+              type="text"
+              required
+              maxlength="2000"
+              placeholder="https://live.douyin.com/…" />
+          </label>
+          <label>
+            备注名称
+            <span>选填</span>
+            <input
+              v-model="name"
+              class="ui-input ui-input-sm w-full"
+              maxlength="200"
+              placeholder="例如：独束官方旗舰店" />
+          </label>
+          <RoomPlatformFields v-model="newProductPlatform" />
         </div>
-        <form autocomplete="off" novalidate @submit.prevent="validateForm($event) && addMonitor()">
-          <div class="live-add-fields">
-            <label>
-              直播间链接
-              <input
-                ref="urlInput"
-                v-model="url"
-                class="input input-sm w-full"
-                type="text"
-                required
-                maxlength="2000"
-                placeholder="https://live.douyin.com/…" />
-            </label>
-            <label>
-              备注名称
-              <span>选填</span>
-              <input
-                v-model="name"
-                class="input input-sm w-full"
-                maxlength="200"
-                placeholder="例如：独束官方旗舰店" />
-            </label>
-            <RoomPlatformFields v-model="newProductPlatform" />
-          </div>
-          <div class="modal-action">
-            <button class="btn btn-ghost btn-sm" type="button" @click="closeCreate">
-              取消
-            </button>
-            <button
-              class="btn btn-primary btn-sm"
-              :disabled="busy || !connected || !url.trim() || needsPlatformIp(newProductPlatform)">
-              <LiveIcon name="plus" />
-              开始监控
-            </button>
-          </div>
-        </form>
-      </div>
-      <form method="dialog" class="modal-backdrop">
-        <button aria-label="关闭添加直播间弹窗">关闭</button>
       </form>
-    </dialog>
+      <template #footer>
+        <AppButton variant="ghost" size="sm" @click="closeCreate">
+          取消
+        </AppButton>
+        <AppButton
+          variant="primary"
+          size="sm"
+          type="submit"
+          form="live-create-form"
+          :disabled="busy || !connected || !url.trim() || needsPlatformIp(newProductPlatform)">
+          <LiveIcon name="plus" />
+          开始监控
+        </AppButton>
+      </template>
+    </AppModal>
 
-    <div class="live-workbench">
-      <LiveRoomList
-        ref="roomList"
-        :monitors="monitors"
-        :selected-id="selectedMonitor?.id ?? ''"
-        :loading="loading && updatedAt === null"
-        :syncing="loading"
-        :updated-at="updatedAt"
-        :busy="busy"
-        @select="selectMonitor"
-        @open-url="openExternalUrl"
-        @settings="updateSettings"
-        @platform-saved="refresh"
-        @record="record"
-        @refresh="refresh"
-        @create="showCreate = true"
-        :on-remove="remove" />
+    <div class="live-workbench" :class="{ 'is-rooms-collapsed': roomListCollapsed, 'is-rooms-animating': roomAnimating }">
+      <div
+        ref="roomSlotRef"
+        class="live-room-slot"
+        :class="{
+          'is-collapsed': roomListCollapsed,
+          'is-overlay-mode': narrowRoomViewport && roomListCollapsed,
+        }">
+        <div
+          class="ui-panel live-room-shell"
+          :class="{
+            'is-rail-shown': roomRailVisible,
+            'is-overlay-expanded': roomOverlayExpanded,
+          }">
+          <aside
+            v-if="monitors.length > 0"
+            class="live-room-rail"
+            :class="{ 'is-visible': roomRailVisible }"
+            :aria-hidden="!roomRailVisible"
+            aria-label="直播间快捷栏">
+            <div class="live-room-rail-head">
+              <button
+                type="button"
+                class="live-room-rail-btn is-primary"
+                :tabindex="roomRailVisible ? 0 : -1"
+                title="添加直播间"
+                aria-label="添加直播间"
+                @click="showCreate = true">
+                <LiveIcon name="plus" />
+              </button>
+            </div>
+            <div class="live-room-rail-list" role="list" aria-label="快捷切换直播间">
+              <button
+                v-for="monitor in orderedMonitors"
+                :key="monitor.id"
+                type="button"
+                class="live-room-rail-item"
+                :class="{ selected: selectedMonitor?.id === monitor.id }"
+                :tabindex="roomRailVisible ? 0 : -1"
+                :title="roomRailTooltip(monitor)"
+                :aria-label="roomRailTooltip(monitor)"
+                :aria-pressed="selectedMonitor?.id === monitor.id"
+                :disabled="busy"
+                @click="selectMonitor(monitor.id)">
+                <span>{{ (monitor.name || "抖音")[0] }}</span>
+                <i class="live-room-rail-dot" :class="roomRailStatusClass(monitor)" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="live-room-rail-foot">
+              <button
+                type="button"
+                class="live-room-rail-btn"
+                :tabindex="roomRailVisible ? 0 : -1"
+                :disabled="busy || loading"
+                title="刷新直播间列表"
+                aria-label="刷新直播间列表"
+                @click="refresh">
+                <LiveIcon name="refresh" :class="{ 'is-spinning': loading }" />
+              </button>
+              <button
+                type="button"
+                class="live-room-rail-btn"
+                :tabindex="roomRailVisible ? 0 : -1"
+                title="展开直播间列表"
+                aria-label="展开直播间列表"
+                :aria-expanded="roomPanelVisible"
+                @click="openRoomList">
+                <LiveIcon name="sidebar-expand" />
+              </button>
+            </div>
+          </aside>
+
+          <div
+            class="live-room-panel-host"
+            :class="{ 'is-hidden': !roomPanelVisible }"
+            :aria-hidden="!roomPanelVisible">
+            <LiveRoomList
+              ref="roomList"
+              :monitors="monitors"
+              :selected-id="selectedMonitor?.id ?? ''"
+              :loading="loading && updatedAt === null"
+              :syncing="loading"
+              :updated-at="updatedAt"
+              :busy="busy"
+              :collapsible="monitors.length > 0"
+              :drawer-mode="roomOverlayExpanded"
+              @select="selectMonitor"
+              @open-url="openExternalUrl"
+              @settings="updateSettings"
+              @platform-saved="refresh"
+              @record="record"
+              @refresh="refresh"
+              @create="showCreate = true"
+              @collapse="collapseRoomList"
+              :on-remove="remove" />
+          </div>
+        </div>
+      </div>
 
       <div v-if="selectedMonitor" class="live-detail">
-        <div v-if="refreshError" role="alert" class="alert alert-error mb-3 flex-none text-sm">
+        <div v-if="refreshError" role="alert" class="ui-alert ui-alert-error mb-3 flex-none text-sm">
           刷新录制失败：{{ refreshError }}。已保留上次成功读取的内容。
         </div>
         <LiveRecordingTimeline
@@ -585,6 +855,18 @@ onDeactivated(() => {
           :recording-dates-version="recordingDatesVersion"
           @date-change="changeDate"
           @select="selectSession">
+          <template v-if="roomListCollapsed && selectedMonitor" #room>
+            <button
+              type="button"
+              class="live-compact-room-chip"
+              :title="`${selectedMonitor.name || '抖音直播间'} · 点击展开直播间列表与录制控制`"
+              @click="openRoomList">
+              <span class="live-compact-room-dot" :class="roomRailStatusClass(selectedMonitor)" aria-hidden="true"></span>
+              <span class="live-compact-room-name">{{ selectedMonitor.name || "抖音直播间" }}</span>
+              <span v-if="isRecording(selectedMonitor)" class="live-compact-room-state">录制中</span>
+              <LiveIcon name="chevron-down" />
+            </button>
+          </template>
           <LiveProductTimeline
             v-if="selectedSession"
             :key="selectedSession.id"
@@ -605,10 +887,10 @@ onDeactivated(() => {
           </section>
         </LiveRecordingTimeline>
         <div v-if="selectionOutsideWindow" role="status"
-          class="alert alert-info alert-vertical sm:alert-horizontal mb-3 flex-none text-sm">
+          class="ui-alert ui-alert-info mb-3 flex-none text-sm">
           <span>所选场次已不在当前时间范围内</span>
-          <button type="button" class="btn btn-sm" :disabled="dateLoading"
-            aria-label="查看该日期" @click="viewSelectedDate">查看该日期</button>
+          <AppButton variant="secondary" size="sm" :disabled="dateLoading"
+            aria-label="查看该日期" @click="viewSelectedDate">查看该日期</AppButton>
         </div>
         <LiveSessionPanel
           v-if="selectedSession"
@@ -633,15 +915,15 @@ onDeactivated(() => {
           @open-file="openClipFile">
           <template #catalog>
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <button
-                type="button"
-                class="btn btn-xs btn-soft btn-primary"
+              <AppButton
+                variant="soft"
+                size="xs"
                 :disabled="openingCrossSearch"
                 title="搜索当前直播间所有场次的商品讲解并跨场次合并"
                 @click="browseCrossSearch(selectedMonitor.id)">
-                <LiveIcon name="search" class="size-3.5" />
+                <LiveIcon name="search" />
                 跨场次搜品
-              </button>
+              </AppButton>
               <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
                 :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" @synced="refresh" />
               <template v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'">
@@ -654,8 +936,8 @@ onDeactivated(() => {
                   :has-checked="sessionHasCheckedProducts"
                   :busy="busy"
                   @updated="refresh" />
-                <button type="button" class="btn btn-xs" :disabled="openingProducts"
-                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
+                <AppButton variant="secondary" size="xs" :disabled="openingProducts"
+                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</AppButton>
               </template>
               <LiveSessionAvailability
                 v-else-if="selectedMonitor.product_platform?.platform === 'xingdou'"
@@ -672,24 +954,24 @@ onDeactivated(() => {
         </LiveSessionPanel>
         <div v-else class="live-content-columns">
           <section v-for="title in ['商品讲解', '商品视频片段']" :key="title"
-            class="card card-border bg-base-100 live-content-card">
+            class="ui-panel live-content-card">
             <div class="live-content-card-heading"><h3>{{ title }}</h3></div>
             <div v-if="title === '商品讲解'" class="live-subheading">
               <span>讲解列表</span>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <button
-                  type="button"
-                  class="btn btn-xs btn-soft btn-primary"
+                <AppButton
+                  variant="soft"
+                  size="xs"
                   :disabled="openingCrossSearch"
                   title="搜索当前直播间所有场次的商品讲解并跨场次合并"
                   @click="browseCrossSearch(selectedMonitor.id)">
-                  <LiveIcon name="search" class="size-3.5" />
+                  <LiveIcon name="search" />
                   跨场次搜品
-                </button>
+                </AppButton>
                 <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
                   :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" />
-                <button v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'" type="button" class="btn btn-xs" :disabled="openingProducts"
-                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</button>
+                <AppButton v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'" variant="secondary" size="xs" :disabled="openingProducts"
+                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</AppButton>
               </div>
             </div>
             <div class="live-card-empty"><strong>{{ cardEmptyMessage }}</strong></div>
@@ -703,10 +985,10 @@ onDeactivated(() => {
         </span>
         <h2>添加第一个直播间</h2>
         <p>粘贴抖音直播间链接或分享短链，开播后自动录制到本机。</p>
-        <button class="btn btn-primary" @click="showCreate = true">
+        <AppButton variant="primary" size="md" @click="showCreate = true">
           <LiveIcon name="plus" />
           添加直播间
-        </button>
+        </AppButton>
         <div class="live-welcome-steps">
           <span>
             <LiveIcon name="radio" />

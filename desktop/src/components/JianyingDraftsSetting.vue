@@ -424,23 +424,23 @@ async function resetToAuto() {
 </script>
 
 <template>
-  <li class="list-row">
+  <li class="ui-list-row">
     <div class="local-setting-copy">
       <div class="flex flex-wrap items-center gap-2">
         <h3>剪映草稿目录</h3>
         <span
           v-if="status?.source === 'custom' && status.exists"
-          class="badge badge-soft badge-primary badge-sm">
+          class="ui-badge ui-badge-accent">
           自定义
         </span>
         <span
           v-else-if="status?.source === 'detected' && status.exists"
-          class="badge badge-ghost badge-sm">
+          class="ui-badge ui-badge-neutral">
           自动探测
         </span>
         <span
           v-else-if="status && !status.exists"
-          class="badge badge-soft badge-warning badge-sm">
+          class="ui-badge ui-badge-warning">
           未就绪
         </span>
       </div>
@@ -449,14 +449,14 @@ async function resetToAuto() {
 
     <div class="local-setting-actions">
       <button
-        class="btn btn-sm btn-outline settings-btn-outline"
+        class="ui-btn ui-btn-secondary ui-btn-sm"
         type="button"
         :disabled="loading || busy || !status?.exists"
         @click="openDirectory">
         打开目录
       </button>
       <button
-        class="btn btn-sm btn-outline settings-btn-outline"
+        class="ui-btn ui-btn-secondary ui-btn-sm"
         type="button"
         :disabled="loading || busy"
         @click="pickDirectory">
@@ -464,7 +464,7 @@ async function resetToAuto() {
       </button>
       <button
         v-if="desktop && !editing"
-        class="btn btn-sm btn-ghost"
+        class="ui-btn ui-btn-ghost ui-btn-sm"
         type="button"
         :disabled="loading || busy"
         @click="startManualEdit">
@@ -472,7 +472,7 @@ async function resetToAuto() {
       </button>
       <button
         v-if="status?.source === 'custom'"
-        class="btn btn-sm btn-ghost"
+        class="ui-btn ui-btn-ghost ui-btn-sm"
         type="button"
         :disabled="loading || busy"
         @click="resetToAuto">
@@ -509,15 +509,15 @@ async function resetToAuto() {
           ref="inputEl"
           v-model="draftInput"
           type="text"
-          class="input input-sm min-w-0 flex-1 font-mono"
+          class="ui-input ui-input-sm min-w-0 flex-1 font-mono"
           placeholder="例如 D:\JianyingPro Drafts"
           aria-label="剪映草稿目录路径"
           :disabled="busy" />
         <div class="flex shrink-0 items-center gap-2">
-          <button class="btn btn-primary btn-sm" type="submit" :disabled="busy">
+          <button class="ui-btn ui-btn-primary ui-btn-sm" type="submit" :disabled="busy">
             {{ busy ? "保存中…" : "保存" }}
           </button>
-          <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="cancelManualEdit">
+          <button class="ui-btn ui-btn-ghost ui-btn-sm" type="button" :disabled="busy" @click="cancelManualEdit">
             取消
           </button>
         </div>
@@ -528,25 +528,25 @@ async function resetToAuto() {
     </div>
   </li>
 
-  <li class="list-row">
+  <li class="ui-list-row">
     <div class="local-setting-copy">
       <div class="flex flex-wrap items-center gap-2">
         <h3>剪映草稿字幕样式</h3>
         <span
           v-if="styleHasUnsavedChanges"
-          class="badge badge-soft badge-warning badge-sm gap-1.5"
+          class="ui-badge ui-badge-warning gap-1.5"
           data-testid="subtitle-unsaved-indicator">
-          <span class="size-1.5 rounded-full bg-warning" aria-hidden="true"></span>
+          <span class="size-1.5 rounded-full bg-[var(--ui-warning-solid)]" aria-hidden="true"></span>
           未保存更改
         </span>
         <span
           v-else-if="savedStyle && !savedStyle.is_default"
-          class="badge badge-soft badge-primary badge-sm">
+          class="ui-badge ui-badge-accent">
           自定义
         </span>
         <span
           v-else-if="savedStyle"
-          class="badge badge-ghost badge-sm">
+          class="ui-badge ui-badge-neutral">
           默认样式
         </span>
       </div>
@@ -555,14 +555,14 @@ async function resetToAuto() {
 
     <div class="local-setting-actions">
       <button
-        class="btn btn-sm btn-ghost"
+        class="ui-btn ui-btn-ghost ui-btn-sm"
         type="button"
         :disabled="!canResetSubtitleStyle"
         @click="resetSubtitleStyle">
         恢复默认
       </button>
       <button
-        class="btn btn-sm btn-primary"
+        class="ui-btn ui-btn-primary ui-btn-sm"
         type="button"
         :disabled="styleLoading || styleBusy || !styleHasUnsavedChanges"
         @click="saveSubtitleStyle">
@@ -622,7 +622,7 @@ async function resetToAuto() {
               min="3"
               max="20"
               step="0.5"
-              class="range range-xs range-primary w-full"
+              class="ui-range ui-range-xs w-full"
               :value="styleDraft.font_size"
               :disabled="styleBusy"
               @input="updateNumericField('font_size', $event)" />
@@ -641,7 +641,7 @@ async function resetToAuto() {
               min="-0.95"
               max="0.95"
               step="0.05"
-              class="range range-xs range-primary w-full"
+              class="ui-range ui-range-xs w-full"
               :value="styleDraft.transform_y"
               :disabled="styleBusy"
               @input="updateNumericField('transform_y', $event)" />
@@ -691,7 +691,7 @@ async function resetToAuto() {
               min="0"
               max="30"
               step="1"
-              class="range range-xs range-primary w-full"
+              class="ui-range ui-range-xs w-full"
               :value="styleDraft.max_chars_per_line"
               :disabled="styleBusy"
               @input="updateNumericField('max_chars_per_line', $event)" />
@@ -705,7 +705,7 @@ async function resetToAuto() {
               <input
                 id="jy-subtitle-border-enabled"
                 type="checkbox"
-                class="toggle toggle-sm toggle-primary"
+                class="ui-toggle ui-toggle-sm"
                 :checked="styleDraft.border_enabled"
                 :disabled="styleBusy"
                 @change="updateToggleField('border_enabled', $event)" />
@@ -737,7 +737,7 @@ async function resetToAuto() {
                   min="0"
                   max="100"
                   step="1"
-                  class="range range-xs range-primary w-full"
+                  class="ui-range ui-range-xs w-full"
                   :value="styleDraft.border_width"
                   :disabled="styleBusy"
                   @input="updateNumericField('border_width', $event)" />
@@ -754,7 +754,7 @@ async function resetToAuto() {
               <input
                 id="jy-subtitle-bg-enabled"
                 type="checkbox"
-                class="toggle toggle-sm toggle-primary"
+                class="ui-toggle ui-toggle-sm"
                 :checked="styleDraft.background_enabled"
                 :disabled="styleBusy"
                 @change="updateToggleField('background_enabled', $event)" />
@@ -786,7 +786,7 @@ async function resetToAuto() {
                   min="0"
                   max="1"
                   step="0.05"
-                  class="range range-xs range-primary w-full"
+                  class="ui-range ui-range-xs w-full"
                   :value="styleDraft.background_alpha"
                   :disabled="styleBusy"
                   @input="updateNumericField('background_alpha', $event)" />

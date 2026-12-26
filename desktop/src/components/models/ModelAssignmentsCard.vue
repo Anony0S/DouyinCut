@@ -137,10 +137,10 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
-        <span v-if="dirty" class="badge badge-soft badge-primary badge-sm">未保存</span>
+        <span v-if="dirty" class="ui-badge ui-badge-accent">未保存</span>
         <span
-          class="badge badge-soft badge-sm"
-          :class="status === 'ready' ? 'badge-success' : status === 'partial' ? 'badge-warning' : 'badge-ghost'"
+          class="ui-badge"
+          :class="status === 'ready' ? 'ui-badge-success' : status === 'partial' ? 'ui-badge-warning' : 'ui-badge-neutral'"
         >
           {{ status === 'ready' ? '核心已就绪' : status === 'partial' ? '部分已配置' : '未配置' }}
         </span>
@@ -152,7 +152,7 @@ onUnmounted(() => {
         <LiveIcon name="info" />
         <div class="flex items-center justify-between gap-2 flex-1 flex-wrap">
           <span>尚未添加可用的模型服务商。请先在「模型服务商」中添加服务商并勾选模型。</span>
-          <button type="button" class="btn btn-xs btn-primary" @click="emit('open-providers')">
+          <button type="button" class="ui-btn ui-btn-primary ui-btn-xs" @click="emit('open-providers')">
             前往模型服务商
           </button>
         </div>
@@ -165,7 +165,7 @@ onUnmounted(() => {
             <div class="ma-role-title">
               <LiveIcon name="sparkles" />
               <strong>粗剪决策模型</strong>
-              <span class="badge badge-xs badge-primary badge-soft">必选</span>
+              <span class="ui-badge ui-badge-xs ui-badge-accent">必选</span>
             </div>
             <p class="ma-role-desc">根据全量口播转写筛选高光片段与叙事顺序（纯文本即可，推荐快且高性价比模型）。</p>
           </div>
@@ -203,7 +203,7 @@ onUnmounted(() => {
             <div class="ma-role-title">
               <LiveIcon name="video" />
               <strong>智能精剪模型</strong>
-              <span class="badge badge-xs badge-secondary badge-soft">推荐多模态视觉</span>
+              <span class="ui-badge ui-badge-xs ui-badge-info">推荐多模态视觉</span>
             </div>
             <p class="ma-role-desc">负责主动看片抽帧、镜头构图与工具调用；可独立指定更强的多模态视觉模型，或跟随粗剪模型。</p>
           </div>
@@ -229,7 +229,7 @@ onUnmounted(() => {
             <div class="ma-role-title">
               <LiveIcon name="mic" />
               <strong>语音识别模型（ASR）</strong>
-              <span class="badge badge-xs badge-info badge-soft">必选</span>
+              <span class="ui-badge ui-badge-xs ui-badge-success">必选</span>
             </div>
             <p class="ma-role-desc">使用 Qwen 原生多模态音频协议提取带句级时间戳的全量口播（需配合私有 OSS）。</p>
           </div>
@@ -282,7 +282,7 @@ onUnmounted(() => {
             <div class="ma-role-title">
               <LiveIcon name="image" />
               <strong>封面生图模型</strong>
-              <span class="badge badge-xs badge-ghost">可选</span>
+              <span class="ui-badge ui-badge-xs ui-badge-neutral">可选</span>
             </div>
             <p class="ma-role-desc">用于剪映草稿 3:4 商品封面生成，以及智能精剪的 AI 棚拍底图重绘（OpenAI /images/edits）。</p>
           </div>
@@ -322,7 +322,7 @@ onUnmounted(() => {
             <div class="ma-role-title">
               <LiveIcon name="document" />
               <strong>发布标题生成模型</strong>
-              <span class="badge badge-xs badge-ghost">可选</span>
+              <span class="ui-badge ui-badge-xs ui-badge-neutral">可选</span>
             </div>
             <p class="ma-role-desc">在「抖音发布」中基于口播自动提炼抖音标题与 #话题标签；留空默认跟随粗剪模型。</p>
           </div>
@@ -349,10 +349,10 @@ onUnmounted(() => {
           <div class="settings-actions">
             <button
               type="submit"
-              class="btn btn-sm btn-primary"
+              class="ui-btn ui-btn-primary ui-btn-sm"
               :disabled="busy || saving || !connected"
             >
-              <span v-if="saving" class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+              <span v-if="saving" class="ui-spinner ui-spinner-xs" aria-hidden="true"></span>
               {{ saving ? '保存中…' : '保存默认模型' }}
             </button>
           </div>

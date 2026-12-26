@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onDeactivated, onUnmounted, ref } from 'vue'
 import { api, type JobErrorDetail } from '../api'
+import { useOverlayEntry, useOverlayPortalTarget } from '../composables/useOverlayStack'
 
 const props = defineProps<{ jobId: string }>()
 const trigger = ref<HTMLButtonElement | null>(null)
+const popoverRef = ref<HTMLElement | null>(null)
 const opened = ref(false), pinned = ref(false), loading = ref(false), failure = ref('')
 const detail = ref<JobErrorDetail | null>(null)
 const position = ref<Record<string, string>>({})
+const portalTarget = useOverlayPortalTarget()
 const hasBody = computed(() => detail.value?.response_body !== null && detail.value?.response_body !== undefined)
 const source = computed(() => detail.value?.error_source || 'unknown')
 const sourceLabel = computed(() => ({
@@ -59,6 +62,17 @@ function toggle() {
   if (pinned.value) close()
   else { pinned.value = true; void show() }
 }
+useOverlayEntry(() => opened.value, {
+  kind: 'popover',
+  lockScroll: false,
+  restoreFocus: false,
+  container: () => popoverRef.value,
+  onEscape: () => {
+    close()
+    trigger.value?.focus?.()
+    return true
+  },
+})
 onDeactivated(() => close())
 onUnmounted(() => { disposed = true; cancelClose() })
 </script>
@@ -70,14 +84,14 @@ onUnmounted(() => { disposed = true; cancelClose() })
       @mouseenter="show" @mouseleave="scheduleClose" @focus="show" @blur="scheduleClose" @click="toggle">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="16.5" r="1" fill="currentColor"/></svg>
     </button>
-    <Teleport to="body">
+    <Teleport :to="portalTarget">
       <Transition name="app-popover">
-        <div v-if="opened" :id="`job-error-${jobId}`" class="job-error-popover" :style="position"
+        <div v-if="opened" :id="`job-error-${jobId}`" ref="popoverRef" class="job-error-popover" :style="position"
           role="dialog" aria-label="云端错误详情" :aria-modal="false" tabindex="0"
-          @keydown.esc="close" @mouseenter="cancelClose" @mouseleave="scheduleClose" @focusin="cancelClose" @focusout="scheduleClose">
-          <div class="job-error-heading"><strong>完整错误信息</strong><button type="button" class="secondary" aria-label="关闭错误详情" @click="close">关闭</button></div>
+          @mouseenter="cancelClose" @mouseleave="scheduleClose" @focusin="cancelClose" @focusout="scheduleClose">
+          <div class="job-error-heading"><strong>完整错误信息</strong><button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" aria-label="关闭错误详情" @click="close">关闭</button></div>
           <p v-if="loading" role="status">正在加载错误详情…</p>
-          <p v-else-if="failure" role="alert">{{ failure }} <button type="button" class="secondary" @click="show">重试加载</button></p>
+          <p v-else-if="failure" role="alert">{{ failure }} <button type="button" class="ui-btn ui-btn-secondary ui-btn-xs" @click="show">重试加载</button></p>
           <template v-else-if="detail">
             <h4>错误来源：{{ sourceLabel }}</h4>
             <p v-if="!hasBody">{{ noResponse }}</p>

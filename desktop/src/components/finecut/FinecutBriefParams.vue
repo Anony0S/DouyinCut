@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { CloudConfig } from '../../api'
 import {
   formatMillis,
@@ -11,6 +11,7 @@ import {
   type LibraryTrack,
   type SkillCategory,
 } from '../../services/finecut'
+import { useOverlayEntry } from '../../composables/useOverlayStack'
 import LiveIcon from '../live/LiveIcon.vue'
 import ModelSelectMenu from '../models/ModelSelectMenu.vue'
 import {
@@ -21,6 +22,7 @@ import {
 } from '../../services/models'
 
 const props = defineProps<{
+  active: boolean
   brief: Brief
   busy: boolean
   cloud?: CloudConfig | null
@@ -301,12 +303,20 @@ function onGlobalPointerDown(event: PointerEvent) {
   closePopover()
 }
 
-function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && activePopover.value) {
-    event.preventDefault()
+watch(() => props.active, (active) => {
+  if (!active) closePopover()
+})
+
+useOverlayEntry(() => props.active && activePopover.value !== null, {
+  kind: 'popover',
+  restoreFocus: false,
+  container: () => popoverRef.value,
+  onEscape() {
+    const trigger = activePopover.value && chipEl(activePopover.value)
     closePopover()
-  }
-}
+    trigger?.focus()
+  },
+})
 
 function onViewportChange() {
   if (activePopover.value) positionPopover()
@@ -315,7 +325,6 @@ function onViewportChange() {
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('pointerdown', onGlobalPointerDown, true)
-    window.addEventListener('keydown', onGlobalKeyDown)
     window.addEventListener('resize', onViewportChange)
     window.addEventListener('scroll', onViewportChange, true)
   }
@@ -324,7 +333,6 @@ onMounted(() => {
 onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', onGlobalPointerDown, true)
-    window.removeEventListener('keydown', onGlobalKeyDown)
     window.removeEventListener('resize', onViewportChange)
     window.removeEventListener('scroll', onViewportChange, true)
   }
@@ -429,7 +437,7 @@ onUnmounted(() => {
       ref="popoverRef"
       role="dialog"
       aria-label="调整精剪参数"
-      class="workspace-popover param-popover fc-param-popover"
+      class="workspace-popover param-popover ui-panel-overlay fc-param-popover"
       :class="{ 'is-open': activePopover !== null, 'is-up': popoverUp }"
       :style="popoverStyle"
       :aria-hidden="activePopover === null"
@@ -446,8 +454,9 @@ onUnmounted(() => {
             v-for="sec in TARGET_PRESETS"
             :key="sec"
             type="button"
-            class="btn btn-xs h-6 min-h-0 px-2 text-xs!"
-            :class="brief.target_duration === sec ? 'btn-primary' : 'btn-ghost'"
+            class="ui-btn ui-btn-xs"
+            :aria-pressed="brief.target_duration === sec"
+            :class="brief.target_duration === sec ? 'ui-btn-primary' : 'ui-btn-ghost'"
             :disabled="busy"
             @click="brief.target_duration = sec"
           >
@@ -457,7 +466,7 @@ onUnmounted(() => {
         <input
           id="fc-target-duration"
           v-model.number="brief.target_duration"
-          class="range range-xs mt-2.5 w-full min-w-0 p-0! text-primary [--range-bg:var(--color-base-300)] [--range-thumb:var(--color-primary)] [--range-fill:0] [--range-fill-x:-9999px]"
+          class="ui-range ui-range-xs mt-2.5 w-full min-w-0"
           type="range"
           min="15"
           max="120"
@@ -475,7 +484,7 @@ onUnmounted(() => {
           <span class="text-xs font-semibold text-base-content">本次精剪 Skills（每类选 1 项）</span>
           <button
             type="button"
-            class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]!"
+            class="ui-btn ui-btn-ghost ui-btn-xs"
             @click="closePopover(); emit('open-skills-manager')"
           >
             管理全部 →
@@ -488,8 +497,8 @@ onUnmounted(() => {
             :key="cat.id"
             type="button"
             role="tab"
-            class="btn btn-xs h-6 min-h-0 px-1 border-0 text-[11.5px]! font-medium"
-            :class="skillPopoverCategory === cat.id ? 'bg-base-100 text-primary shadow-xs font-semibold' : 'btn-ghost text-base-content/70'"
+            class="ui-btn ui-btn-xs fc-skill-tab"
+            :class="skillPopoverCategory === cat.id ? 'ui-btn-soft' : 'ui-btn-ghost'"
             :aria-selected="skillPopoverCategory === cat.id"
             @click="switchSkillCategory(cat.id)"
           >
@@ -505,12 +514,12 @@ onUnmounted(() => {
             autocomplete="off"
             aria-label="筛选当前分类技能"
             placeholder="按名称、简介或标签筛选…"
-            class="input input-xs input-bordered w-full pr-6"
+            class="ui-input ui-input-sm fc-skill-filter"
           />
           <button
             v-if="skillSearchQuery"
             type="button"
-            class="btn btn-ghost btn-xs btn-square h-5 w-5 min-h-0 absolute right-1 top-1/2 -translate-y-1/2"
+            class="ui-btn ui-btn-ghost ui-btn-xs ui-btn-icon absolute right-1 top-1/2 -translate-y-1/2"
             aria-label="清空筛选"
             @click="skillSearchQuery = ''"
           >
@@ -536,14 +545,14 @@ onUnmounted(() => {
               >
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <strong class="font-medium truncate">{{ sk.name }}</strong>
-                  <span v-if="selectedSkillIds.includes(sk.id)" class="badge badge-xs badge-primary shrink-0">启用</span>
+                  <span v-if="selectedSkillIds.includes(sk.id)" class="ui-badge ui-badge-accent ui-badge-xs shrink-0">启用</span>
                 </div>
                 <p class="m-0 mt-0.5 text-[11px] leading-snug text-base-content/60 line-clamp-2">{{ sk.description }}</p>
                 <div v-if="sk.tags?.length" class="flex items-center gap-1 flex-wrap mt-1">
                   <span
                     v-for="tag in sk.tags.slice(0, 3)"
                     :key="tag"
-                    class="badge badge-xs badge-ghost text-[10px]! h-4 px-1.5"
+                    class="ui-badge ui-badge-neutral ui-badge-xs"
                   >
                     {{ tag }}
                   </span>
@@ -551,8 +560,9 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                class="btn btn-xs h-5 min-h-0 px-1.5 shrink-0 text-[11px]!"
-                :class="peekingSkillId === sk.id ? 'btn-primary btn-soft' : 'btn-ghost'"
+                class="ui-btn ui-btn-xs shrink-0"
+                :aria-pressed="peekingSkillId === sk.id"
+                :class="peekingSkillId === sk.id ? 'ui-btn-soft' : 'ui-btn-ghost'"
                 @click.stop="toggleSkillPeek(sk.id)"
               >
                 {{ peekingSkillId === sk.id ? '收起' : '预览' }}
@@ -577,7 +587,7 @@ onUnmounted(() => {
           <button
             v-if="isSkillsCustomized"
             type="button"
-            class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]! shrink-0"
+            class="ui-btn ui-btn-ghost ui-btn-xs shrink-0"
             :disabled="busy"
             @click="resetSkillsToDefault"
           >
@@ -596,8 +606,9 @@ onUnmounted(() => {
             v-for="n in 6"
             :key="n"
             type="button"
-            class="btn btn-xs h-6 min-h-0 px-2.5 text-xs!"
-            :class="brief.count === n ? 'btn-primary' : 'btn-ghost'"
+            class="ui-btn ui-btn-xs"
+            :aria-pressed="brief.count === n"
+            :class="brief.count === n ? 'ui-btn-primary' : 'ui-btn-ghost'"
             :disabled="busy"
             @click="brief.count = n"
           >
@@ -614,7 +625,7 @@ onUnmounted(() => {
           <span class="text-xs font-semibold text-base-content">成片配乐</span>
           <button
             type="button"
-            class="link link-primary text-[11px]"
+            class="ui-btn ui-btn-ghost ui-btn-xs"
             @click="closePopover(); emit('open-cloud-settings')"
           >
             管理曲库 →
@@ -625,8 +636,9 @@ onUnmounted(() => {
             v-for="opt in MUSIC_CHOICES"
             :key="opt.id"
             type="button"
-            class="btn btn-xs justify-start font-normal"
-            :class="brief.music === opt.id ? 'btn-primary' : 'btn-ghost'"
+            class="ui-btn ui-btn-xs fc-music-choice"
+            :aria-pressed="brief.music === opt.id"
+            :class="brief.music === opt.id ? 'ui-btn-primary' : 'ui-btn-ghost'"
             :disabled="busy"
             @click="brief.music = opt.id"
           >
@@ -636,14 +648,14 @@ onUnmounted(() => {
         <div v-if="brief.music === 'library'" class="mt-2.5 pt-2 border-t border-base-300/70">
           <div v-if="!settingsState.music_dir" class="text-[11px] text-base-content/70 flex items-center justify-between gap-2">
             <span>尚未配置本地音乐目录</span>
-            <button type="button" class="link link-primary text-[11px]" @click="closePopover(); emit('open-cloud-settings')">
+            <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="closePopover(); emit('open-cloud-settings')">
               前往配置 →
             </button>
           </div>
           <template v-else>
             <div class="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-base-content/65">
               <span class="truncate">{{ settingsState.music_dir }}</span>
-              <button type="button" class="btn btn-xs btn-ghost h-5 min-h-0 px-1.5" :disabled="libraryScanning" @click="emit('rescan-library')">
+              <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :disabled="libraryScanning" @click="emit('rescan-library')">
                 {{ libraryScanning ? '扫描中…' : '刷新' }}
               </button>
             </div>

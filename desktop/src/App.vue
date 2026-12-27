@@ -381,7 +381,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
         <FinecutView :active="route.name === 'finecut'" />
       </div>
       <RouterView v-slot="{ Component }">
-        <KeepAlive include="LiveMonitoringView,LogsView">
+        <KeepAlive include="LiveMonitoringView,LogsView,DouyinPublishView,ProjectsView">
           <component :is="(route.name === 'workspace' || route.name === 'finecut') ? EmptyRouteView : Component" />
         </KeepAlive>
       </RouterView>

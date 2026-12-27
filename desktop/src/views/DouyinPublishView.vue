@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useWorkspace } from '../workspace'
@@ -125,6 +125,9 @@ const accountFilters = computed(() => [
 })))
 
 const filteredVideos = computed(() => matchingVideos.value.filter(video => matchesAccount(video, accountFilter.value)))
+const showToolbar = computed(() =>
+  Boolean(folders.value.length || videos.value.length) || (loading.value && scannedAt.value === null),
+)
 
 function clearFilters() {
   statusFilter.value = 'all'
@@ -226,11 +229,14 @@ function formatTime(epochSeconds: number | null): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+let loadSeq = 0
 async function loadOverview(silent = false) {
+  const seq = ++loadSeq
   loading.value = true
   loadError.value = ''
   try {
     const data = await publishApi.overview()
+    if (seq !== loadSeq) return
     accounts.value = data.accounts
     for (const [key, id] of Object.entries(selectedAccounts)) {
       if (id && !accountsById.value.has(id)) delete selectedAccounts[key]
@@ -247,10 +253,11 @@ async function loadOverview(silent = false) {
       session.message = `扫描完成，共发现 ${data.videos.length} 个视频`
     }
   } catch (cause) {
+    if (seq !== loadSeq) return
     loadError.value = cause instanceof Error ? cause.message : '加载抖音发布数据失败'
     session.report(cause)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -344,6 +351,12 @@ onMounted(() => {
   window.addEventListener('douyincut-publish-updated', onAssistantUpdated)
   void loadOverview(true)
 })
+onActivated(() => {
+  if (!loading.value) void loadOverview(true)
+})
+onDeactivated(() => {
+  videoMenu.value = null
+})
 onUnmounted(() => {
   window.removeEventListener('douyincut-publish-updated', onAssistantUpdated)
 })
@@ -378,7 +391,7 @@ const LocalModalHost = defineComponent({
       </div>
     </header>
 
-    <template v-if="folders.length || videos.length">
+    <template v-if="showToolbar">
       <div class="toolbar">
         <div class="publish-tabs" role="group" aria-label="发布状态筛选">
           <button v-for="item in statuses" :key="item.id" :aria-pressed="statusFilter === item.id" @click="statusFilter = item.id">
@@ -397,7 +410,7 @@ const LocalModalHost = defineComponent({
           </label>
         </div>
       </div>
-      <div v-if="accounts.length" class="account-bar" role="group" aria-label="按抖音账号筛选">
+      <div v-if="accounts.length || (loading && scannedAt === null)" class="account-bar" role="group" aria-label="按抖音账号筛选">
         <div v-for="item in accountFilters" :key="item.id" class="account-chip" :class="{ active: accountFilter === item.id }">
           <button :aria-pressed="accountFilter === item.id" :title="item.account?.monitor_names.join('、')" @click="accountFilter = item.id">
             <i v-if="item.account" class="publish-account-dot" :style="accountColorStyle(item.account.color)"></i>
@@ -426,7 +439,7 @@ const LocalModalHost = defineComponent({
       </div>
     </template>
 
-    <div ref="board" class="board">
+    <div ref="board" class="board" :aria-busy="loading">
       <div v-for="item in finecutIssues" :key="item.version" class="ui-alert ui-alert-warning mb-2" role="alert">
         <span>精剪「{{item.product}} · {{item.angle}} V{{item.revision}}」未通过核验。请检查视频或封面缺失、内容不符等问题，恢复文件后刷新。若缺少审片或本机核验记录，请回到精剪重新制作。</span>
         <RouterLink class="ui-btn ui-btn-secondary ui-btn-xs" :to="{name:'finecut',query:{session:item.session,version:item.version}}">查看原版本</RouterLink>
@@ -435,7 +448,10 @@ const LocalModalHost = defineComponent({
         <p class="text-error">{{ loadError }}</p>
         <button type="button" class="ui-btn ui-btn-primary ui-btn-sm" :disabled="loading" @click="loadOverview(false)">重试扫描</button>
       </div>
-      <div v-else-if="!folders.length && loading" class="publish-empty">正在扫描成片…</div>
+      <div v-else-if="loading && !filteredVideos.length" class="publish-empty" role="status" aria-live="polite">
+        <span class="ui-spinner ui-spinner-md" aria-hidden="true"></span>
+        <p>正在扫描成片…</p>
+      </div>
       <div v-else-if="!folders.length && !videos.length && !finecutIssues.length" class="publish-empty">
         <h2 class="text-xl font-semibold">准备好第一条成片</h2>
         <p>添加抖音账号和剪映导出目录，扫描后就能在这里挑选视频。</p>

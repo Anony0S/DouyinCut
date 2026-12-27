@@ -670,6 +670,78 @@ async function verifyMainPublishList() {
   }
 }
 
+async function verifyPublishScanningLayout() {
+  const data = makeOverview()
+  data.videos.forEach(video => {
+    video.status = 'published'
+    video.published_at = 1700003000
+    video.published_account_id = 'acc_main'
+    video.published_account_name = '主号'
+  })
+
+  let resolveOverview = null
+  respond = url => {
+    if (url.endsWith('/publish/overview')) {
+      return new Promise(resolve => {
+        resolveOverview = () => resolve(data)
+      })
+    }
+    throw new Error(`Unexpected request ${url}`)
+  }
+
+  const mounted = await mount('views/DouyinPublishView.vue')
+  try {
+    const { root } = mounted
+    const board = () => all(root, el => String(el.props.class || '').split(' ').includes('board'))[0]
+    const cards = () => all(root, el => el.type === 'li' && String(el.props.class || '').split(' ').includes('video-card'))
+
+    // While initial scan is running, toolbar & account bar stay visible and only the board shows scanning state.
+    assert.ok(all(root, el => el.props['aria-label'] === '发布状态筛选').length === 1, 'Status filter tabs should remain visible during initial scan')
+    assert.ok(all(root, el => el.props['aria-label'] === '按导出目录筛选').length === 1, 'Folder filter should remain visible during initial scan')
+    assert.ok(all(root, el => el.props['aria-label'] === '搜索成片').length === 1, 'Search input should remain visible during initial scan')
+    assert.ok(all(root, el => el.props['aria-label'] === '按抖音账号筛选').length === 1, 'Account bar should keep layout stable during initial scan')
+    assert.ok(!text(root).includes('添加抖音账号后即可选择发布账号'), 'Should not flash missing-account alert before first scan completes')
+    assert.ok(text(board()).includes('正在扫描成片…'), 'Scanning indicator should render inside board area')
+    assert.ok(!text(board()).includes('没有符合条件的成片'), 'Empty filter text should wait until scan finishes')
+
+    // Once initial scan finishes with 0 pending videos, board switches to empty filter state.
+    resolveOverview()
+    await settle()
+    assert.ok(!text(board()).includes('正在扫描成片…'))
+    assert.ok(text(board()).includes('没有符合条件的成片'))
+    assert.ok(button(board(), '清空筛选'))
+
+    const triggerRefresh = async () => {
+      const btn = button(root, '刷新扫描')
+      assert.ok(btn && !btn.props.disabled, 'Expected refresh button to be enabled')
+      btn.props.onClick?.({ currentTarget: btn, target: btn, stopPropagation() {}, preventDefault() {} })
+      await settle()
+    }
+
+    // Manual refresh while current filter is empty shows scanning only in board area, then restores empty state.
+    await triggerRefresh()
+    assert.ok(all(root, el => el.props['aria-label'] === '发布状态筛选').length === 1)
+    assert.ok(text(board()).includes('正在扫描成片…'))
+    assert.ok(!text(board()).includes('没有符合条件的成片'))
+    resolveOverview()
+    await settle()
+    assert.ok(text(board()).includes('没有符合条件的成片'))
+
+    // Finecut-only refresh (no folders configured, existing cards visible) keeps cards visible during scan.
+    await click(button(board(), '清空筛选'))
+    assert.equal(cards().length, 4)
+    data.folders = []
+    await triggerRefresh()
+    assert.equal(cards().length, 4, 'Existing video cards should stay visible during refresh even without export folders')
+    assert.ok(!text(board()).includes('正在扫描成片…'))
+    resolveOverview()
+    await settle()
+    assert.equal(cards().length, 4)
+  } finally {
+    mounted.app.unmount()
+  }
+}
+
 async function main() {
   const originalFetch = global.fetch
   const originalWindow = global.window
@@ -686,8 +758,9 @@ async function main() {
     verifyFormattingHelper()
     await verifyAssistantSidebar()
     await verifyMainPublishList()
+    await verifyPublishScanningLayout()
     assert.ok(calls.every(call => call.url.startsWith('/api/v1/')), 'All publish requests stay on authenticated local API')
-    console.log('Publish UI checks passed: cards, filters, confirmations, settings, onboarding, product links and title suggestions.')
+    console.log('Publish UI checks passed: cards, filters, confirmations, settings, onboarding, product links, title suggestions and scanning layout.')
   } finally {
     global.fetch = originalFetch
     global.window = originalWindow

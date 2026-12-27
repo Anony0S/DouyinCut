@@ -33,4 +33,10 @@ assert.match(appSource, /watch\(errorRevision,\(\)=>\{if\(error\.value\) pushToa
 assert.match(appSource, /不等于撤销已到达云端的请求.*直接重发.*产生费用/,
   'cloud exit confirmation must explain that interrupted requests may be sent again and charged')
 
+const localSettingsSource = fs.readFileSync(path.resolve(__dirname, '../src/views/LocalSettingsView.vue'), 'utf8')
+assert.match(localSettingsSource, /registerExitGuard\(\(\)\s*=>\s*hasUnsavedChanges\.value\)/,
+  'LocalSettingsView must register subtitle draft changes with global exit guards')
+assert.doesNotMatch(appSource, /const\s+hasUnsavedChanges\s*=\s*computed\(/,
+  'App.vue must evaluate exit guards dynamically instead of caching a non-reactive Set in computed()')
+
 console.log('Exit guard checks passed: project and settings drafts are visible to the exit coordinator.')

@@ -1,74 +1,127 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { desktopUpdatesAvailable, updateCommand, type UpdateStatus } from '../services/updates'
+import { computed, ref, watch } from 'vue'
+import {
+  desktopUpdatesAvailable,
+  formatDownloadSpeed,
+  formatMegabytes,
+} from '../services/updates'
+import { useUpdateStatus } from '../composables/useUpdateStatus'
 
 const emit = defineEmits<{ updateAvailable: [available: boolean] }>()
 
-declare const __APP_VERSION__: string
-const appVersion = __APP_VERSION__
 const desktop = desktopUpdatesAvailable()
 const development = import.meta.env.DEV
-const status = ref<UpdateStatus | null>(null), error = ref(''), commandBusy = ref(false)
-const busy = computed(() => commandBusy.value || ['checking', 'downloading', 'installing'].includes(status.value?.phase || ''))
-const percent = computed(() => status.value?.totalBytes ? Math.min(100, Math.floor(status.value.downloadedBytes / status.value.totalBytes * 100)) : 0)
-const canDownload = computed(() => status.value?.hasUpdate && !busy.value && status.value.phase !== 'ready')
-watch(() => Boolean(status.value?.hasUpdate), (available) => { emit('updateAvailable', available) }, { immediate: true })
+
+const { status, error, commandBusy, perform } = useUpdateStatus({ reportError: true })
+
+const busy = computed(
+  () => commandBusy.value || ['checking', 'downloading', 'installing'].includes(status.value?.phase || ''),
+)
+const percent = computed(() =>
+  status.value?.totalBytes
+    ? Math.min(100, Math.floor((status.value.downloadedBytes / status.value.totalBytes) * 100))
+    : 0,
+)
+const canDownload = computed(() => Boolean(status.value?.hasUpdate && !busy.value && status.value.phase !== 'ready'))
+
+watch(
+  () => Boolean(status.value?.hasUpdate),
+  (available) => {
+    emit('updateAvailable', available)
+  },
+  { immediate: true },
+)
+
+const transferSummary = computed(() => {
+  const current = status.value
+  if (!current?.hasUpdate) return ''
+  if (current.incremental) {
+    if (current.planReady || current.changedFiles > 0) {
+      if (current.totalBytes > 0) {
+        const changes = current.changedFiles ? `（${current.changedFiles} 项变更）` : ''
+        return `增量更新 · 需下载 ${formatMegabytes(current.totalBytes)} MB${changes}`
+      }
+      return '已完成比对，无需额外下载文件'
+    }
+    return '支持增量更新，将按需下载变动文件'
+  }
+  const bytes = current.fullBytes || current.totalBytes
+  return bytes > 0 ? `完整安装包 · ${formatMegabytes(bytes)} MB` : '完整安装包'
+})
+
+const progressMeta = computed(() => {
+  const current = status.value
+  if (!current || current.phase !== 'downloading') return ''
+  const speed = formatDownloadSpeed(current.downloadSpeedBps)
+  if (current.totalBytes > 0) {
+    const base = `${percent.value}% · ${formatMegabytes(current.downloadedBytes)} / ${formatMegabytes(current.totalBytes)} MB`
+    return speed ? `${base} · ${speed}` : base
+  }
+  return speed
+})
+
+const fullPackageTooltip = computed(() => {
+  const bytes = status.value?.fullBytes
+  return bytes ? `改为下载完整安装包（约 ${formatMegabytes(bytes)} MB）` : '改为下载完整安装包'
+})
+
 const notesMarkdown = new MarkdownIt({ html: false, breaks: true })
 // Keep release notes readable without navigating the workbench or loading remote media.
 notesMarkdown.renderer.rules.link_open = () => ''
 notesMarkdown.renderer.rules.link_close = () => ''
 notesMarkdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
   notesMarkdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children ?? [], options, env))
-const notes = computed(() => status.value?.hasUpdate ? status.value.notes : '')
+
+const notes = computed(() => (status.value?.hasUpdate ? status.value.notes : ''))
 const notesHtml = computed(() => notesMarkdown.render(notes.value))
-let stopped = false, timer: ReturnType<typeof setTimeout> | undefined
+const notesOpen = ref(false)
+let lastAutoExpandedVersion = ''
 
-async function refresh() {
-  try {
-    const result = await updateCommand<UpdateStatus>('get_update_status')
-    if (!stopped) status.value = result
-  } catch (cause) {
-    if (!stopped) error.value = String(cause)
-  } finally {
-    if (!stopped) timer = setTimeout(refresh, 750)
-  }
-}
+watch(
+  [() => Boolean(status.value?.hasUpdate), () => status.value?.latestVersion || '', notes],
+  ([hasUpdate, version, body]) => {
+    if (!hasUpdate || !version) {
+      notesOpen.value = false
+      lastAutoExpandedVersion = ''
+      return
+    }
+    if (body.trim() && version !== lastAutoExpandedVersion) {
+      notesOpen.value = true
+      lastAutoExpandedVersion = version
+    }
+  },
+  { immediate: true },
+)
 
-async function perform(command: string, args?: Record<string, unknown>) {
-  if (commandBusy.value) return
-  commandBusy.value = true
-  error.value = ''
-  try {
-    await updateCommand(command, args)
-    if (!stopped) status.value = await updateCommand<UpdateStatus>('get_update_status')
-  }
-  catch (cause) { if (!stopped) error.value = String(cause) }
-  finally { commandBusy.value = false }
+function onNotesToggle(event: Event) {
+  const target = event.target as HTMLDetailsElement | null
+  if (target) notesOpen.value = Boolean(target.open)
 }
 
 function install() {
   window.dispatchEvent(new Event('douyincut-update-request'))
 }
-const megabytes = (bytes: number) => (bytes / 1024 / 1024).toFixed(1)
-onMounted(() => { if (desktop) void refresh() })
-onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer) })
 </script>
 
 <template>
   <li class="ui-list-row update-overview">
     <div class="local-setting-copy">
       <div class="update-heading">
-        <h3>当前版本</h3>
-        <span class="update-version-badge">v{{ appVersion }}</span>
+        <h3>软件更新</h3>
         <span v-if="status?.hasUpdate" class="ui-badge ui-badge-accent">可升级至 v{{ status.latestVersion }}</span>
       </div>
       <p v-if="!desktop">请在 Windows 桌面应用中检查和安装更新。</p>
       <p v-else-if="development">开发模式可检查和下载，安装请使用正式安装版。</p>
-      <p v-else>只下载变动文件，校验通过后等你确认安装。</p>
+      <p v-else>优先按需下载变动文件，校验通过后等你确认安装。</p>
     </div>
     <div class="local-setting-actions">
-      <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="!desktop || busy || status?.phase === 'ready'" @click="perform('check_for_update')">
+      <button
+        class="ui-btn ui-btn-secondary ui-btn-sm"
+        type="button"
+        :disabled="!desktop || busy || status?.phase === 'ready'"
+        @click="perform('check_for_update')"
+      >
         {{ status?.phase === 'checking' ? '检查中…' : '检查更新' }}
       </button>
     </div>
@@ -80,11 +133,10 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
         'is-ready': status?.phase === 'ready',
         'is-available': Boolean(status?.hasUpdate && !error && status?.phase !== 'error' && status?.phase !== 'ready'),
       }"
-      aria-live="polite">
-      <div v-if="status?.hasUpdate" class="update-heading transfer">
-        <strong>{{ status.incremental ? '文件级更新' : '完整安装包' }}</strong>
-        <span v-if="status.incremental && status.changedFiles">{{ status.changedFiles }} 项变更 · {{ megabytes(status.totalBytes) }} MB</span>
-        <span v-if="status.fullBytes">完整包 {{ megabytes(status.fullBytes) }} MB</span>
+      aria-live="polite"
+    >
+      <div v-if="transferSummary" class="update-heading transfer">
+        <strong>{{ transferSummary }}</strong>
       </div>
       <div class="update-status-row">
         <span
@@ -95,12 +147,13 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
             'bg-primary': Boolean(status?.hasUpdate && !error && status?.phase !== 'error' && status?.phase !== 'ready'),
             'bg-base-content/35': !error && status?.phase !== 'error' && status?.phase !== 'ready' && !status?.hasUpdate,
           }"
-          aria-hidden="true"></span>
+          aria-hidden="true"
+        ></span>
         <p class="update-status-text" :class="{ 'text-error': error || status?.phase === 'error' }" role="status">
           {{ error || status?.message }}
         </p>
-        <span v-if="status?.phase === 'downloading' && status.totalBytes" class="update-progress-meta">
-          {{ percent }}% · {{ megabytes(status.downloadedBytes) }} / {{ megabytes(status.totalBytes) }} MB
+        <span v-if="progressMeta" class="update-progress-meta">
+          {{ progressMeta }}
         </span>
       </div>
       <progress
@@ -108,14 +161,51 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
         class="ui-progress mt-2.5 w-full"
         :value="status.totalBytes ? status.downloadedBytes : undefined"
         :max="status.totalBytes || 1"
-        aria-label="安装包下载进度"></progress>
+        aria-label="安装包下载进度"
+      ></progress>
       <div v-if="status?.hasUpdate" class="update-heading update-buttons">
-        <button v-if="canDownload" class="ui-btn ui-btn-primary ui-btn-sm" type="button" @click="perform('download_update')">下载 v{{ status.latestVersion }}</button>
-        <button v-if="status.phase === 'downloading'" class="ui-btn ui-btn-secondary ui-btn-sm" type="button" :disabled="commandBusy" @click="perform('cancel_update_download')">取消下载</button>
-        <button v-if="status.phase === 'ready'" class="ui-btn ui-btn-primary ui-btn-sm" type="button" :disabled="development || busy" @click="install">退出并安装</button>
-        <button v-if="status.incremental && canDownload" class="ui-btn ui-btn-ghost ui-btn-sm" type="button" @click="perform('download_full_update')">下载完整安装包</button>
+        <button
+          v-if="canDownload"
+          class="ui-btn ui-btn-primary ui-btn-sm"
+          type="button"
+          @click="perform('download_update')"
+        >
+          下载 v{{ status.latestVersion }}
+        </button>
+        <button
+          v-if="status.phase === 'downloading'"
+          class="ui-btn ui-btn-secondary ui-btn-sm"
+          type="button"
+          :disabled="commandBusy"
+          @click="perform('cancel_update_download')"
+        >
+          取消下载
+        </button>
+        <button
+          v-if="status.phase === 'ready'"
+          class="ui-btn ui-btn-primary ui-btn-sm"
+          type="button"
+          :disabled="development || busy"
+          @click="install"
+        >
+          退出并安装
+        </button>
+        <button
+          v-if="status.incremental && canDownload"
+          class="ui-btn ui-btn-ghost ui-btn-sm"
+          type="button"
+          :title="fullPackageTooltip"
+          @click="perform('download_full_update')"
+        >
+          下载完整安装包
+        </button>
       </div>
-      <details v-if="notes.trim()" class="update-notes-card">
+      <details
+        v-if="notes.trim()"
+        class="update-notes-card"
+        :open="notesOpen"
+        @toggle="onNotesToggle"
+      >
         <summary class="update-notes-summary">
           <span class="update-notes-title">v{{ status?.latestVersion }} 更新说明</span>
           <span class="update-notes-hint">展开查看完整变更</span>
@@ -130,17 +220,19 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
   <li class="ui-list-row">
     <div class="local-setting-copy">
       <h3 id="automatic-update-label">自动检查与下载</h3>
-      <p>启动时静默检查，在后台下载变动文件。关闭后从下次启动起手动检查。</p>
+      <p>启动时与后台运行期间定期静默检查更新，并自动下载变动文件。</p>
     </div>
     <div class="local-setting-actions">
-      <button type="button" role="switch" class="ui-toggle ui-toggle-sm" aria-labelledby="automatic-update-label"
-        :aria-checked="status?.automatic ?? true" :disabled="!desktop || !status || commandBusy"
-        @click="perform('set_automatic_updates', { enabled: !status?.automatic })"></button>
+      <button
+        type="button"
+        role="switch"
+        class="ui-toggle ui-toggle-sm"
+        aria-labelledby="automatic-update-label"
+        :aria-checked="status?.automatic ?? true"
+        :disabled="!desktop || !status || commandBusy"
+        @click="perform('set_automatic_updates', { enabled: !status?.automatic })"
+      ></button>
     </div>
-  </li>
-  <li class="update-safety">
-    <strong>安装前确认</strong>
-    <p>录制中或正在准备录制时无法安装。退出前会检查未保存的草稿和后台任务，保留项目、素材和连接设置。</p>
   </li>
 </template>
 
@@ -148,29 +240,21 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
 .update-overview {
   background: linear-gradient(112deg, color-mix(in oklab, var(--color-primary) 7%, transparent), transparent 85%);
 }
-.update-heading.transfer, .update-safety {
+.update-heading.transfer {
   font-size: 13px;
   line-height: 1.65;
   color: var(--text-secondary);
 }
-.update-safety { display: block; padding: 16px 20px; border-top: 1px solid var(--app-border); }
-.update-safety p { margin: 4px 0 0; }
 .transfer { margin-bottom: 8px; }
-.transfer strong, .update-safety strong { color: var(--color-base-content); }
+.transfer strong { color: var(--color-base-content); }
 .update-buttons { margin-top: 12px; }
 .update-status-text { min-width: 0; overflow-wrap: anywhere; }
-.update-version-badge { font-size: 17px; color: var(--color-primary); }
 
 .update-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.update-version-badge {
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-weight: 500;
 }
 
 .update-panel {
@@ -298,72 +382,87 @@ onUnmounted(() => { stopped = true; if (timer !== undefined) clearTimeout(timer)
   margin: 0;
   font-size: 13.5px;
   font-weight: 650;
-  color: var(--color-base-content);
+  color: var(--text);
 }
 
 .update-notes :deep(h3),
-.update-notes :deep(h4),
-.update-notes :deep(h5),
-.update-notes :deep(h6) {
+.update-notes :deep(h4) {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-base-content);
+  color: var(--text);
 }
 
-.update-notes > :deep(* + *) {
-  margin-block-start: 0.65rem;
+.update-notes :deep(h1 + *),
+.update-notes :deep(h2 + *),
+.update-notes :deep(h3 + *),
+.update-notes :deep(h4 + *) {
+  margin-top: 6px;
+}
+
+.update-notes :deep(* + h1),
+.update-notes :deep(* + h2),
+.update-notes :deep(* + h3),
+.update-notes :deep(* + h4) {
+  margin-top: 12px;
+}
+
+.update-notes :deep(p),
+.update-notes :deep(ul),
+.update-notes :deep(ol),
+.update-notes :deep(blockquote),
+.update-notes :deep(pre) {
+  margin: 0;
+}
+
+.update-notes :deep(* + p),
+.update-notes :deep(* + ul),
+.update-notes :deep(* + ol),
+.update-notes :deep(* + blockquote),
+.update-notes :deep(* + pre) {
+  margin-top: 8px;
+}
+
+.update-notes :deep(ul),
+.update-notes :deep(ol) {
+  padding-left: 1.25rem;
 }
 
 .update-notes :deep(ul) {
-  margin: 0;
   list-style: disc;
-  padding-inline-start: 1.25rem;
 }
 
 .update-notes :deep(ol) {
-  margin: 0;
   list-style: decimal;
-  padding-inline-start: 1.25rem;
-}
-
-.update-notes :deep(li) {
-  color: var(--text-secondary);
 }
 
 .update-notes :deep(li + li) {
-  margin-block-start: 0.3rem;
+  margin-top: 4px;
 }
 
-.update-notes :deep(strong) {
-  color: var(--color-base-content);
-  font-weight: 600;
-}
-
-.update-notes :deep(blockquote) {
-  border-inline-start: 2px solid var(--color-base-300);
-  padding-inline-start: 0.75rem;
-  color: var(--text-secondary);
+.update-notes :deep(code) {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-soft);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
 }
 
 .update-notes :deep(pre) {
   overflow-x: auto;
-  padding: 0.5rem 0.65rem;
+  padding: 8px 10px;
+  border-radius: 7px;
   background: var(--surface-soft);
-  border-radius: 6px;
 }
 
-.update-notes :deep(:not(pre) > code) {
-  padding: 0.1em 0.38em;
-  background: var(--surface-soft);
-  border: 1px solid var(--app-border);
-  border-radius: 4px;
-  font-size: 0.9em;
-  color: var(--color-base-content);
+.update-notes :deep(pre code) {
+  padding: 0;
+  background: transparent;
 }
 
-.update-notes :deep(:is(th, td)) {
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--color-base-300);
+.update-notes :deep(blockquote) {
+  padding-left: 10px;
+  border-left: 2px solid var(--app-border);
+  color: var(--text-secondary);
 }
 </style>

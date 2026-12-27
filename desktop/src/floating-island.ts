@@ -17,7 +17,7 @@ export type FloatingWorkbenchAction =
   | { kind: 'finecut'; sessionId?: string }
   | { kind: 'projects'; assetId?: string; title?: string; scope?: string }
   | { kind: 'publish' }
-  | { kind: 'settings'; section: 'storage' | 'update' }
+  | { kind: 'settings'; section: 'storage' | 'about' | 'update' }
 
 type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>
 

@@ -206,6 +206,9 @@ async function verify() {
   session.busy=false
   await workspace.go('settings')
   assert.equal(router.currentRoute.value.name,'settings')
+  await router.push('/settings?section=update')
+  assert.equal(router.currentRoute.value.name,'local-settings','Legacy update settings link redirects to local about section')
+  assert.equal(router.currentRoute.value.query.section,'about')
   await workspace.go('local-settings')
   assert.equal(router.currentRoute.value.name,'local-settings','Local settings is reachable as its own sidebar destination')
   assert.equal(router.hasRoute('appearance'),false,'Appearance is part of local settings')

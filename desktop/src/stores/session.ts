@@ -18,6 +18,12 @@ export type SettingsSectionId =
   | 'update'
   | 'about'
 
+export function normalizeSettingsSection(section?: SettingsSectionId | string | null): SettingsSectionId {
+  if (!section) return 'appearance'
+  if (section === 'update') return 'about'
+  return section as SettingsSectionId
+}
+
 export type SettingsPlatformId = 'xingdou' | 'daduoduo' | 'xingdongli'
 export type SkillsManagerRequest = {
   category?: 'editing' | 'cover' | 'copy'
@@ -32,7 +38,7 @@ export const useSessionStore = defineStore('session', () => {
   const activityRevision = ref(0)
   const recordingTarget = ref<{ id: string; sessionId: string } | null>(null)
   const finecutHandoff = ref<{ assetId?: string; importJobId?: string; productName?: string } | null>(null)
-  const settingsTarget = ref<'storage' | 'update' | null>(null)
+  const settingsTarget = ref<'storage' | 'about' | 'update' | null>(null)
   const settingsModalOpen = ref(false)
   const settingsSection = ref<SettingsSectionId>('appearance')
   const settingsPlatform = ref<SettingsPlatformId | null>(null)
@@ -48,7 +54,7 @@ export const useSessionStore = defineStore('session', () => {
     await connecting
   }
   function openSettings(section?: SettingsSectionId, platform?: SettingsPlatformId | null) {
-    if (section) settingsSection.value = section
+    if (section) settingsSection.value = normalizeSettingsSection(section)
     if (platform !== undefined) settingsPlatform.value = platform
     skillsManagerOpen.value = false
     settingsModalOpen.value = true

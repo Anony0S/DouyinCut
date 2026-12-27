@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import SelectionSlider from "../components/SelectionSlider.vue";
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { useSessionStore } from "../stores/session";
 import { api } from "../api";
+import { registerExitGuard } from "../exit-guards";
+import AboutSettings from "../components/AboutSettings.vue";
 import AppearanceSettings from "../components/AppearanceSettings.vue";
 import JianyingDraftsSetting from "../components/JianyingDraftsSetting.vue";
 import LiveIcon from "../components/live/LiveIcon.vue";
-import SoftwareUpdate from "../components/SoftwareUpdate.vue";
 import StorageCleanupSection from "../components/StorageCleanupSection.vue";
 import WindowSettings from "../components/WindowSettings.vue";
 import AppModal from "../components/ui/AppModal.vue";
@@ -20,25 +22,49 @@ const localSections = [
   { id: "window", label: "窗口与启动", icon: "window" },
   { id: "jianying", label: "剪映设置", icon: "sliders" },
   { id: "storage", label: "存储与目录", icon: "folder" },
-  { id: "update", label: "软件更新", icon: "download" },
+  { id: "about", label: "关于", icon: "info" },
 ] as const;
 type LocalSectionId = (typeof localSections)[number]["id"];
+type LocalSectionInput = LocalSectionId | "update";
+
+function normalizeLocalSection(section?: string | null): LocalSectionId | null {
+  if (!section) return null;
+  if (section === "update" || section === "about") return "about";
+  if (section === "appearance" || section === "window" || section === "jianying" || section === "storage") {
+    return section;
+  }
+  return null;
+}
+
 const props = defineProps<{
   embedded?: boolean;
-  section?: LocalSectionId;
+  section?: LocalSectionInput;
 }>();
 const emit = defineEmits<{
   "subtitle-dirty": [value: boolean];
   "update-available": [value: boolean];
 }>();
-const activeSection = ref<LocalSectionId>(props.section || "appearance");
+const route = useRoute();
+const activeSection = ref<LocalSectionId>(normalizeLocalSection(props.section) || "appearance");
 const session = useSessionStore();
 watch(() => props.section, section => {
-  if (section) activeSection.value = section;
+  const normalized = normalizeLocalSection(section);
+  if (normalized) activeSection.value = normalized;
 }, { immediate: true });
+watch(
+  () => [props.embedded, route.query.section] as const,
+  ([embedded, querySection]) => {
+    if (embedded) return;
+    const raw = Array.isArray(querySection) ? querySection[0] : querySection;
+    const normalized = normalizeLocalSection(raw);
+    if (normalized) activeSection.value = normalized;
+  },
+  { immediate: true },
+);
 watch(() => session.settingsTarget, section => {
   if (!section) return;
-  activeSection.value = section;
+  const normalized = normalizeLocalSection(section);
+  if (normalized) activeSection.value = normalized;
   session.settingsTarget = null;
 }, { immediate: true });
 const subtitleDirty = ref(false);
@@ -47,6 +73,14 @@ const workDirPath = ref("");
 watch(subtitleDirty, value => { if (props.embedded) emit("subtitle-dirty", value); }, { immediate: true });
 watch(hasUpdateAvailable, value => { if (props.embedded) emit("update-available", value); }, { immediate: true });
 const hasUnsavedChanges = computed(() => subtitleDirty.value);
+let unregisterExitGuard: (() => void) | null = null;
+onMounted(() => {
+  unregisterExitGuard = registerExitGuard(() => hasUnsavedChanges.value);
+});
+onUnmounted(() => {
+  unregisterExitGuard?.();
+  unregisterExitGuard = null;
+});
 defineExpose({ hasUnsavedChanges });
 
 function onLocalTabKeydown(event: KeyboardEvent, index: number) {
@@ -128,7 +162,7 @@ async function openWorkDirectory() {
     <div v-if="!embedded" class="local-page-heading">
       <div class="min-w-0">
         <h1 class="page-title"><LiveIcon name="server" />本地设置</h1>
-        <p class="page-subtitle">管理界面外观、窗口启动行为、剪映草稿、工作目录与软件更新。</p>
+        <p class="page-subtitle">管理界面外观、窗口启动行为、剪映草稿、工作目录与关于信息。</p>
       </div>
       <div class="local-version-pill">
         <LiveIcon name="server" />
@@ -158,7 +192,7 @@ async function openWorkDirectory() {
           title="字幕样式有未保存的更改"
           aria-hidden="true"></span>
         <span
-          v-else-if="section.id === 'update' && hasUpdateAvailable"
+          v-else-if="section.id === 'about' && hasUpdateAvailable"
           class="local-tab-dot bg-primary"
           title="发现新版本"
           aria-hidden="true"></span>
@@ -257,25 +291,11 @@ async function openWorkDirectory() {
       </section>
 
       <section
-        id="local-panel-update"
-        v-show="activeSection === 'update'"
+        v-if="!embedded && activeSection === 'about'"
+        id="local-panel-about"
         role="tabpanel"
-        aria-labelledby="local-tab-update"
-        class="settings-card">
-        <div class="settings-card-header">
-          <div class="settings-card-title-group">
-            <div class="settings-service-icon is-platform" aria-hidden="true">
-              <LiveIcon name="download" />
-            </div>
-            <div class="min-w-0">
-              <h2>软件更新</h2>
-              <p>GitHub Releases · Windows x64 正式版</p>
-            </div>
-          </div>
-        </div>
-        <ul class="ui-list local-settings-list">
-          <SoftwareUpdate @update-available="hasUpdateAvailable = $event" />
-        </ul>
+        aria-labelledby="local-tab-about">
+        <AboutSettings @update-available="hasUpdateAvailable = $event" />
       </section>
     </div>
 

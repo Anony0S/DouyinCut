@@ -77,7 +77,12 @@ commands.allow = ["pick_source_video"]
 [[permission]]
 identifier = "allow-local-maintenance"
 description = "允许工作台执行本地目录和版本维护操作"
-commands.allow = ["pick_jianying_drafts_dir", "pick_finecut_export_dir", "delete_workspace_config", "relaunch", "check_for_update", "get_update_status", "download_update", "cancel_update_download", "install_update"]
+commands.allow = ["pick_jianying_drafts_dir", "pick_finecut_export_dir", "delete_workspace_config", "relaunch", "check_for_update", "get_update_status", "download_update", "download_full_update", "set_automatic_updates", "cancel_update_download", "install_update"]
+
+[[permission]]
+identifier = "allow-notification-navigation"
+description = "允许主工作台读取系统通知点击带入的待跳转目标"
+commands.allow = ["take_pending_notification_navigation"]
 
 [[permission]]
 identifier = "allow-workbench-floating-island"

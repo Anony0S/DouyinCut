@@ -603,6 +603,9 @@ pub fn complete_exit(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Res
     }
     crate::floating_island::close_floating_window(&app);
     crate::window_preferences::save_all_window_states(&app);
+    if let Some(updates) = app.try_state::<crate::updates::UpdateHost>() {
+        updates.begin_shutdown();
+    }
     thread::spawn(move || {
         let result = app.state::<SessionHost>().shutdown();
         if let Err(message) = result {

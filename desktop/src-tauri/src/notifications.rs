@@ -216,10 +216,16 @@ pub fn parse_navigation_url(raw: &str, expected_scheme: &str) -> Option<Floating
         "publish" => Some(FloatingWorkbenchAction::Publish),
         "settings" => {
             let section = section?;
-            if !matches!(section.as_str(), "storage" | "update") {
+            if !matches!(section.as_str(), "storage" | "update" | "about") {
                 return None;
             }
-            Some(FloatingWorkbenchAction::Settings { section })
+            Some(FloatingWorkbenchAction::Settings {
+                section: if section == "update" {
+                    "about".into()
+                } else {
+                    section
+                },
+            })
         }
         _ => None,
     }
@@ -269,9 +275,114 @@ pub fn handle_instance_activation(app: &tauri::AppHandle) {
     if matches!(action, FloatingWorkbenchAction::Restore) {
         return;
     }
-    match crate::floating_island::navigate_workbench(app, &action) {
-        Ok(true) => {}
-        _ => host.store(action),
+    // Store first, then emit a lightweight wake event so the frontend consumes the
+    // action atomically on either hot-start (listener ready) or cold-start (onMounted).
+    host.store(action);
+    if let Some(main) = app
+        .get_webview_window("workbench")
+        .or_else(|| app.get_webview_window("main"))
+    {
+        let _ = main.eval("window.dispatchEvent(new Event('douyincut-notification-wake'))");
+    }
+}
+
+pub fn is_main_window_foreground(app: &tauri::AppHandle) -> bool {
+    let Some(window) = app
+        .get_webview_window("workbench")
+        .or_else(|| app.get_webview_window("main"))
+    else {
+        return false;
+    };
+    window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(false)
+        && window.is_focused().unwrap_or(false)
+}
+
+pub fn build_navigation_url(action: &FloatingWorkbenchAction, scheme: &str) -> Option<String> {
+    let scheme = scheme.trim().to_ascii_lowercase();
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let mut url = Url::parse(&format!("{scheme}://navigate")).ok()?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        match action {
+            FloatingWorkbenchAction::Restore => {
+                pairs.append_pair("kind", "restore");
+            }
+            FloatingWorkbenchAction::LiveMonitoring { room_id, session_id } => {
+                pairs.append_pair("kind", "live-monitoring");
+                if let Some(id) = room_id.as_deref().and_then(clean_param) {
+                    pairs.append_pair("roomId", &id);
+                }
+                if let Some(id) = session_id.as_deref().and_then(clean_param) {
+                    pairs.append_pair("sessionId", &id);
+                }
+            }
+            FloatingWorkbenchAction::Finecut { session_id } => {
+                pairs.append_pair("kind", "finecut");
+                if let Some(id) = session_id.as_deref().and_then(clean_param) {
+                    pairs.append_pair("sessionId", &id);
+                }
+            }
+            FloatingWorkbenchAction::Projects {
+                asset_id,
+                title,
+                scope,
+            } => {
+                pairs.append_pair("kind", "projects");
+                if let Some(id) = asset_id.as_deref().and_then(clean_param) {
+                    pairs.append_pair("assetId", &id);
+                }
+                if let Some(value) = title.as_deref().and_then(clean_param) {
+                    pairs.append_pair("title", &value);
+                }
+                if let Some(value) = scope.as_deref().and_then(clean_param) {
+                    pairs.append_pair("scope", &value);
+                }
+            }
+            FloatingWorkbenchAction::Publish => {
+                pairs.append_pair("kind", "publish");
+            }
+            FloatingWorkbenchAction::Settings { section } => {
+                pairs.append_pair("kind", "settings");
+                if let Some(value) = clean_param(section) {
+                    pairs.append_pair("section", &value);
+                }
+            }
+        }
+    }
+    Some(url.into())
+}
+
+pub fn show_windows_toast(title: &str, body: &str, action: Option<&FloatingWorkbenchAction>) {
+    #[cfg(windows)]
+    {
+        let title = title.chars().take(120).collect::<String>();
+        let body = body.chars().take(240).collect::<String>();
+        let aumid = app_user_model_id().to_owned();
+        let scheme = protocol_scheme();
+        let launch_url = if platform::protocol_handler_available(scheme) {
+            action
+                .and_then(|value| build_navigation_url(value, scheme))
+                .or_else(|| Some(format!("{scheme}://navigate?kind=restore")))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let _ = std::thread::Builder::new()
+            .name("douyincut-toast".into())
+            .spawn(move || {
+                platform::send_toast(&aumid, &title, &body, &launch_url);
+            });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body, action);
     }
 }
 
@@ -309,14 +420,37 @@ pub fn register_windows_notifications(app: &tauri::AppHandle) {
 
 #[cfg(windows)]
 mod platform {
-    use std::path::Path;
+    use std::{
+        os::windows::process::CommandExt,
+        path::Path,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
     use windows_sys::Win32::{
         System::Registry::{
-            RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-            REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+            RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+            HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+            REG_SZ,
         },
         UI::Shell::SetCurrentProcessExplicitAppUserModelID,
     };
+
+    const TOAST_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
+$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text></text><text></text></binding></visual></toast>')
+if ($env:DOUYINCUT_TOAST_LAUNCH) {
+  $xml.DocumentElement.SetAttribute('activationType', 'protocol')
+  $xml.DocumentElement.SetAttribute('launch', $env:DOUYINCUT_TOAST_LAUNCH)
+}
+$texts = $xml.GetElementsByTagName('text')
+$texts.Item(0).AppendChild($xml.CreateTextNode($env:DOUYINCUT_TOAST_TITLE)) | Out-Null
+$texts.Item(1).AppendChild($xml.CreateTextNode($env:DOUYINCUT_TOAST_BODY)) | Out-Null
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:DOUYINCUT_TOAST_APP).Show($toast)
+"#;
 
     fn to_wide_nul(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
@@ -433,6 +567,90 @@ mod platform {
         }
         Ok(())
     }
+
+    pub(super) fn protocol_handler_available(scheme: &str) -> bool {
+        let subkey = to_wide_nul(&format!("Software\\Classes\\{scheme}\\shell\\open\\command"));
+        unsafe {
+            let mut key: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0
+            {
+                return false;
+            }
+            let mut kind: u32 = 0;
+            let mut size: u32 = 0;
+            let query = RegQueryValueExW(
+                key,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut size,
+            );
+            if query != 0 || kind != REG_SZ || size < 2 {
+                RegCloseKey(key);
+                return false;
+            }
+            let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+            let read = RegQueryValueExW(
+                key,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buffer.as_mut_ptr() as *mut u8,
+                &mut size,
+            );
+            RegCloseKey(key);
+            if read != 0 {
+                return false;
+            }
+            let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            let command = String::from_utf16_lossy(&buffer[..len]);
+            let trimmed = command.trim();
+            let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else {
+                trimmed.split_whitespace().next().unwrap_or("")
+            };
+            !exe.is_empty() && Path::new(exe).is_file()
+        }
+    }
+
+    pub(super) fn send_toast(aumid: &str, title: &str, body: &str, launch_url: &str) {
+        let mut child = match Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                TOAST_SCRIPT,
+            ])
+            .env("DOUYINCUT_TOAST_APP", aumid)
+            .env("DOUYINCUT_TOAST_TITLE", title)
+            .env("DOUYINCUT_TOAST_BODY", body)
+            .env("DOUYINCUT_TOAST_LAUNCH", launch_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return,
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +701,35 @@ mod tests {
             }
             other => panic!("unexpected action: {other:?}"),
         }
+
+        let about = parse_navigation_url(
+            "douyincut://navigate?kind=settings&section=about",
+            "douyincut",
+        )
+        .expect("settings about url must parse");
+        assert!(matches!(
+            about,
+            FloatingWorkbenchAction::Settings { section } if section == "about"
+        ));
+
+        let legacy_update = parse_navigation_url(
+            "douyincut://navigate?kind=settings&section=update",
+            "douyincut",
+        )
+        .expect("legacy settings update url must normalize to about");
+        assert!(matches!(
+            legacy_update,
+            FloatingWorkbenchAction::Settings { section } if section == "about"
+        ));
+
+        let built = build_navigation_url(
+            &FloatingWorkbenchAction::Settings {
+                section: "about".into(),
+            },
+            "douyincut",
+        )
+        .expect("build_navigation_url must succeed");
+        assert_eq!(built, "douyincut://navigate?kind=settings&section=about");
     }
 
     #[test]

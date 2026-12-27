@@ -33,6 +33,9 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
     try {
       if(session.busy && from.matched.length) throw new Error('当前操作正在保存或提交，请完成后再切换页面')
       session.error=''
+      if(to.name==='settings' && (to.query.section==='about' || to.query.section==='update')) {
+        return {name:'local-settings',query:{section:'about'},replace:true}
+      }
       if(to.name==='projects') {
         const query: Record<string, string | undefined>=filterQuery(projectFilter(to.query))
         if(to.query.kind==='finecut' || to.query.kind==='roughcut') query.kind=to.query.kind

@@ -307,7 +307,7 @@ async function control(job: ActivityJob) {
   await retry()
 }
 
-async function showSettings(section: 'storage' | 'update') {
+async function showSettings(section: 'storage' | 'about' | 'update') {
   close()
   if (props.floating) {
     emit('openWorkbench', { kind: 'settings', section })
@@ -423,7 +423,7 @@ defineExpose({ close, leave, measureHitRegions })
                   {{ item.name }} <b>{{ item.value }}</b>
                 </span>
               </button>
-              <button v-if="updateText" class="update-link" type="button" :disabled="blocked" @click="showSettings('update')">
+              <button v-if="updateText" class="update-link" type="button" :disabled="blocked" @click="showSettings('about')">
                 <LiveIcon name="download" />{{ updateText }} · v{{ version }} <span>查看更新</span>
               </button>
               <div class="island-scroll">

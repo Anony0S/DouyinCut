@@ -485,13 +485,18 @@ pub(super) async fn checksum(
     Ok(bytes)
 }
 
-pub(super) async fn download(host: &UpdateHost, assets: &Assets, version: &str) -> Result<()> {
+pub(super) async fn download(
+    host: &UpdateHost,
+    assets: &Assets,
+    version: &str,
+    on_plan_ready: impl Fn() + Send,
+) -> Result<()> {
     let root = std::env::current_exe()
         .map_err(err)?
         .parent()
         .unwrap()
         .to_owned();
-    stage_files(host, assets, version, root, key()?).await
+    stage_files(host, assets, version, root, key()?, on_plan_ready).await
 }
 
 async fn stage_files(
@@ -500,6 +505,7 @@ async fn stage_files(
     version: &str,
     root: PathBuf,
     key: VerifyingKey,
+    on_plan_ready: impl Fn() + Send,
 ) -> Result<()> {
     let http = http_client()?;
     let cancel = &host.cancelled;
@@ -528,8 +534,14 @@ async fn stage_files(
     host.change(|s| {
         s.status.total_bytes = total;
         s.status.changed_files = changes.len();
-        s.status.message = format!("正在准备 {} 项文件变更", changes.len());
+        s.status.plan_ready = true;
+        s.status.message = if total == 0 {
+            "已完成比对，无需额外下载文件".into()
+        } else {
+            format!("正在准备 {} 项文件变更", changes.len())
+        };
     });
+    on_plan_ready();
     let mut done = 0;
     for change in changes {
         let Some(i) = change.source else { continue };
@@ -563,7 +575,7 @@ async fn stage_files(
                 }
                 hash.update(&chunk);
                 file.write_all(&chunk).map_err(err)?;
-                host.change(|s| s.status.downloaded_bytes = done + received);
+                host.record_download_progress(done + received);
             }
         }
         if received != f.size || format!("{:x}", hash.finalize()) != f.sha256 {
@@ -576,6 +588,8 @@ async fn stage_files(
     if cancel.load(Ordering::SeqCst) {
         return Err("下载已取消".into());
     }
+    state.speed.reset();
+    state.status.download_speed_bps = 0;
     state.stage = Some(Stage {
         temp,
         version: version.into(),
@@ -1068,6 +1082,7 @@ mod tests {
                 "9.0.0",
                 dir.to_owned(),
                 public,
+                || {},
             )
             .await
             .unwrap();

@@ -10,7 +10,21 @@ export type UpdateStatus = {
   hasUpdate: boolean
   downloadedBytes: number
   totalBytes: number
+  downloadSpeedBps?: number
+  planReady?: boolean
   message: string
+}
+
+export function formatMegabytes(bytes: number): string {
+  return (bytes / 1024 / 1024).toFixed(1)
+}
+
+export function formatDownloadSpeed(bytesPerSecond?: number): string {
+  if (!bytesPerSecond || bytesPerSecond <= 0) return ''
+  if (bytesPerSecond >= 1024 * 1024) {
+    return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+  }
+  return `${Math.max(1, Math.round(bytesPerSecond / 1024))} KB/s`
 }
 
 export function desktopUpdatesAvailable(): boolean {

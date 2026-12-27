@@ -3,6 +3,7 @@ import { apiJson } from '../api'
 import { activityPreferences as prefs } from '../appearance'
 import { updateCommand, type UpdateStatus } from '../services/updates'
 import { useSessionStore } from '../stores/session'
+import { useUpdateStatus } from './useUpdateStatus'
 
 type Resources = {
   cpu_percent: number | null
@@ -23,7 +24,8 @@ export function updateLabel(status?: UpdateStatus) {
   if (!status?.hasUpdate || !status.latestVersion) return ''
   if (status.phase === 'error') return '更新失败，查看详情'
   if (status.phase === 'installing') return '正在退出并安装'
-  if (status.phase === 'downloading' && status.incremental && !status.totalBytes) return '正在比对更新文件'
+  if (status.phase === 'downloading' && status.incremental && !status.planReady && !status.totalBytes) return '正在比对更新文件'
+  if (status.phase === 'downloading' && status.planReady && !status.totalBytes) return '正在校验更新文件'
   if (status.phase === 'ready') return '更新已就绪'
   if (status.phase === 'available') return '发现新版本'
   if (status.phase === 'downloading') {
@@ -39,7 +41,13 @@ export function useActivityIndicators(options?: { active?: Ref<boolean> }) {
   const isActive = computed(() => options?.active ? options.active.value : visible.value)
   const sample = shallowRef<Resources>()
   const alerts = shallowRef(resourceAlerts())
-  const update = shallowRef<UpdateStatus>()
+  const updateEnabled = computed(() => isActive.value && prefs.value.updates)
+  const sharedUpdate = options?.active ? null : useUpdateStatus({ active: updateEnabled, trackVisibility: false })
+  const floatingUpdate = shallowRef<UpdateStatus>()
+  const update = computed<UpdateStatus | undefined>(() => {
+    if (!updateEnabled.value) return undefined
+    return sharedUpdate ? (sharedUpdate.status.value ?? undefined) : floatingUpdate.value
+  })
   const version = computed(() => update.value?.latestVersion)
   const updatePhase = computed(() => update.value?.phase ?? 'idle')
   const updateText = computed(() => updateLabel(update.value))
@@ -95,23 +103,25 @@ export function useActivityIndicators(options?: { active?: Ref<boolean> }) {
     void read()
   })
 
-  watch(() => isActive.value && prefs.value.updates, (enabled, _, cleanup) => {
-    if (!enabled) return
-    let stopped = false
-    let timer: number | undefined
-    async function read() {
-      // Only read the local updater. Startup checks run independently of this indicator.
-      const status = await updateCommand<UpdateStatus>('get_update_status').catch(() => undefined)
-      if (stopped) return
-      update.value = status
-      timer = window.setTimeout(read, status?.phase === 'downloading' ? 2000 : 10000)
-    }
-    cleanup(() => {
-      stopped = true
-      window.clearTimeout(timer)
-      update.value = undefined
+  if (options?.active) {
+    watch(() => updateEnabled.value, (enabled, _, cleanup) => {
+      if (!enabled) return
+      let stopped = false
+      let timer: number | undefined
+      async function read() {
+        // Floating window runs in its own WebView and reads local updater state directly.
+        const status = await updateCommand<UpdateStatus>('get_update_status').catch(() => undefined)
+        if (stopped) return
+        floatingUpdate.value = status
+        timer = window.setTimeout(read, status?.phase === 'downloading' ? 2000 : 10000)
+      }
+      cleanup(() => {
+        stopped = true
+        window.clearTimeout(timer)
+        floatingUpdate.value = undefined
+      })
+      void read()
     })
-    void read()
-  })
+  }
   return { metrics, alerts, version, updatePhase, updateText }
 }

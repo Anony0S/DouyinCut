@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useSessionStore, type SettingsSectionId } from '../stores/session'
+import { useSessionStore, normalizeSettingsSection, type SettingsSectionId } from '../stores/session'
 import { provideOverlayPortal, useOverlayEntry } from '../composables/useOverlayStack'
 import LiveIcon from './live/LiveIcon.vue'
+import AboutSettings from './AboutSettings.vue'
 import LocalSettingsView from '../views/LocalSettingsView.vue'
 import SettingsView from '../views/SettingsView.vue'
 
-declare const __APP_VERSION__: string
-const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
-
-type LocalSectionId = 'appearance' | 'window' | 'jianying' | 'storage' | 'update'
+type LocalSectionId = 'appearance' | 'window' | 'jianying' | 'storage'
 type CloudSectionId = 'model-providers' | 'model-assignments' | 'finecut' | 'oss' | 'douyin' | 'product-platform'
 
 type SettingsNavItem = {
@@ -104,24 +102,16 @@ const NAV_ITEMS: readonly SettingsNavItem[] = [
     keywords: '商品 平台 星斗 达多多 星动力 橱窗 选品 短信 登录 达人',
   },
   {
-    id: 'update',
-    label: '软件更新',
-    subtitle: '检查并安装 DouyinCut 正式版更新，保留现有项目与配置。',
-    icon: 'download',
-    group: 'footer',
-    keywords: '更新 升级 新版本 release 安装 检查更新',
-  },
-  {
     id: 'about',
-    label: '关于与状态',
-    subtitle: '查看当前版本、本地服务连接状态、数据安全与常用快捷键。',
+    label: '关于',
+    subtitle: '查看当前版本、软件更新与数据安全说明。',
     icon: 'info',
     group: 'footer',
-    keywords: '关于 版本 状态 连接 本地服务 快捷键 凭据 安全',
+    keywords: '关于 版本 更新 升级 新版本 release 安装 检查更新 快捷键 凭据 安全',
   },
 ] as const
 
-const LOCAL_SET = new Set<string>(['appearance', 'window', 'jianying', 'storage', 'update'])
+const LOCAL_SET = new Set<string>(['appearance', 'window', 'jianying', 'storage'])
 const CLOUD_SET = new Set<string>(['model-providers', 'model-assignments', 'finecut', 'oss', 'douyin', 'product-platform'])
 
 const GROUP_LABELS: { id: 'local' | 'cloud' | 'account'; title: string }[] = [
@@ -131,7 +121,7 @@ const GROUP_LABELS: { id: 'local' | 'cloud' | 'account'; title: string }[] = [
 ]
 
 const session = useSessionStore()
-const { connected, busy, settingsModalOpen, settingsSection, skillsManagerOpen, hasUpdateAvailable } = storeToRefs(session)
+const { busy, settingsModalOpen, settingsSection, skillsManagerOpen, hasUpdateAvailable } = storeToRefs(session)
 
 const searchInput = ref<HTMLInputElement | null>(null)
 const contentBody = ref<HTMLElement | null>(null)
@@ -139,7 +129,6 @@ const searchQuery = ref('')
 const localMounted = ref(false)
 const cloudMounted = ref(false)
 const confirmDiscard = ref(false)
-const reconnecting = ref(false)
 const wasSuspendedByChild = ref(false)
 
 type CloudMetaMap = Partial<Record<CloudSectionId, { status: 'ready' | 'partial' | 'empty'; dirty: boolean }>>
@@ -210,7 +199,12 @@ watch(
       wasSuspendedByChild.value = false
       return
     }
-    syncMountedPanels(section)
+    const normalized = normalizeSettingsSection(section)
+    if (normalized !== section) {
+      settingsSection.value = normalized
+      return
+    }
+    syncMountedPanels(normalized)
     void nextTick(() => {
       if (contentBody.value) contentBody.value.scrollTop = 0
     })
@@ -225,8 +219,9 @@ watch(skillsManagerOpen, (open) => {
 })
 
 function selectSection(id: SettingsSectionId) {
-  settingsSection.value = id
-  syncMountedPanels(id)
+  const normalized = normalizeSettingsSection(id)
+  settingsSection.value = normalized
+  syncMountedPanels(normalized)
 }
 
 function jumpFirstSearchMatch() {
@@ -247,19 +242,6 @@ function requestClose() {
 function discardAndClose() {
   confirmDiscard.value = false
   session.closeSettings()
-}
-
-async function retryConnect() {
-  if (reconnecting.value) return
-  reconnecting.value = true
-  try {
-    await session.connect()
-    if (connected.value) session.message = '本地服务已重新连接'
-  } catch (cause) {
-    session.report(cause)
-  } finally {
-    reconnecting.value = false
-  }
 }
 
 const activeCloudMeta = computed(() => {
@@ -283,11 +265,8 @@ function dotFor(id: SettingsSectionId): { cls: string; title: string } | null {
   if (id === 'jianying' && subtitleDirty.value) {
     return { cls: 'bg-warning', title: '字幕样式有未保存的更改' }
   }
-  if (id === 'update' && hasUpdateAvailable.value) {
+  if (id === 'about' && hasUpdateAvailable.value) {
     return { cls: 'bg-primary', title: '发现新版本' }
-  }
-  if (id === 'about' && !connected.value) {
-    return { cls: 'bg-warning', title: '本地服务未连接' }
   }
   if (CLOUD_SET.has(id)) {
     const meta = cloudMeta.value[id as CloudSectionId]
@@ -501,84 +480,10 @@ defineExpose({ requestClose })
               @navigate-section="selectSection($event)"
             />
 
-            <section v-if="settingsSection === 'about'" class="usm-about-stack">
-              <div class="settings-card usm-about-card">
-                <div class="usm-about-brand">
-                  <span class="brand-icon" aria-hidden="true">
-                    <svg viewBox="0 0 32 32" fill="currentColor">
-                      <path fill-rule="evenodd" d="M6 5h8a11 11 0 0 1 0 22H6v-8l4-2v6h4a7 7 0 0 0 0-14h-4v5l-4 2z" />
-                      <path d="M13 12.5 19 16l-6 3.5z" />
-                    </svg>
-                  </span>
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <h4 class="usm-about-name">DouyinCut</h4>
-                      <span class="ui-badge ui-badge-accent font-mono">v{{ appVersion }}</span>
-                    </div>
-                    <p class="usm-about-desc">服装直播切片、ASR 粗剪、AI 精剪与剪映工程协作工作台</p>
-                  </div>
-                  <button
-                    type="button"
-                    class="ui-btn ui-btn-secondary ui-btn-sm"
-                    @click="selectSection('update')"
-                  >
-                    <LiveIcon name="download" />检查更新
-                  </button>
-                </div>
-
-                <ul class="ui-list usm-about-list">
-                  <li class="usm-about-row">
-                    <div>
-                      <strong>本地后端服务</strong>
-                      <p>管理视频导入、FFmpeg 媒体处理、任务调度与本机项目库。</p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <span
-                        class="usm-status-pill"
-                        :class="connected ? 'is-online' : 'is-offline'"
-                      >
-                        <span class="usm-status-dot" aria-hidden="true"></span>
-                        {{ connected ? '已连接' : '未连接' }}
-                      </span>
-                      <button
-                        v-if="!connected"
-                        type="button"
-                        class="ui-btn ui-btn-primary ui-btn-xs"
-                        :disabled="reconnecting"
-                        @click="retryConnect"
-                      >
-                        {{ reconnecting ? '连接中…' : '重新连接' }}
-                      </button>
-                    </div>
-                  </li>
-
-                  <li class="usm-about-row">
-                    <div>
-                      <strong>凭据与数据边界</strong>
-                      <p>模型密钥、OSS 凭据与平台令牌保存在 Windows 凭据管理器，视频原件与项目库留在本机工作目录。</p>
-                    </div>
-                    <span class="usm-security-chip">
-                      <LiveIcon name="shield" />
-                      <span>本机加密</span>
-                    </span>
-                  </li>
-
-                  <li class="usm-about-row">
-                    <div>
-                      <strong>设置快捷键</strong>
-                      <p>任意页面随时打开设置，不中断当前预览、草稿或后台任务。</p>
-                    </div>
-                    <div class="flex items-center gap-2 text-xs text-base-content/70">
-                      <kbd class="ui-kbd ui-kbd-xs">Ctrl</kbd>+<kbd class="ui-kbd ui-kbd-xs">,</kbd>
-                      <span>打开 / 关闭</span>
-                      <span class="opacity-40">·</span>
-                      <kbd class="ui-kbd ui-kbd-xs">Ctrl</kbd>+<kbd class="ui-kbd ui-kbd-xs">F</kbd>
-                      <span>搜索</span>
-                    </div>
-                  </li>
-                </ul>
-              </div>
-            </section>
+            <AboutSettings
+              v-if="settingsSection === 'about'"
+              @update-available="session.hasUpdateAvailable = $event"
+            />
           </div>
 
           <Transition name="app-popover">
@@ -913,102 +818,14 @@ defineExpose({ requestClose })
   padding: 18px 22px 24px;
 }
 
-.usm-main-body :deep(.is-embedded .settings-card) {
+.usm-main-body :deep(.is-embedded .settings-card),
+.usm-main-body :deep(.about-card) {
   border-radius: 14px;
   box-shadow: none;
 }
 
 .usm-main-body :deep(.is-embedded .settings-card-header) {
   display: none;
-}
-
-.usm-about-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.usm-about-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--app-border);
-  background: linear-gradient(110deg, color-mix(in oklab, var(--accent-tint) 42%, transparent), transparent);
-}
-
-.usm-about-name {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.usm-about-desc {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: var(--text-muted);
-}
-
-.usm-about-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.usm-about-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 15px 22px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.usm-about-row:last-child {
-  border-bottom: 0;
-}
-
-.usm-about-row strong {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.usm-about-row p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.usm-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-}
-
-.usm-status-pill.is-online {
-  background: color-mix(in oklab, var(--color-success) 14%, transparent);
-  color: var(--color-success);
-}
-
-.usm-status-pill.is-offline {
-  background: color-mix(in oklab, var(--color-warning) 16%, transparent);
-  color: var(--color-warning);
-}
-
-.usm-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
 }
 
 .usm-discard-overlay {

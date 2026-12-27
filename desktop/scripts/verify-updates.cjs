@@ -77,75 +77,136 @@ async function verifyUpdateRow() {
     '',
     '<script>unsafe</script>',
   ].join('\n')
-  let status = { automatic: true, incremental: true, fullBytes: 850, phase: 'idle', currentVersion: '0.2.137', latestVersion: null, hasUpdate: false,
-    notes: '', downloadedBytes: 0, totalBytes: 100, message: '' }, pending = null
+  let status = {
+    automatic: true,
+    incremental: true,
+    changedFiles: 0,
+    fullBytes: 850 * 1024 * 1024,
+    phase: 'idle',
+    currentVersion: '0.2.137',
+    latestVersion: null,
+    hasUpdate: false,
+    notes: '',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    downloadSpeedBps: 0,
+    planReady: false,
+    message: '',
+  }, pending = null
   const internals = { async invoke(command, args) {
     assert.equal(this, internals, 'Preserves the native bridge receiver')
     commands.push(command)
     if (command === 'set_automatic_updates') status.automatic = args.enabled
-    if (command === 'download_full_update') status.incremental = false
+    if (command === 'download_full_update') {
+      status = { ...status, incremental: false, planReady: true, totalBytes: status.fullBytes, downloadedBytes: 0, phase: 'downloading', message: '正在下载完整安装包…' }
+    }
     if (command === 'get_update_status') return pending ? pending.promise : { ...status }
     if (command === 'check_for_update') status = { ...status, phase: 'available', latestVersion: '0.3.0', hasUpdate: true, notes, message: '发现新版本' }
-    if (command === 'download_update') status = { ...status, phase: 'downloading', downloadedBytes: 25, message: '下载中' }
-    if (command === 'cancel_update_download') status = { ...status, phase: 'error', message: '下载已取消' }
+    if (command === 'download_update') {
+      status = {
+        ...status,
+        phase: 'downloading',
+        planReady: true,
+        changedFiles: 3,
+        totalBytes: 10 * 1024 * 1024,
+        downloadedBytes: Math.round(2.5 * 1024 * 1024),
+        downloadSpeedBps: Math.round(4.2 * 1024 * 1024),
+        message: '下载中',
+      }
+    }
+    if (command === 'cancel_update_download') status = { ...status, phase: 'available', downloadSpeedBps: 0, message: '下载已取消' }
   } }
   window.__TAURI_INTERNALS__ = internals
-  const service = modules().load('services/updates.ts')
-  const mocks = { '../services/updates': service, 'markdown-it': { default: require('markdown-it') } }
+  const loaded = modules()
+  const service = loaded.load('services/updates.ts')
+  const shared = loaded.load('composables/useUpdateStatus.ts')
+  shared.resetSharedUpdateStatusForTests()
+  const mocks = {
+    '../services/updates': service,
+    '../composables/useUpdateStatus': shared,
+    'markdown-it': { default: require('markdown-it') },
+  }
   const component = compile('components/SoftwareUpdate.vue', mocks)
   const handler = () => events.push('install-request')
   window.addEventListener('douyincut-update-request', handler)
   let mounted = await mount(component)
   assert.deepEqual(commands, ['get_update_status'], 'Opening settings does not auto-check GitHub')
+  assert.equal(timers.size, 0, 'Idle phase does not schedule continuous polling')
+  assert.ok(!text(mounted.root).includes('安装前确认'), 'Static pre-install notice block is removed')
   const toggle = all(mounted.root, el => el.props.role === 'switch')[0]
   assert.equal(toggle.props['aria-checked'], true)
   await toggle.props.onClick()
   await settle()
   assert.equal(status.automatic, false)
   assert.equal(toggle.props['aria-checked'], false)
-  await click(mounted.root, '检查更新'); await tickStatus()
+  await click(mounted.root, '检查更新')
+  assert.equal(timers.size, 0, 'Available phase stops polling')
   assert.ok(button(mounted.root, '下载 v0.3.0'))
+  assert.ok(text(mounted.root).includes('支持增量更新，将按需下载变动文件'))
+  const detailsEl = () => all(mounted.root, el => el.type === 'details')[0]
+  assert.equal(detailsEl().props.open, true, 'Release notes expand by default when an update is available')
+  // User collapsing release notes stays collapsed across status refreshes of the same version.
+  detailsEl().props.onToggle({ target: { open: false } })
+  await settle()
+  assert.equal(detailsEl().props.open, false)
   const renderedNotes = all(mounted.root, el => typeof el.props.innerHTML === 'string')[0]?.props.innerHTML
   assert.match(renderedNotes, /<h2>修复<\/h2>\s*<ul>/)
   assert.match(renderedNotes, /<strong>直播监控<\/strong>支持 <code>最近讲解<\/code>/)
   assert.match(renderedNotes, /参考链接 图片说明/)
   assert.match(renderedNotes, /&lt;script&gt;unsafe&lt;\/script&gt;/)
   assert.doesNotMatch(renderedNotes, /<(?:script|a|img)\b/i, 'Release notes cannot execute HTML, navigate or load images')
-  await click(mounted.root, '下载 v0.3.0'); await tickStatus()
+  await click(mounted.root, '下载 v0.3.0')
   assert.ok(text(mounted.root).includes('25%'))
+  assert.ok(text(mounted.root).includes('4.2 MB/s'), 'Live download speed is shown during downloading')
+  assert.ok(text(mounted.root).includes('增量更新 · 需下载 10.0 MB（3 项变更）'))
+  assert.equal(detailsEl().props.open, false, 'Manual collapse survives status refresh for same version')
   assert.equal(button(mounted.root, '检查更新').props.disabled, true)
-  await click(mounted.root, '取消下载'); await tickStatus()
-  assert.ok(text(mounted.root).includes('下载已取消'))
-  // Once the retry finishes, no full-package action may replace the offline delta.
-  const cancelled = status
-  status = { ...status, phase: 'ready', incremental: true, downloadedBytes: 100, message: '增量已校验' }
+  assert.ok(timers.size > 0, 'Active download schedules polling')
   await tickStatus()
+  await click(mounted.root, '取消下载')
+  assert.ok(text(mounted.root).includes('下载已取消'))
+  assert.equal(timers.size, 0, 'Cancelling download stops polling')
+  // Native stage-change event wakes idle UI even without continuous polling.
+  const cancelled = { ...status }
+  status = { ...status, phase: 'ready', incremental: true, downloadedBytes: status.totalBytes, downloadSpeedBps: 0, message: '增量已校验' }
+  window.dispatchEvent(new Event('douyincut-update-status-changed'))
+  await settle()
   assert.ok(!button(mounted.root, '下载完整安装包'))
   assert.ok(!button(mounted.root, '取消下载'))
   assert.equal(button(mounted.root, '检查更新').props.disabled, true)
   assert.ok(button(mounted.root, '退出并安装'))
   assert.ok(!commands.includes('download_full_update'))
+  assert.equal(timers.size, 0, 'Ready state does not poll')
   status = cancelled
-  await tickStatus()
+  window.dispatchEvent(new Event('douyincut-update-status-changed'))
+  await settle()
   await click(mounted.root, '下载完整安装包')
   assert.equal(status.incremental, false)
-  await click(mounted.root, '下载 v0.3.0')
-  status = { ...status, phase: 'ready', downloadedBytes: 100, message: '校验完成' }
+  assert.ok(text(mounted.root).includes('完整安装包 · 850.0 MB'))
+  status = { ...status, phase: 'ready', downloadedBytes: status.totalBytes, downloadSpeedBps: 0, message: '校验完成' }
   await tickStatus()
   assert.equal(button(mounted.root, '检查更新').props.disabled, true, 'Ready updates survive offline use')
   await click(mounted.root, '退出并安装')
   assert.deepEqual(events, ['install-request'])
   assert.ok(!commands.includes('install_update'), 'The row must use the global exit guard, not install directly')
   mounted.app.unmount(); assert.equal(timers.size, 0)
+  shared.resetSharedUpdateStatusForTests()
   mounted = await mount(component)
   assert.ok(button(mounted.root, '退出并安装'), 'Native ready state survives page navigation')
-  pending = deferred(); const inFlight = tickStatus(); await settle()
-  mounted.app.unmount(); pending.resolve(status); await inFlight
+  // Late async response after unmount cannot restart polling even if it returns downloading.
+  pending = deferred()
+  window.dispatchEvent(new Event('douyincut-update-status-changed'))
+  await settle()
+  mounted.app.unmount()
+  pending.resolve({ ...status, phase: 'downloading' })
+  await settle()
   assert.equal(timers.size, 0, 'Late responses cannot restart polling after unmount')
   pending = null
+  shared.resetSharedUpdateStatusForTests()
   mounted = await mount(compile('components/SoftwareUpdate.vue', mocks, true))
   assert.equal(button(mounted.root, '退出并安装').props.disabled, true, 'Development cannot install')
   mounted.app.unmount(); window.removeEventListener('douyincut-update-request', handler)
+  shared.resetSharedUpdateStatusForTests()
   delete window.__TAURI_INTERNALS__
   await assert.rejects(updateCommand('check_for_update'), /Windows 桌面/)
 }
@@ -161,7 +222,19 @@ async function verifyExitCoordination() {
     'vue-router': { RouterView: empty, useRoute: () => ({ name: 'local-settings' }), useRouter: () => ({}) },
     './stores/session': { useSessionStore: () => session }, './stores/project': { useProjectStore: () => project },
     './stores/jobs': { useJobsStore: () => ({}) },
-    './floating-island': { notifyFloatingIslandRefresh: async () => {} },
+    './floating-island': {
+      notifyFloatingIslandRefresh: async () => {},
+      takePendingNotificationNavigation: async () => null,
+    },
+    './composables/useUpdateStatus': {
+      useUpdateStatus: () => ({
+        status: vue.ref(null),
+        error: vue.ref(''),
+        commandBusy: vue.ref(false),
+        refresh: async () => null,
+        perform: async () => {},
+      }),
+    },
     './workspace': { createWorkspace: () => ({ start() {}, stop() {} }), provideWorkspace() {} },
     './composables/useVideoImport': { provideVideoImport: () => ({ fileInput: vue.ref(null), selectFile() {} }) },
     './components/live/LiveIcon.vue': { default: empty },

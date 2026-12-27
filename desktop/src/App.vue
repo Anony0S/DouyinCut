@@ -20,6 +20,7 @@ import { activityPreferences, appearanceReady } from './appearance'
 import { notifyFloatingIslandRefresh, takePendingNotificationNavigation, type FloatingWorkbenchAction } from './floating-island'
 import { matchesMainWindowSize } from './window-preferences'
 import { hasUnsavedChanges as hasRegisteredUnsavedChanges } from './exit-guards'
+import { useUpdateStatus } from './composables/useUpdateStatus'
 import { jobsApi } from './services/jobs'
 import { api } from './api'
 import type { LiveMonitor } from './services/liveMonitoring'
@@ -39,9 +40,15 @@ const skillsManagerRef=ref<InstanceType<typeof FinecutSkillsManagerModal> | null
 const exitPrompt=ref<'drafts'|'activity'|'update'|null>(null), exiting=ref(false)
 const exitIntent=ref<'exit'|'update'>('exit'), updateActiveJobs=ref(0)
 const exitRequestActive=ref(false), activeLocalJobs=ref(0), activeCloudJobs=ref(0)
-const hasUnsavedChanges=computed(()=>busy.value || planDirty.value ||
-  (Boolean(project.assetId) && savedDraft.value!==JSON.stringify(project.currentDraft())) ||
-  hasRegisteredUnsavedChanges())
+const { status: sharedUpdateStatus } = useUpdateStatus()
+watch(() => Boolean(sharedUpdateStatus.value?.hasUpdate), available => {
+  session.hasUpdateAvailable = available
+}, { immediate: true })
+function hasUnsavedChanges() {
+  return busy.value || planDirty.value ||
+    (Boolean(project.assetId) && savedDraft.value !== JSON.stringify(project.currentDraft())) ||
+    hasRegisteredUnsavedChanges()
+}
 type ToastKind = 'success' | 'error'
 type ToastMessage = { id: number; kind: ToastKind; text: string }
 const toasts=ref<ToastMessage[]>([])
@@ -194,7 +201,7 @@ async function inspectExitRequest(intent: 'exit' | 'update' = 'exit') {
   exitRequestActive.value=true
   exitIntent.value=intent
   try {
-    if(hasUnsavedChanges.value) {exitPrompt.value='drafts';return}
+    if(hasUnsavedChanges()) {exitPrompt.value='drafts';return}
     await confirmActivityExit()
   } catch(cause) {
     session.report(cause)
@@ -264,6 +271,10 @@ function onUpdateRequest() { void inspectExitRequest('update') }
 async function navigateWorkbenchAction(action: FloatingWorkbenchAction) {
   if (action.kind === 'restore') return
   if (action.kind === 'settings') {
+    if (session.skillsManagerOpen) {
+      skillsManagerRef.value?.requestClose()
+      if (session.skillsManagerOpen) return
+    }
     session.openSettings(action.section)
     return
   }
@@ -304,14 +315,18 @@ watch(() => session.activityRevision, () => {
     void notifyFloatingIslandRefresh().catch(() => {})
   }
 })
+function consumePendingNotificationNavigation() {
+  void takePendingNotificationNavigation().then(action=>{if(action) void navigateWorkbenchAction(action)}).catch(()=>{})
+}
 onMounted(()=>{
   window.addEventListener('douyincut-exit-request',onExitRequest)
   window.addEventListener('douyincut-update-request',onUpdateRequest)
   window.addEventListener('douyincut-activity-navigate',onActivityNavigate)
+  window.addEventListener('douyincut-notification-wake',consumePendingNotificationNavigation)
   window.addEventListener('keydown',onGlobalKeydown)
-  void takePendingNotificationNavigation().then(action=>{if(action) void navigateWorkbenchAction(action)}).catch(()=>{})
+  consumePendingNotificationNavigation()
 })
-onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);window.removeEventListener('keydown',onGlobalKeydown);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
+onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);window.removeEventListener('douyincut-notification-wake',consumePendingNotificationNavigation);window.removeEventListener('keydown',onGlobalKeydown);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
 </script>
 <template>
   <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'sidebar-instant': sidebarInstant }">
@@ -362,7 +377,7 @@ onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitReque
           <button type="button" class="sidebar-link"
             :class="{ active: session.settingsModalOpen || route.name === 'settings' || route.name === 'local-settings' }"
             :aria-label="sidebarCollapsed ? '设置' : undefined"
-            :title="sidebarCollapsed ? undefined : (!connected ? '本地服务未连接 · 点击查看设置 (Ctrl+,)' : '设置 (Ctrl+,)')"
+            :title="sidebarCollapsed ? undefined : (!connected ? '本地服务未连接 · 请检查运行日志或重试连接 (Ctrl+,)' : '设置 (Ctrl+,)')"
             :disabled="busy" @click="openUnifiedSettings">
             <LiveIcon name="settings" />
             <span class="sidebar-caption" :aria-hidden="sidebarCollapsed">

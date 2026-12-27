@@ -3,20 +3,88 @@ use reqwest::{blocking::Client, redirect::Policy, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 
 const RELEASE_API: &str = "https://api.github.com/repos/Anony0S/DouyinCut/releases/latest";
 const DOWNLOAD_ROOT: &str = "https://github.com/Anony0S/DouyinCut/releases/download/";
 const MAX_INSTALLER_SIZE: u64 = 2 * 1024 * 1024 * 1024;
+const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const MIN_AUTO_CHECK_GAP: Duration = Duration::from_secs(60 * 60);
+const SPEED_WINDOW: Duration = Duration::from_secs(2);
+const SPEED_MIN_SAMPLE_GAP: Duration = Duration::from_millis(100);
+const SPEED_WARMUP: Duration = Duration::from_millis(250);
+const SPEED_STALL_TIMEOUT: Duration = Duration::from_millis(2500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckOrigin {
+    Manual,
+    Automatic,
+}
+
+#[derive(Default)]
+pub(crate) struct SpeedSampler {
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl SpeedSampler {
+    pub(crate) fn reset(&mut self) {
+        self.samples.clear();
+    }
+
+    pub(crate) fn record(&mut self, bytes: u64, now: Instant) -> u64 {
+        if let Some(last) = self.samples.back_mut() {
+            if bytes < last.1 {
+                self.samples.clear();
+                self.samples.push_back((now, bytes));
+                return 0;
+            }
+            if now.saturating_duration_since(last.0) < SPEED_MIN_SAMPLE_GAP {
+                last.1 = bytes;
+            } else {
+                self.samples.push_back((now, bytes));
+            }
+        } else {
+            self.samples.push_back((now, bytes));
+        }
+        while self.samples.len() > 2
+            && self
+                .samples
+                .front()
+                .is_some_and(|first| now.saturating_duration_since(first.0) > SPEED_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+        self.current(now)
+    }
+
+    pub(crate) fn current(&self, now: Instant) -> u64 {
+        let (Some(first), Some(last)) = (self.samples.front(), self.samples.back()) else {
+            return 0;
+        };
+        if now.saturating_duration_since(last.0) > SPEED_STALL_TIMEOUT {
+            return 0;
+        }
+        let elapsed = now.saturating_duration_since(first.0);
+        if elapsed < SPEED_WARMUP {
+            return 0;
+        }
+        let delta = last.1.saturating_sub(first.1);
+        if delta == 0 {
+            return 0;
+        }
+        ((delta as f64) / elapsed.as_secs_f64()).round() as u64
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +96,8 @@ pub struct UpdateStatus {
     has_update: bool,
     downloaded_bytes: u64,
     total_bytes: u64,
+    download_speed_bps: u64,
+    plan_ready: bool,
     message: String,
     automatic: bool,
     incremental: bool,
@@ -49,6 +119,8 @@ impl Default for UpdateStatus {
             has_update: false,
             downloaded_bytes: 0,
             total_bytes: 0,
+            download_speed_bps: 0,
+            plan_ready: false,
             message: String::new(),
         }
     }
@@ -72,20 +144,35 @@ struct UpdateState {
     candidate: Option<Candidate>,
     stage: Option<files::Stage>,
     verified: Option<(PathBuf, String, u64)>,
+    speed: SpeedSampler,
+    check_seq: u64,
+    last_check_at: Option<Instant>,
+    suppressed_auto_version: Option<String>,
+    notified_ready_version: Option<String>,
 }
 
 #[derive(Default)]
 pub struct UpdateHost {
     state: Mutex<UpdateState>,
     cancelled: AtomicBool,
+    stop_notify: Arc<tokio::sync::Notify>,
 }
 
 impl UpdateHost {
+    pub fn begin_shutdown(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.stopping = true;
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
+    }
+
     pub fn shutdown(&self) {
         let done = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.stopping = true;
             self.cancelled.store(true, Ordering::SeqCst);
+            self.stop_notify.notify_waiters();
             state.download_done.take()
         };
         // Exit runs on the UI thread. Let the async worker release its files
@@ -93,7 +180,11 @@ impl UpdateHost {
         if let Some(done) = done {
             let _ = done.recv_timeout(Duration::from_secs(10));
         }
-        self.change(|s| s.stage = None);
+        self.change(|s| {
+            s.stage = None;
+            s.speed.reset();
+            s.status.download_speed_bps = 0;
+        });
     }
 
     fn change(&self, change: impl FnOnce(&mut UpdateState)) {
@@ -102,11 +193,21 @@ impl UpdateHost {
         }
     }
 
-    fn fail(&self, message: String) {
+    pub(crate) fn record_download_progress(&self, bytes: u64) {
+        let now = Instant::now();
         self.change(|state| {
-            state.status.phase = "error".into();
-            state.status.message = message;
+            state.status.downloaded_bytes = bytes;
+            state.status.download_speed_bps = state.speed.record(bytes, now);
         });
+    }
+}
+
+fn notify_workbench_status_changed(app: &tauri::AppHandle) {
+    if let Some(main) = app
+        .get_webview_window("workbench")
+        .or_else(|| app.get_webview_window("main"))
+    {
+        let _ = main.eval("window.dispatchEvent(new Event('douyincut-update-status-changed'))");
     }
 }
 
@@ -254,6 +355,7 @@ fn release_candidate(
     status.full_bytes = installer.size;
     if assets.is_none() {
         status.total_bytes = installer.size;
+        status.plan_ready = true;
     }
     status.message = format!("发现新版本 {version}");
     let candidate = Candidate {
@@ -317,49 +419,137 @@ fn ensure_available(state: &UpdateState) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_update_status(host: tauri::State<'_, UpdateHost>) -> Result<UpdateStatus, String> {
-    Ok(host
-        .state
-        .lock()
-        .map_err(|_| "更新状态不可用")?
-        .status
-        .clone())
+    let state = host.state.lock().map_err(|_| "更新状态不可用")?;
+    let mut status = state.status.clone();
+    if status.phase == "downloading" {
+        status.download_speed_bps = state.speed.current(Instant::now());
+    } else {
+        status.download_speed_bps = 0;
+    }
+    Ok(status)
 }
 
-#[tauri::command]
-pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
+fn should_start_auto_download(state: &UpdateState) -> bool {
+    let Some(candidate) = state.candidate.as_ref() else {
+        return false;
+    };
+    state.status.automatic
+        && !state.stopping
+        && state.status.phase == "available"
+        && state.status.has_update
+        && candidate.assets.is_some()
+        && state.suppressed_auto_version.as_deref() != Some(candidate.version.as_str())
+}
+
+fn apply_check_outcome(
+    state: &mut UpdateState,
+    origin: CheckOrigin,
+    seq: u64,
+    now: Instant,
+    result: Result<(UpdateStatus, Option<Candidate>), String>,
+) -> Result<(UpdateStatus, bool), String> {
+    if state.stopping || seq != state.check_seq {
+        return Ok((state.status.clone(), false));
+    }
+    if matches!(state.status.phase.as_str(), "downloading" | "ready" | "installing") {
+        return Ok((state.status.clone(), false));
+    }
+    state.last_check_at = Some(now);
+    match result {
+        Ok((mut status, candidate)) => {
+            let automatic = state.status.automatic;
+            status.automatic = automatic;
+            if let Some(ref next_candidate) = candidate {
+                if state
+                    .suppressed_auto_version
+                    .as_deref()
+                    .is_some_and(|suppressed| suppressed != next_candidate.version)
+                {
+                    state.suppressed_auto_version = None;
+                }
+            } else {
+                state.suppressed_auto_version = None;
+            }
+            state.status = status.clone();
+            state.candidate = candidate;
+            state.verified = None;
+            state.stage = None;
+            state.speed.reset();
+            let auto_download = origin == CheckOrigin::Automatic && should_start_auto_download(state);
+            Ok((status, auto_download))
+        }
+        Err(message) => {
+            if origin == CheckOrigin::Automatic {
+                // Silent background check failures must not wipe an existing valid update candidate.
+                return Ok((state.status.clone(), false));
+            }
+            state.speed.reset();
+            state.status.download_speed_bps = 0;
+            state.status.phase = "error".into();
+            state.status.message = message.clone();
+            Err(message)
+        }
+    }
+}
+
+async fn run_check(app: tauri::AppHandle, origin: CheckOrigin) -> Result<UpdateStatus, String> {
     let host = app.state::<UpdateHost>();
-    {
+    let seq = {
         let mut state = host.state.lock().map_err(|_| "更新状态不可用")?;
-        ensure_available(&state)?;
-        state.candidate = None;
-        state.verified = None;
-        state.stage = None;
-        state.status = UpdateStatus {
-            automatic: state.status.automatic,
-            ..Default::default()
-        };
-        state.status.phase = "checking".into();
-        state.status.message = "正在检查 GitHub Releases…".into();
+        if origin == CheckOrigin::Automatic {
+            if state.stopping
+                || !state.status.automatic
+                || matches!(
+                    state.status.phase.as_str(),
+                    "checking" | "downloading" | "ready" | "installing"
+                )
+            {
+                return Ok(state.status.clone());
+            }
+            if state
+                .last_check_at
+                .is_some_and(|last| last.elapsed() < MIN_AUTO_CHECK_GAP)
+            {
+                return Ok(state.status.clone());
+            }
+            state.check_seq += 1;
+            state.check_seq
+        } else {
+            ensure_available(&state)?;
+            state.check_seq += 1;
+            state.speed.reset();
+            state.status.download_speed_bps = 0;
+            state.status.phase = "checking".into();
+            state.status.message = "正在检查 GitHub Releases…".into();
+            state.check_seq
+        }
+    };
+    if origin == CheckOrigin::Manual {
+        notify_workbench_status_changed(&app);
     }
     let result = tauri::async_runtime::spawn_blocking(check_release)
         .await
         .map_err(|e| e.to_string())
         .and_then(|result| result);
-    match result {
-        Ok((mut status, candidate)) => {
-            host.change(|state| {
-                status.automatic = state.status.automatic;
-                state.status = status.clone();
-                state.candidate = candidate;
-                state.verified = None;
-            });
+    let outcome = {
+        let mut state = host.state.lock().map_err(|_| "更新状态不可用")?;
+        apply_check_outcome(&mut state, origin, seq, Instant::now(), result)
+    };
+    notify_workbench_status_changed(&app);
+    match outcome {
+        Ok((status, auto_download)) => {
+            if auto_download {
+                let _ = begin(app, false, true);
+            }
             Ok(status)
         }
-        Err(message) => {
-            host.fail(message.clone());
-            Err(message)
-        }
+        Err(message) => Err(message),
     }
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
+    run_check(app, CheckOrigin::Manual).await
 }
 
 fn parse_checksum(bytes: &[u8], filename: &str) -> Result<String, String> {
@@ -485,8 +675,13 @@ async fn download(
             hasher.update(&chunk);
             file.write_all(&chunk)
                 .map_err(|e| format!("保存安装包失败：{e}"))?;
-            host.change(|state| state.status.downloaded_bytes = received);
+            host.record_download_progress(received);
         }
+        host.change(|state| {
+            state.speed.reset();
+            state.status.download_speed_bps = 0;
+            state.status.message = "正在校验更新文件…".into();
+        });
         if received != candidate.size {
             return Err("安装包不完整，请重新下载".into());
         }
@@ -506,6 +701,8 @@ async fn download(
         if host.cancelled.load(Ordering::SeqCst) {
             return Err("下载已取消".into());
         }
+        state.speed.reset();
+        state.status.download_speed_bps = 0;
         state.verified = Some((target, checksum, candidate.size));
         state.status.phase = "ready".into();
         state.status.message = "安装包已下载并校验，可退出应用并安装".into();
@@ -534,14 +731,28 @@ pub fn startup(app: &tauri::AppHandle) {
     let enabled = preference(app).is_ok_and(|p| matches!(p.try_exists(), Ok(false)));
     app.state::<UpdateHost>()
         .change(|s| s.status.automatic = enabled);
-    if enabled && !cfg!(debug_assertions) && files::key().is_ok() {
+    if !cfg!(debug_assertions) && files::key().is_ok() {
         let app = app.clone();
+        let stop_notify = Arc::clone(&app.state::<UpdateHost>().stop_notify);
         tauri::async_runtime::spawn(async move {
-            if check_for_update(app.clone())
-                .await
-                .is_ok_and(|s| s.has_update && s.incremental)
-            {
-                let _ = begin(app, false, true);
+            if enabled {
+                let _ = run_check(app.clone(), CheckOrigin::Automatic).await;
+            }
+            loop {
+                tokio::select! {
+                    _ = stop_notify.notified() => break,
+                    _ = tokio::time::sleep(PERIODIC_CHECK_INTERVAL) => {}
+                }
+                let stopping = app
+                    .state::<UpdateHost>()
+                    .state
+                    .lock()
+                    .map(|state| state.stopping)
+                    .unwrap_or(true);
+                if stopping {
+                    break;
+                }
+                let _ = run_check(app.clone(), CheckOrigin::Automatic).await;
             }
         });
     }
@@ -549,10 +760,13 @@ pub fn startup(app: &tauri::AppHandle) {
 #[tauri::command]
 pub fn set_automatic_updates(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     let path = preference(&app)?;
-    let host = app.state::<UpdateHost>();
-    let mut state = host.state.lock().map_err(|e| e.to_string())?;
-    save_automatic(&path, enabled)?;
-    state.status.automatic = enabled;
+    {
+        let host = app.state::<UpdateHost>();
+        let mut state = host.state.lock().map_err(|e| e.to_string())?;
+        save_automatic(&path, enabled)?;
+        state.status.automatic = enabled;
+    }
+    notify_workbench_status_changed(&app);
     Ok(())
 }
 
@@ -586,16 +800,22 @@ fn prepare_download(
 ) -> Result<Option<Candidate>, String> {
     let mut state = host.state.lock().map_err(|_| "更新状态不可用")?;
     ensure_available(&state)?;
-    if automatic && (!state.status.automatic || state.status.phase != "available") {
+    if automatic && !should_start_auto_download(&state) {
         return Ok(None);
     }
     let mut candidate = state.candidate.clone().ok_or("请先检查更新")?;
     if full || !state.status.incremental {
         candidate.assets = None;
     }
+    if !automatic {
+        state.suppressed_auto_version = None;
+    }
     state.stage = None;
+    state.speed.reset();
+    state.status.download_speed_bps = 0;
     state.status.incremental = candidate.assets.is_some();
     state.status.changed_files = 0;
+    state.status.plan_ready = !state.status.incremental;
     state.status.total_bytes = if state.status.incremental {
         0
     } else {
@@ -614,6 +834,23 @@ fn prepare_download(
     .into();
     Ok(Some(candidate))
 }
+fn take_ready_notification_version(
+    state: &mut UpdateState,
+    version: &str,
+    main_foreground: bool,
+) -> Option<String> {
+    if state.stopping
+        || main_foreground
+        || state.status.phase != "ready"
+        || state.status.latest_version.as_deref() != Some(version)
+        || state.notified_ready_version.as_deref() == Some(version)
+    {
+        return None;
+    }
+    state.notified_ready_version = Some(version.to_owned());
+    Some(version.to_owned())
+}
+
 fn begin(app: tauri::AppHandle, full: bool, automatic: bool) -> Result<(), String> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("在线更新仅支持 Windows x64".into());
@@ -628,28 +865,56 @@ fn begin(app: tauri::AppHandle, full: bool, automatic: bool) -> Result<(), Strin
     let Some(candidate) = prepare_download(&host, full, automatic, finished)? else {
         return Ok(());
     };
+    notify_workbench_status_changed(&app);
     tauri::async_runtime::spawn(async move {
         let host = app.state::<UpdateHost>();
+        let plan_app = app.clone();
         let result = if let Some(assets) = candidate.assets.as_ref() {
-            files::download(&host, assets, &candidate.version).await
+            files::download(&host, assets, &candidate.version, move || {
+                notify_workbench_status_changed(&plan_app);
+            })
+            .await
         } else {
             match files::key() {
                 Ok(key) => download(&host, &candidate, &cache, &key).await,
                 Err(e) => Err(e),
             }
         };
+        let mut notify_version: Option<String> = None;
         if let Err(message) = result {
             host.change(|s| {
+                s.speed.reset();
+                s.status.download_speed_bps = 0;
                 if host.cancelled.load(Ordering::SeqCst) {
                     s.status.phase = "available".into();
                     s.status.message = "下载已取消".into();
+                    s.suppressed_auto_version = Some(candidate.version.clone());
                 } else {
                     s.status.phase = "error".into();
                     s.status.message = message;
+                    if automatic {
+                        s.suppressed_auto_version = Some(candidate.version.clone());
+                    }
                 }
             });
+        } else if !cfg!(debug_assertions) {
+            let main_foreground = crate::notifications::is_main_window_foreground(&app);
+            host.change(|s| {
+                notify_version =
+                    take_ready_notification_version(s, &candidate.version, main_foreground);
+            });
         }
+        notify_workbench_status_changed(&app);
         let _ = done.send(());
+        if let Some(version) = notify_version {
+            crate::notifications::show_windows_toast(
+                &format!("DouyinCut v{version} 更新已就绪"),
+                "点击查看更新，确认后可退出并安装。",
+                Some(&crate::floating_island::FloatingWorkbenchAction::Settings {
+                    section: "about".into(),
+                }),
+            );
+        }
     });
     Ok(())
 }
@@ -699,9 +964,12 @@ pub async fn install_update(
             return Err("请先下载并校验安装包".into());
         }
         let verified = (state.verified.clone(), state.stage.take());
+        state.speed.reset();
+        state.status.download_speed_bps = 0;
         state.status.phase = "installing".into();
         verified
     };
+    notify_workbench_status_changed(&app);
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || -> Result<(), String> {
@@ -787,6 +1055,7 @@ pub async fn install_update(
             .into();
             state.status.message = message.clone();
         });
+        notify_workbench_status_changed(&app);
     }
     result
 }
@@ -1046,5 +1315,110 @@ mod tests {
         }
         state.status.phase = "ready".into();
         assert!(ensure_available(&state).is_err());
+    }
+
+    #[test]
+    fn speed_sampler_warms_up_measures_continuously_and_decays_on_stall() {
+        let mut sampler = SpeedSampler::default();
+        let t0 = Instant::now();
+        assert_eq!(sampler.record(0, t0), 0);
+        assert_eq!(sampler.record(100_000, t0 + Duration::from_millis(120)), 0);
+        let rate = sampler.record(1_000_000, t0 + Duration::from_millis(1000));
+        assert!((900_000..=1_100_000).contains(&rate), "unexpected rate {rate}");
+        let steady = sampler.record(2_000_000, t0 + Duration::from_millis(2000));
+        assert!((900_000..=1_100_000).contains(&steady), "unexpected steady rate {steady}");
+        assert_eq!(sampler.current(t0 + Duration::from_millis(5000)), 0);
+        sampler.reset();
+        assert_eq!(sampler.current(t0 + Duration::from_millis(2100)), 0);
+    }
+
+    #[test]
+    fn automatic_check_failure_preserves_candidate_and_respects_cancel_suppression() {
+        let mut state = UpdateState::default();
+        let now = Instant::now();
+        let mut r = release("1.5.0");
+        for suffix in ["json", "json.sig", "pack"] {
+            let name = format!("DouyinCut-1.5.0.{suffix}");
+            r.assets.push(Asset {
+                browser_download_url: format!("{DOWNLOAD_ROOT}v1.5.0/{name}"),
+                name,
+                size: 64,
+            });
+        }
+        let found = release_candidate(r, "0.1.0").unwrap();
+        state.check_seq = 1;
+        let (status, auto_dl) =
+            apply_check_outcome(&mut state, CheckOrigin::Automatic, 1, now, Ok(found.clone()))
+                .unwrap();
+        assert_eq!(status.phase, "available");
+        assert!(auto_dl);
+
+        // Transient network error during a later automatic check must preserve the candidate.
+        state.check_seq = 2;
+        let (kept, auto_dl_err) = apply_check_outcome(
+            &mut state,
+            CheckOrigin::Automatic,
+            2,
+            now + Duration::from_secs(10),
+            Err("network down".into()),
+        )
+        .unwrap();
+        assert_eq!(kept.phase, "available");
+        assert_eq!(kept.latest_version.as_deref(), Some("1.5.0"));
+        assert!(!auto_dl_err);
+
+        // Cancelling 1.5.0 suppresses automatic redownload of 1.5.0, but a higher 1.6.0 clears it.
+        state.suppressed_auto_version = Some("1.5.0".into());
+        state.check_seq = 3;
+        let (_, auto_dl_same) = apply_check_outcome(
+            &mut state,
+            CheckOrigin::Automatic,
+            3,
+            now + Duration::from_secs(20),
+            Ok(found),
+        )
+        .unwrap();
+        assert!(!auto_dl_same);
+
+        let mut r2 = release("1.6.0");
+        for suffix in ["json", "json.sig", "pack"] {
+            let name = format!("DouyinCut-1.6.0.{suffix}");
+            r2.assets.push(Asset {
+                browser_download_url: format!("{DOWNLOAD_ROOT}v1.6.0/{name}"),
+                name,
+                size: 64,
+            });
+        }
+        let newer = release_candidate(r2, "0.1.0").unwrap();
+        state.check_seq = 4;
+        let (_, auto_dl_newer) = apply_check_outcome(
+            &mut state,
+            CheckOrigin::Automatic,
+            4,
+            now + Duration::from_secs(30),
+            Ok(newer),
+        )
+        .unwrap();
+        assert!(auto_dl_newer);
+        assert!(state.suppressed_auto_version.is_none());
+    }
+
+    #[test]
+    fn ready_notification_deduplicates_per_version_and_skips_foreground() {
+        let mut state = UpdateState::default();
+        state.status.phase = "ready".into();
+        state.status.latest_version = Some("2.0.0".into());
+
+        assert!(take_ready_notification_version(&mut state, "2.0.0", true).is_none());
+        assert_eq!(
+            take_ready_notification_version(&mut state, "2.0.0", false).as_deref(),
+            Some("2.0.0")
+        );
+        assert!(take_ready_notification_version(&mut state, "2.0.0", false).is_none());
+        state.status.latest_version = Some("2.1.0".into());
+        assert_eq!(
+            take_ready_notification_version(&mut state, "2.1.0", false).as_deref(),
+            Some("2.1.0")
+        );
     }
 }

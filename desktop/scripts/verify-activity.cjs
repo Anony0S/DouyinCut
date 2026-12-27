@@ -34,11 +34,14 @@ const status = { hasUpdate: true, latestVersion: '1.1.0', phase: 'available' }
 let resourceReads = 0, statusReads = 0
 const appModules = modules({
   [path.join(root, 'appearance.ts')]: { activityPreferences: prefs },
-  [path.join(root, 'services/updates.ts')]: { async updateCommand(name) {
-    assert.equal(name, 'get_update_status')
-    statusReads++
-    return status
-  } },
+  [path.join(root, 'services/updates.ts')]: {
+    desktopUpdatesAvailable: () => true,
+    async updateCommand(name) {
+      assert.equal(name, 'get_update_status')
+      statusReads++
+      return status
+    },
+  },
   [path.join(root, 'api.ts')]: { async apiJson(url) {
     if (url === '/activity/resources') { resourceReads++; return normal }
     assert.equal(url, '/activity')
@@ -81,6 +84,7 @@ async function verify() {
   assert.equal(resourceAlerts({ ...normal, free_bytes: null }).disk, false)
   assert.equal(updateLabel({ ...status, phase: 'error' }), '更新失败，查看详情')
   assert.equal(updateLabel({ ...status, phase: 'downloading', incremental: true, totalBytes: 0 }), '正在比对更新文件')
+  assert.equal(updateLabel({ ...status, phase: 'downloading', incremental: true, planReady: true, totalBytes: 0 }), '正在校验更新文件')
   assert.equal(updateLabel(status), '发现新版本')
   assert.equal(updateLabel({ ...status, phase: 'ready' }), '更新已就绪')
   assert.equal(updateLabel({ ...status, phase: 'downloading', downloadedBytes: 1, totalBytes: 4 }), '下载更新 · 25%')

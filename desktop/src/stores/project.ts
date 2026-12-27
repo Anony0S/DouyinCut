@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, type Asset, type Candidate, type Clip, type Plan, type Job, type Artifact, type ProjectDraft, type ProjectDetail } from '../api'
-import { projectsApi, type JianyingDraftCover, type ShortFillerFilter } from '../services/projects'
+import { projectsApi, type JianyingDraftCover } from '../services/projects'
 import { useSessionStore } from './session'
 
 export type TranscriptSentence = { start_us: number; end_us: number; text: string }
@@ -250,7 +250,6 @@ function trackRetry(updated: Job) {
   }
 }
 async function analyze(
-  shortFillerFilter: ShortFillerFilter | null,
   modelOverride?: { provider_id: string; model_id: string } | null,
 ) { await session.act(async()=>{
   if(!activeAsset.value) throw new Error('请先选择视频')
@@ -266,7 +265,6 @@ async function analyze(
     duration_tolerance_us:Math.round(toleranceSeconds.value*1e6),
   }, {
     refresh_asr: refreshAsr.value,
-    short_filler_filter: shortFillerFilter,
     ...(modelOverride ? { model_provider_id: modelOverride.provider_id, model_id: modelOverride.model_id } : {}),
   })
   refreshAsr.value=false;transcript.value=null;transcriptVisible.value=false

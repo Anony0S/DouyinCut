@@ -2,7 +2,6 @@ import { api, apiJson, uploadVideo, type ProjectDetail, type ProjectDraft, type 
 
 export type ProjectSort = 'created' | 'updated'
 export type ProjectFilter = { page: number; search: string; status: string; sort?: ProjectSort }
-export type ShortFillerFilter = { max_chars: number; max_duration_ms: number }
 export type CoverReference = { id: string; url: string }
 export type JianyingDraftCover = { id: string; referenceIds: string[] }
 export type CoverPromptDraft = { name: string; prompt: string }
@@ -30,7 +29,6 @@ export const projectsApi = {
     draft: ProjectDraft,
     options: {
       refresh_asr: boolean
-      short_filler_filter: ShortFillerFilter | null
       model_provider_id?: string | null
       model_id?: string | null
     },

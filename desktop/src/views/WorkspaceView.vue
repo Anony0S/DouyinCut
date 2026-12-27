@@ -43,9 +43,6 @@ const numberedPlans = computed(() => assetPlans.value.map((plan, index) => ({
   number: assetPlans.value.length - index,
 })))
 const {analyze,ensureTranscriptLoaded,loadTranscript,insertTranscriptSentence,removeClip: removeClipFromPlan,undoClips,clearClipHistory,savePlan,restorePlan,deletePlan,createJianyingDraft,moveClip,moveClipTo}=project
-const filterShortFillers = ref(false)
-const fillerMaxChars = ref<number | ''>(5)
-const fillerMaxSeconds = ref<number | ''>(1)
 const modelHub = ref<ModelHubState | null>(null)
 const selectedRoughcutModel = ref<ModelBinding | null>(null)
 const defaultRoughcutDisplay = computed(() =>
@@ -72,18 +69,10 @@ watch(() => session.settingsModalOpen, (open, wasOpen) => {
   if (wasOpen && !open) void refreshModelHub()
 })
 watch(assetId, () => {
-  filterShortFillers.value = false
-  fillerMaxChars.value = 5
-  fillerMaxSeconds.value = 1
   selectedRoughcutModel.value = null
 })
 function submitAnalysis() {
-  if (!filterShortFillers.value) return analyze(null, selectedRoughcutModel.value)
-  if (fillerMaxChars.value === '' || fillerMaxSeconds.value === '') return
-  return analyze(
-    { max_chars: fillerMaxChars.value, max_duration_ms: Math.round(fillerMaxSeconds.value * 1000) },
-    selectedRoughcutModel.value,
-  )
+  return analyze(selectedRoughcutModel.value)
 }
 const {chooseNewVideo}=useVideoImport()
 const controlJob=workspace.controlJob
@@ -276,11 +265,10 @@ const sourcePosterUrl=computed(()=>assetId.value ? `/api/v1/assets/${encodeURICo
 type StageTab = 'joined' | 'source'
 const activeStageTab=ref<StageTab>('joined')
 const transcriptFilter=ref<'all' | 'unselected'>('all')
-const activeParamPopover=ref<'target' | 'tolerance' | 'filler' | null>(null)
+const activeParamPopover=ref<'target' | 'tolerance' | null>(null)
 const paramPopoverStyle=ref<Record<string, string>>({})
 const paramChipTargetRef=ref<HTMLElement|null>(null)
 const paramChipToleranceRef=ref<HTMLElement|null>(null)
-const paramChipFillerRef=ref<HTMLElement|null>(null)
 const paramPopoverRef=ref<HTMLElement|null>(null)
 const TARGET_PRESETS = [30, 45, 60, 90, 120] as const
 const TOLERANCE_PRESETS = [5, 10, 15, 20] as const
@@ -517,10 +505,9 @@ watch([productName, promptId, promptName, instructions, targetSeconds, tolerance
   }, 600)
 })
 
-function currentParamAnchor(kind: 'target' | 'tolerance' | 'filler'): HTMLElement | null {
+function currentParamAnchor(kind: 'target' | 'tolerance'): HTMLElement | null {
   if (kind === 'target') return paramChipTargetRef.value
-  if (kind === 'tolerance') return paramChipToleranceRef.value
-  return paramChipFillerRef.value
+  return paramChipToleranceRef.value
 }
 function updateParamPopoverPosition() {
   const kind = activeParamPopover.value
@@ -541,7 +528,7 @@ function updateParamPopoverPosition() {
     width: `${Math.round(width)}px`,
   }
 }
-async function toggleParamPopover(kind: 'target' | 'tolerance' | 'filler') {
+async function toggleParamPopover(kind: 'target' | 'tolerance') {
   if (activeParamPopover.value === kind) {
     activeParamPopover.value = null
     return
@@ -1527,21 +1514,6 @@ onUnmounted(()=>{
                         <span class="param-chip-caret" aria-hidden="true">▾</span>
                       </button>
                       <button
-                        ref="paramChipFillerRef"
-                        type="button"
-                        class="param-chip"
-                        :class="{ 'is-open': activeParamPopover === 'filler', 'is-active': filterShortFillers }"
-                        :aria-expanded="activeParamPopover === 'filler'"
-                        aria-controls="roughcut-param-popover"
-                        :disabled="busy || analyzingAsset"
-                        title="点击配置短语气词过滤"
-                        @click="toggleParamPopover('filler')"
-                      >
-                        <span class="param-chip-label">语气词</span>
-                        <strong>{{ filterShortFillers ? `<${fillerMaxChars}字/<${fillerMaxSeconds}s` : '关' }}</strong>
-                        <span class="param-chip-caret" aria-hidden="true">▾</span>
-                      </button>
-                      <button
                         type="button"
                         class="param-chip"
                         :class="{ 'is-warning': refreshAsr }"
@@ -1607,25 +1579,6 @@ onUnmounted(()=>{
                     </div>
                     <input id="duration-tolerance" form="roughcut-analysis-form" v-model.number="toleranceSeconds" class="ui-range ui-range-xs mt-2.5 w-full min-w-0" type="range" min="0" max="30" step="1" :disabled="busy||analyzingAsset" :aria-valuetext="'允许偏差 ' + toleranceSeconds + ' 秒'" aria-describedby="duration-tolerance-hint"/>
                     <p id="duration-tolerance-hint" class="mt-2 mb-0 text-[11px] leading-relaxed text-[var(--text-muted)]">优先控制在 {{ Math.max(0,targetSeconds-toleranceSeconds) }}～{{ targetSeconds+toleranceSeconds }} 秒；最长不超过 {{ targetSeconds+toleranceSeconds }} 秒。</p>
-                  </div>
-                  <div class="param-popover-body" :class="{ hidden: activeParamPopover !== 'filler' }">
-                    <label class="m-0! flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-[var(--text)]">
-                      <span>过滤短语气词</span>
-                      <input form="roughcut-analysis-form" v-model="filterShortFillers" class="ui-toggle ui-toggle-xs" type="checkbox" :disabled="busy||analyzingAsset" />
-                    </label>
-                    <p class="mt-1.5 mb-0 text-[11px] leading-relaxed text-[var(--text-muted)]">开启后从模型输入省略纯语气词短句（如“嗯”“啊”），保留完整原声与转写。</p>
-                    <div v-if="filterShortFillers" class="mt-2.5 flex items-center gap-2 text-xs">
-                      <label class="m-0! flex items-center gap-1">
-                        <span>少于</span>
-                        <input form="roughcut-analysis-form" v-model.number="fillerMaxChars" class="ui-input ui-input-sm h-6 w-12 px-1 text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="1" step="1" required :disabled="busy||analyzingAsset" aria-label="少于多少字" />
-                        <span>字</span>
-                      </label>
-                      <label class="m-0! flex items-center gap-1">
-                        <span>且短于</span>
-                        <input form="roughcut-analysis-form" v-model.number="fillerMaxSeconds" class="ui-input ui-input-sm h-6 w-12 px-1 text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" type="number" min="0.1" step="0.1" required :disabled="busy||analyzingAsset" aria-label="时长小于多少秒" />
-                        <span>秒</span>
-                      </label>
-                    </div>
                   </div>
                 </div>
                 <button type="submit" form="roughcut-analysis-form" class="ui-btn ui-btn-primary ui-btn-md mt-2.5 w-full" :disabled="busy||!connected||!activeAsset||!productName.trim()||!instructions.trim()||analyzingAsset"><LiveIcon name="sparkles" />{{ analyzingAsset?'正在分析与粗剪…':'使用云端 AI 分析并粗剪' }}</button>

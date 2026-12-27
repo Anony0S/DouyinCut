@@ -300,7 +300,7 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertEqual(ap["target_duration_us"], 60_000_000)
         self.assertEqual(ap["duration_tolerance_us"], 15_000_000)
         self.assertFalse(ap["refresh_asr"])
-        self.assertIsNone(ap["short_filler_filter"])
+        self.assertNotIn("short_filler_filter", ap)
         self.assertEqual(ap["config"]["planner_model"], "qwen-max")
 
         # Re-executing cached import (e.g. crash recovery) must NOT enqueue a second analyze job

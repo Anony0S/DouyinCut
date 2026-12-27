@@ -170,7 +170,6 @@ class Worker:
             "target_duration_us": int(snapshot.get("target_duration_us", 60_000_000)),
             "duration_tolerance_us": int(snapshot.get("duration_tolerance_us", 15_000_000)),
             "refresh_asr": False,
-            "short_filler_filter": None,
         }
         try:
             analyze_job = retry_database_busy(store.enqueue, "analyze", analyze_payload)

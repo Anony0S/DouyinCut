@@ -1,6 +1,5 @@
 import json
 import re
-from unicodedata import category
 
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
@@ -18,7 +17,6 @@ _MAX_SELECTION_CORRECTIONS = 2
 _MAX_SUMMARY_ISSUES = 3
 _MAX_FEEDBACK_ITEMS = 20
 _MAX_CONFLICT_SENTENCES = 30
-_FILLER_CHARACTERS = frozenset("嗯啊呃唔哦噢")
 _JSON_FENCE = re.compile(r"^[ \t]*`{3}(?:json)?[ \t]*\r?\n(.*?)^[ \t]*`{3}[ \t]*(?=\r?$)",
                          re.IGNORECASE | re.MULTILINE | re.DOTALL)
 _OUTPUT_FORMAT = (
@@ -85,17 +83,6 @@ class _SelectionFormatError(ValueError):
     """The reply does not identify a single usable JSON document."""
 
 
-class ShortFillerFilter(Model):
-    max_chars: int = Field(default=5, ge=1)
-    max_duration_ms: int = Field(default=1000, ge=100)
-
-    def matches(self, sentence: Transcript) -> bool:
-        if sentence.end_us - sentence.start_us >= self.max_duration_ms * 1000:
-            return False
-        characters = [char for char in sentence.text if not char.isspace() and not category(char).startswith("P")]
-        return 0 < len(characters) < self.max_chars and _FILLER_CHARACTERS.issuperset(characters)
-
-
 def combine_instructions(instructions: str, supplement: str = "") -> str:
     base = instructions.strip() or DEFAULT_INSTRUCTIONS
     extra = supplement.strip()
@@ -113,7 +100,6 @@ class RoughcutRequest(Model):
     target_duration_us: int = Field(default=60_000_000, ge=15_000_000, le=120_000_000)
     duration_tolerance_us: int = Field(default=15_000_000, ge=0, le=30_000_000)
     refresh_asr: bool = False
-    short_filler_filter: ShortFillerFilter | None = None
     model_provider_id: str | None = Field(default=None, max_length=48)
     model_id: str | None = Field(default=None, max_length=120)
 
@@ -438,7 +424,7 @@ def _format_overlap_conflicts_summary(overlap_conflicts: list[dict]) -> str:
     return headline
 
 
-def _build_conflict_sentences(overlap_conflicts: list[dict], planner_transcripts: list[Transcript]) -> tuple[list[list], bool]:
+def _build_conflict_sentences(overlap_conflicts: list[dict], transcripts: list[Transcript]) -> tuple[list[list], bool]:
     all_indices: set[int] = set()
     priority_indices: set[int] = set()
     for conflict in overlap_conflicts[:_MAX_FEEDBACK_ITEMS]:
@@ -455,10 +441,10 @@ def _build_conflict_sentences(overlap_conflicts: list[dict], planner_transcripts
     rows = [
         [
             idx,
-            planner_transcripts[idx].start_us // 1000,
-            planner_transcripts[idx].end_us // 1000,
-            (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
-            planner_transcripts[idx].text,
+            transcripts[idx].start_us // 1000,
+            transcripts[idx].end_us // 1000,
+            (transcripts[idx].end_us // 1000) - (transcripts[idx].start_us // 1000),
+            transcripts[idx].text,
         ]
         for idx in selected_indices
     ]
@@ -467,11 +453,10 @@ def _build_conflict_sentences(overlap_conflicts: list[dict], planner_transcripts
 
 def _diagnose_indexed_selection(
     indexed_selection: _IndexedSelection,
-    planner_transcripts: list[Transcript],
     transcripts: list[Transcript],
     request: RoughcutRequest,
 ) -> _SelectionIssuesError | None:
-    max_index = len(planner_transcripts) - 1
+    max_index = len(transcripts) - 1
     invalid_clips: list[dict] = []
     valid_clips: list[tuple[int, _IndexedClip]] = []
     for position, clip in enumerate(indexed_selection.clips, start=1):
@@ -510,8 +495,6 @@ def _diagnose_indexed_selection(
     if not invalid_clips and not overlap_conflicts:
         return None
 
-    starts = {t.start_us: idx for idx, t in enumerate(transcripts)}
-    ends = {t.end_us: idx for idx, t in enumerate(transcripts)}
     valid_positions = {position for position, _ in valid_clips}
     clip_durations: list[dict] = []
     valid_raw_durations_ms: list[int] = []
@@ -527,17 +510,14 @@ def _diagnose_indexed_selection(
                 "valid_index": False,
             })
             continue
-        start_us = planner_transcripts[clip.start_index].start_us
-        end_us = planner_transcripts[clip.end_index].end_us
+        start_us = transcripts[clip.start_index].start_us
+        end_us = transcripts[clip.end_index].end_us
         start_ms, end_ms = start_us // 1000, end_us // 1000
         duration_ms = end_ms - start_ms
         if duration_ms <= 0:
             raise ValueError("结束时间戳必须晚于开始时间戳")
         raw_clip = TimeClip(start_ms=start_ms, end_ms=end_ms)
-        if start_us in starts and end_us in ends and starts[start_us] <= ends[end_us]:
-            full_sentences = transcripts[starts[start_us]:ends[end_us] + 1]
-        else:
-            full_sentences = planner_transcripts[clip.start_index:clip.end_index + 1]
+        full_sentences = transcripts[clip.start_index:clip.end_index + 1]
         parts, exceeds = _split_single_clip(raw_clip, full_sentences)
         split_part_count += len(parts)
         split_part_durations_ms.extend(part.end_ms - part.start_ms for part in parts)
@@ -581,9 +561,9 @@ def _diagnose_indexed_selection(
             entry["sentences"] = [
                 [
                     idx,
-                    planner_transcripts[idx].start_us // 1000,
-                    planner_transcripts[idx].end_us // 1000,
-                    (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
+                    transcripts[idx].start_us // 1000,
+                    transcripts[idx].end_us // 1000,
+                    (transcripts[idx].end_us // 1000) - (transcripts[idx].start_us // 1000),
                 ]
                 for idx in range(entry["start_index"], entry["end_index"] + 1)
             ]
@@ -606,7 +586,7 @@ def _diagnose_indexed_selection(
         feedback_payload["overlap_conflicts"] = overlap_conflicts[:_MAX_FEEDBACK_ITEMS]
         if len(overlap_conflicts) > _MAX_FEEDBACK_ITEMS:
             feedback_payload["total_overlap_conflicts"] = len(overlap_conflicts)
-        conflict_sentences, truncated = _build_conflict_sentences(overlap_conflicts, planner_transcripts)
+        conflict_sentences, truncated = _build_conflict_sentences(overlap_conflicts, transcripts)
         feedback_payload["conflict_sentences"] = conflict_sentences
         if truncated:
             feedback_payload["conflict_sentences_truncated"] = True
@@ -676,10 +656,6 @@ def _diagnose_indexed_selection(
 def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, config, duration_us: int, *,
                      operation=None) -> TimeSelection:
     instructions = combine_instructions(request.instructions, request.supplement)
-    planner_transcripts = transcripts
-    if request.short_filler_filter is not None:
-        planner_transcripts = [sentence for sentence in transcripts
-                               if not request.short_filler_filter.matches(sentence)] or transcripts
     user_payload = {
         "product_name": request.product_name,
         "instructions": instructions,
@@ -691,7 +667,7 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
         "timestamp_unit": "milliseconds",
         "transcript": [
             [index, t.start_us // 1000, t.end_us // 1000, (t.end_us // 1000) - (t.start_us // 1000), t.text]
-            for index, t in enumerate(planner_transcripts)
+            for index, t in enumerate(transcripts)
         ],
     }
     key = model_api_key(config)
@@ -727,10 +703,10 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
                 raise ProviderError("剪辑决策模型返回了空内容，未给出选片 JSON",
                                     parsed_response_details(response, config.chat_url, config.planner_model, key))
             indexed_selection = _parse_planner_selection(raw)
-            issues_error = _diagnose_indexed_selection(indexed_selection, planner_transcripts, transcripts, request)
+            issues_error = _diagnose_indexed_selection(indexed_selection, transcripts, request)
             if issues_error is not None:
                 raise issues_error
-            raw_selection = indexed_selection.to_time_selection(planner_transcripts)
+            raw_selection = indexed_selection.to_time_selection(transcripts)
             selection, still_exceeds = _split_long_intervals_with_status(raw_selection, transcripts)
             validate_selection_duration(selection, request.target_duration_us, request.duration_tolerance_us)
             candidates_from_intervals(selection, transcripts, "validation-product")
@@ -763,9 +739,9 @@ def select_intervals(transcripts: list[Transcript], request: RoughcutRequest, co
                     entry["sentences"] = [
                         [
                             idx,
-                            planner_transcripts[idx].start_us // 1000,
-                            planner_transcripts[idx].end_us // 1000,
-                            (planner_transcripts[idx].end_us // 1000) - (planner_transcripts[idx].start_us // 1000),
+                            transcripts[idx].start_us // 1000,
+                            transcripts[idx].end_us // 1000,
+                            (transcripts[idx].end_us // 1000) - (transcripts[idx].start_us // 1000),
                         ]
                         for idx in range(indexed_clip.start_index, indexed_clip.end_index + 1)
                     ]

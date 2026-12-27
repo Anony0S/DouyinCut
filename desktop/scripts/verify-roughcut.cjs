@@ -215,6 +215,7 @@ async function verify() {
     await bindings.analyze()
     assert.equal(analyzeBody.product_name, '奶黄千层')
     assert.ok(!('product_info' in analyzeBody))
+    assert.ok(!('short_filler_filter' in analyzeBody))
     assert.equal(analyzeBody.duration_tolerance_us,8e6)
     assert.equal(analyzeBody.target_duration_us, 60e6)
     assert.equal(analyzeBody.refresh_asr, true)
@@ -433,6 +434,7 @@ async function verifyEditingControls() {
     project.jobs = []
     await settle()
     assert.equal(all(root,el=>el.props.id==='product-info').length,0,'Supplementary-info control is removed')
+    assert.ok(!text(root).includes('过滤短语气词') && !text(root).includes('语气词'), 'Short filler filter control is removed')
     const targetRange=all(root,el=>el.props.id==='target-duration')[0]
     assert.equal(targetRange.props.type,'range')
     assert.equal(targetRange.props.min,'15');assert.equal(targetRange.props.max,'120');assert.equal(targetRange.props.step,'15')

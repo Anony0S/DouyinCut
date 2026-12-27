@@ -17,7 +17,7 @@
 | `POST /assets/upload?filename=...&purpose=...` | 认证的原始二进制流，本地复制与排队探测；可选 `purpose`（默认 `project`，精剪页直接添加传 `finecut`）标记素材归属 |
 | `POST /assets/import-local` | Windows 桌面文件选择器提交原件绝对路径 `path`。复制到工作目录，排队探测并保存原件位置和文件标识。 |
 | `GET /assets`、`GET /assets/{id}/media`、`GET /assets/{id}/thumbnail` | 素材查询、原素材范围预览与项目卡片低清首帧缩略图（磁盘缓存于 `previews/thumbnails/<asset_id>.jpg`，删除项目时一并清理） |
-| `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr、short_filler_filter 及可选临时覆盖模型 `model_provider_id` / `model_id`。short_filler_filter 默认 null，开启时传对象，内含 max_chars（整数，至少 1，默认 5）和 max_duration_ms（整数，至少 100，默认 1000），两者均为严格上界。任务快照保存过滤设置、模板名称与解析后的模型配置及密钥槽位，生成的方案保留 prompt_name |
+| `POST /assets/{id}/analyze` | product_name、prompt_id、prompt_name、instructions、supplement、target_duration_us、duration_tolerance_us、refresh_asr 及可选临时覆盖模型 `model_provider_id` / `model_id`。任务快照保存模板名称与解析后的模型配置及密钥槽位，生成的方案保留 prompt_name |
 | `GET /plans`、`PATCH /plans/{id}`、`DELETE /plans/{id}` | 方案查询、保存新版本 / 自动排队预览（保存时自动为手动从全量 ASR 插入或按句界扩展的同项目片段生成新候选并重映射字幕）、删除单个方案及其本地产物 |
 | `POST /plans/{id}/approve` | 审核保存版本；当前界面不调用 |
 | `POST /plans/{id}/exports` | 只接受 format=mp4，默认 mp4；当前界面不调用 |

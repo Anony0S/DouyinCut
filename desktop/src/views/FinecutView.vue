@@ -359,16 +359,37 @@ function positionRevisionMusicPopover() {
   const vh = window.innerHeight || 800
   const width = Math.min(320, vw - 24)
   const left = Math.max(12, Math.min(rect.left, vw - width - 12))
-  const measuredH = revisionMusicPopoverRef.value?.offsetHeight || 250
-  const preferUp = rect.top - measuredH - 10 >= 12 || rect.bottom + measuredH + 10 > vh - 12
+  const popoverEl = revisionMusicPopoverRef.value
+  if (popoverEl?.style) {
+    popoverEl.style.width = `${Math.round(width)}px`
+    popoverEl.style.maxHeight = 'none'
+  }
+  const measuredH = popoverEl?.offsetHeight || 250
+  const spaceAbove = Math.max(0, rect.top - 20)
+  const spaceBelow = Math.max(0, vh - rect.bottom - 20)
+  const preferUp = spaceAbove >= measuredH || spaceAbove >= spaceBelow
   revisionMusicUp.value = preferUp
-  const top = preferUp
-    ? Math.max(12, rect.top - measuredH - 8)
-    : Math.min(vh - measuredH - 12, rect.bottom + 8)
-  revisionMusicStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(left)}px`,
-    width: `${Math.round(width)}px`,
+  if (Math.max(spaceAbove, spaceBelow) < 120) {
+    revisionMusicStyle.value = {
+      top: '12px',
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.max(40, Math.round(vh - 24))}px`,
+    }
+  } else if (preferUp) {
+    revisionMusicStyle.value = {
+      bottom: `${Math.round(vh - rect.top + 8)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.round(spaceAbove)}px`,
+    }
+  } else {
+    revisionMusicStyle.value = {
+      top: `${Math.round(rect.bottom + 8)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.round(spaceBelow)}px`,
+    }
   }
 }
 

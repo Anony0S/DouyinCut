@@ -98,17 +98,36 @@ function positionMenu() {
   const width = Math.min(Math.max(rect.width, 320), vw - 24)
   const preferredLeft = props.align === 'right' ? rect.right - width : rect.left
   const left = Math.max(12, Math.min(preferredLeft, vw - width - 12))
-  const menuHeight = Math.min(menuRef.value?.offsetHeight || 340, 380)
-  const spaceBelow = vh - rect.bottom - 12
-  const spaceAbove = rect.top - 12
+  const menuEl = menuRef.value
+  if (menuEl?.style) {
+    menuEl.style.width = `${Math.round(width)}px`
+    menuEl.style.maxHeight = 'none'
+  }
+  const menuHeight = Math.min(menuEl?.offsetHeight || 340, 380)
+  const spaceBelow = Math.max(0, vh - rect.bottom - 18)
+  const spaceAbove = Math.max(0, rect.top - 18)
   const placeAbove = spaceBelow < Math.min(menuHeight, 240) && spaceAbove > spaceBelow
-  const top = placeAbove
-    ? Math.max(12, rect.top - menuHeight - 6)
-    : Math.min(vh - menuHeight - 12, rect.bottom + 6)
-  menuStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(left)}px`,
-    width: `${Math.round(width)}px`,
+  if (Math.max(spaceAbove, spaceBelow) < 120) {
+    menuStyle.value = {
+      top: '12px',
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.min(380, Math.max(40, Math.round(vh - 24)))}px`,
+    }
+  } else if (placeAbove) {
+    menuStyle.value = {
+      bottom: `${Math.round(vh - rect.top + 6)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.min(380, Math.round(spaceAbove))}px`,
+    }
+  } else {
+    menuStyle.value = {
+      top: `${Math.round(rect.bottom + 6)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.min(380, Math.round(spaceBelow))}px`,
+    }
   }
 }
 
@@ -350,6 +369,7 @@ onUnmounted(() => {
 
 .model-picker-chip-value {
   max-width: 148px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

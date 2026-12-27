@@ -700,7 +700,42 @@ async function run() {
   // Upgraded Skills Popover: category tabs + inline rule preview + direct manager trigger
   const skillsChip = all(root, e => e.type === 'button' && text(e).includes('技能'))[0]
   assert.ok(skillsChip, 'Finecut toolbar must expose upgraded Skills chip')
+  // Regression: first open must measure with target width & cleared maxHeight, and handle up/down flips cleanly
+  const paramPopover = all(root, e => e.props.id === 'finecut-param-popover')[0]
+  assert.ok(paramPopover, 'Finecut param popover must exist')
+  window.innerWidth = 1280
+  window.innerHeight = 800
+  let chipRect = { left: 420, right: 520, top: 620, bottom: 648, width: 100, height: 28 }
+  skillsChip.getBoundingClientRect = () => chipRect
+  paramPopover.style = { maxHeight: '180px' }
+  const measuredAt = []
+  Object.defineProperty(paramPopover, 'offsetHeight', {
+    configurable: true,
+    get() {
+      measuredAt.push({ width: paramPopover.style.width, maxHeight: paramPopover.style.maxHeight })
+      if (paramPopover.style.maxHeight !== 'none') return 180
+      return paramPopover.style.width === '404px' ? 400 : 320
+    },
+  })
   await click(skillsChip)
+  assert.ok(measuredAt.length > 0, 'Opening skills popover must measure offsetHeight')
+  assert.equal(measuredAt[0].width, '404px', 'Target width must be applied before measuring offsetHeight')
+  assert.equal(measuredAt[0].maxHeight, 'none', 'Prior maxHeight must be cleared before measuring offsetHeight')
+  assert.equal(paramPopover.props.style.width, '404px', 'Skills popover must apply its 404px width on first open')
+  assert.equal(paramPopover.props.style.bottom, '188px', 'Upward skills popover must pin its bottom 8px above the chip on first open')
+  assert.equal(paramPopover.props.style.top, undefined, 'Upward skills popover must anchor by bottom rather than fixed top')
+  // Flip scenario: chip near top (spaceAbove 260 < natural 400, spaceBelow 492 > spaceAbove) must flip downward
+  chipRect = { left: 420, right: 520, top: 280, bottom: 308, width: 100, height: 28 }
+  paramPopover.style = { maxHeight: '180px', width: '404px' }
+  await click(all(root, e => e.type === 'button' && text(e).includes('封面美学'))[0])
+  assert.equal(paramPopover.props.style.top, '316px', 'When spaceAbove < natural height and spaceBelow is larger, popover must flip downward')
+  assert.equal(paramPopover.props.style.bottom, undefined, 'Downward popover must clear bottom positioning')
+  assert.equal(paramPopover.props.style.maxHeight, '472px', 'Downward popover maxHeight must match available space below')
+  // Switch back to editing tab near bottom for remaining assertions
+  chipRect = { left: 420, right: 520, top: 620, bottom: 648, width: 100, height: 28 }
+  await click(all(root, e => e.type === 'button' && text(e).includes('剪辑流程'))[0])
+  assert.equal(paramPopover.props.style.bottom, '188px', 'Returning near bottom must flip back to bottom anchoring')
+  assert.equal(paramPopover.props.style.top, undefined, 'Returning upward must clear top positioning')
   assert.ok(text(root).includes('本次精剪 Skills') && text(root).includes('商品种草'), 'Skills popover must display categorized skills')
   await click(all(root, e => e.type === 'button' && text(e).trim() === '预览')[0])
   assert.ok(text(root).includes('吸睛开头'), 'Clicking 预览 in skills popover must expand inline rule preview')

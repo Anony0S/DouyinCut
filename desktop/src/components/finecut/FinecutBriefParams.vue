@@ -263,17 +263,43 @@ function positionPopover() {
   const vh = window.innerHeight || 800
   const width = Math.min(kind === 'skills' ? 404 : kind === 'music' ? 320 : kind === 'target' ? 304 : 276, vw - 24)
   const left = Math.max(12, Math.min(rect.left, vw - width - 12))
-  const measuredH = popoverRef.value?.offsetHeight || (kind === 'skills' ? 380 : kind === 'music' || kind === 'target' ? 276 : 168)
-  const preferUp = rect.top - measuredH - 10 >= 12 || rect.bottom + measuredH + 10 > vh - 12
-  popoverUp.value = preferUp
-  const top = preferUp
-    ? Math.max(12, rect.top - measuredH - 8)
-    : Math.min(vh - measuredH - 12, rect.bottom + 8)
-  popoverStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(left)}px`,
-    width: `${Math.round(width)}px`,
+  const popoverEl = popoverRef.value
+  if (popoverEl?.style) {
+    popoverEl.style.width = `${Math.round(width)}px`
+    popoverEl.style.maxHeight = 'none'
   }
+  const measuredH = popoverEl?.offsetHeight || (kind === 'skills' ? 380 : kind === 'music' || kind === 'target' ? 276 : 168)
+  const spaceAbove = Math.max(0, rect.top - 20)
+  const spaceBelow = Math.max(0, vh - rect.bottom - 20)
+  const preferUp = spaceAbove >= measuredH || spaceAbove >= spaceBelow
+  popoverUp.value = preferUp
+  if (Math.max(spaceAbove, spaceBelow) < 120) {
+    popoverStyle.value = {
+      top: '12px',
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.max(40, Math.round(vh - 24))}px`,
+    }
+  } else if (preferUp) {
+    popoverStyle.value = {
+      bottom: `${Math.round(vh - rect.top + 8)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.round(spaceAbove)}px`,
+    }
+  } else {
+    popoverStyle.value = {
+      top: `${Math.round(rect.bottom + 8)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${Math.round(spaceBelow)}px`,
+    }
+  }
+}
+
+function selectMusicChoice(id: string) {
+  props.brief.music = id
+  void nextTick(() => positionPopover())
 }
 
 function closePopover() {
@@ -640,7 +666,7 @@ onUnmounted(() => {
             :aria-pressed="brief.music === opt.id"
             :class="brief.music === opt.id ? 'ui-btn-primary' : 'ui-btn-ghost'"
             :disabled="busy"
-            @click="brief.music = opt.id"
+            @click="selectMusicChoice(opt.id)"
           >
             {{ opt.label }}
           </button>

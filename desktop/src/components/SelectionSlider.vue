@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps<{
   selection: unknown
@@ -77,6 +77,9 @@ onMounted(() => {
   if (props.layout === undefined) {
     for (const button of group.querySelectorAll('button')) observer.observe(button)
   }
+})
+onActivated(() => {
+  position(false)
 })
 watch([() => props.selection, () => props.layout], ([selection], [previous]) => {
   // Refreshing the rows can coincide with selecting a new recording session.

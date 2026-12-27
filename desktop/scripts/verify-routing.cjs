@@ -319,12 +319,21 @@ async function verifyKeepAliveWithPersistentVideoRoutes() {
   })
   const Live = vue.defineComponent({ name: 'LiveMonitoringView', render: () => vue.h('div', 'live') })
   const Logs = vue.defineComponent({ name: 'LogsView', render: () => vue.h('div', 'logs') })
+  let projectsMounts = 0
+  const Projects = vue.defineComponent({
+    name: 'ProjectsView',
+    setup() {
+      projectsMounts++
+      return () => vue.h('div', 'projects')
+    },
+  })
   const Finecut = vue.defineComponent({ name: 'FinecutView', render: () => vue.h('div', 'finecut') })
   const EmptyRouteView = vue.defineComponent({ name: 'EmptyRouteView', render: () => null })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/live-monitoring', name: 'live-monitoring', component: Live },
+      { path: '/projects', name: 'projects', component: Projects },
       { path: '/finecut', name: 'finecut', component: Finecut },
       { path: '/logs', name: 'logs', component: Logs },
     ],
@@ -335,7 +344,7 @@ async function verifyKeepAliveWithPersistentVideoRoutes() {
     setup() {
       const route = useRoute()
       return () => vue.h(RouterView, null, {
-        default: ({ Component }) => vue.h(vue.KeepAlive, { include: 'LiveMonitoringView,LogsView' }, {
+        default: ({ Component }) => vue.h(vue.KeepAlive, { include: 'LiveMonitoringView,LogsView,DouyinPublishView,ProjectsView' }, {
           default: () => vue.h(route.name === 'finecut' ? EmptyRouteView : Component),
         }),
       })
@@ -345,12 +354,40 @@ async function verifyKeepAliveWithPersistentVideoRoutes() {
   const app = renderer.createApp(Shell)
   app.config.errorHandler = err => errors.push(err)
   app.use(router).mount(node('root'))
-  for (const target of ['/finecut', '/logs', '/finecut', '/live-monitoring', '/logs', '/live-monitoring']) {
+  for (const target of ['/projects', '/finecut', '/projects', '/logs', '/finecut', '/live-monitoring', '/projects', '/logs', '/live-monitoring']) {
     await router.push(target)
     await vue.nextTick()
   }
   assert.deepEqual(errors, [], 'Switching between KeepAlive views and persistent video routes must not throw deactivate errors')
+  assert.equal(projectsMounts, 1, 'ProjectsView must stay cached in KeepAlive across repeated route switches')
   app.unmount()
+  // Verify App.vue actually includes ProjectsView in KeepAlive
+  const appVueSource = require('node:fs').readFileSync(path.resolve(__dirname, '../src/App.vue'), 'utf8')
+  const keepAliveMatch = appVueSource.match(/<KeepAlive\s+include="([^"]+)"/)
+  assert.ok(keepAliveMatch, 'App.vue must declare KeepAlive include list')
+  assert.ok(keepAliveMatch[1].split(',').includes('ProjectsView'), 'App.vue KeepAlive must include ProjectsView')
+  // Verify loadedFilterKey distinguishes same-filter silent refresh from filter/page changes (M3)
+  const filterEnv = environment(async (url, ...args) => {
+    if (url.startsWith('/projects?')) {
+      const q = new URLSearchParams(url.split('?')[1])
+      return {
+        items: [], total: 48, page: Number(q.get('page') || 1), page_size: 24, pages: 2,
+        status_counts: { all: 48, processing: 0, attention: 0, paused: 0, failed: 0, pending: 48, completed: 0, cancelled: 0 },
+        pending_imports: [],
+      }
+    }
+    return api(url, ...args)
+  })
+  await filterEnv.list.load({ page: 1, search: '', status: 'all', sort: 'created' })
+  assert.equal(filterEnv.list.hasLoaded, true)
+  assert.equal(filterEnv.list.loadedFilterKey, JSON.stringify({ page: 1, search: '', status: 'all', sort: 'created' }))
+  const page2Load = filterEnv.list.load({ page: 2, search: '', status: 'all', sort: 'created' })
+  assert.notEqual(filterEnv.list.loadedFilterKey, JSON.stringify(filterEnv.list.filter), 'Changing page must mark loadedFilterKey stale while loading')
+  await page2Load
+  assert.equal(filterEnv.list.loadedFilterKey, JSON.stringify({ page: 2, search: '', status: 'all', sort: 'created' }))
+  const silentReload = filterEnv.list.load({ page: 2, search: '', status: 'all', sort: 'created' })
+  assert.equal(filterEnv.list.loadedFilterKey, JSON.stringify(filterEnv.list.filter), 'Same-filter revisit refresh keeps loadedFilterKey matching')
+  await silentReload
   console.log('KeepAlive + persistent video route checks passed: zero deactivate errors across transitions.')
 }
 verify().then(verifyEvents).then(verifyProjectsUnifiedLoading).then(verifyKeepAliveWithPersistentVideoRoutes).catch(error=>{console.error(error);process.exitCode=1})

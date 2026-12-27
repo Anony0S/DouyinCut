@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from '../SelectionSlider.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { Job } from '../../api'
 import type { JobScope } from '../../services/jobs'
@@ -35,12 +35,14 @@ const { busy, activeJobs, attentionJobs, liveClipsActive, liveClipsAttention } =
 const scrollArea = ref<HTMLElement | null>(null)
 const dockRef = ref<HTMLElement | null>(null)
 const showBackToTop = ref(false)
+const viewActive = ref(true)
+let savedScrollTop = 0
 let resizeObserver: ResizeObserver | undefined
 let mounted = true
 
 const isPinnedEffective = computed(() => pinned.value && !props.narrowViewport)
-const isDrawerOpen = computed(() => !isPinnedEffective.value && drawerOpen.value)
-const isVisible = computed(() => isPinnedEffective.value || isDrawerOpen.value)
+const isDrawerOpen = computed(() => viewActive.value && !isPinnedEffective.value && drawerOpen.value)
+const isVisible = computed(() => viewActive.value && (isPinnedEffective.value || isDrawerOpen.value))
 
 const tabs: { value: JobScope; label: string }[] = [
   { value: 'all', label: '全部' },
@@ -60,7 +62,9 @@ function tabCount(tab: JobScope): number | null {
 
 function checkScroll() {
   const element = scrollArea.value
-  if (!element || !mounted || !isVisible.value) return
+  if (!element || !mounted || !viewActive.value || !isVisible.value) return
+  if (element.isConnected === false || element.clientHeight <= 0 || element.scrollHeight <= 0) return
+  savedScrollTop = element.scrollTop
   showBackToTop.value = element.scrollTop > 240
   if (
     initialized.value && hasMore.value && !loading.value && !loadingMore.value && !loadError.value &&
@@ -103,7 +107,7 @@ useOverlayEntry(isDrawerOpen, {
 // Keep the visible job row anchored when an SSE event inserts newer jobs above it.
 watch(jobs, async () => {
   const element = scrollArea.value
-  if (!element || element.scrollTop < 50) return
+  if (!element || !viewActive.value || !isVisible.value || element.isConnected === false || element.scrollTop < 50) return
   const top = element.getBoundingClientRect().top
   const anchor = Array.from(element.querySelectorAll<HTMLElement>('[data-job-id]'))
     .find(row => row.getBoundingClientRect().bottom > top)
@@ -113,24 +117,44 @@ watch(jobs, async () => {
   await nextTick()
   const row = Array.from(element.querySelectorAll<HTMLElement>('[data-job-id]'))
     .find(row => row.dataset.jobId === id)
-  if (mounted && row) element.scrollTop += row.getBoundingClientRect().top - offset
+  if (mounted && viewActive.value && isVisible.value && row) element.scrollTop += row.getBoundingClientRect().top - offset
+})
+
+watch([scope, assetId], () => {
+  savedScrollTop = 0
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
 })
 
 watch([loading, loadingMore], async () => {
+  if (!viewActive.value || !isVisible.value) return
   await nextTick()
   checkScroll()
 })
 
 watch(isVisible, visible => {
   if (visible) {
-    if (!initialized.value && !loading.value) void jobsStore.load()
-    void nextTick().then(checkScroll)
+    void jobsStore.ensureFresh()
+    void nextTick(() => {
+      if (scrollArea.value && savedScrollTop > 0) {
+        scrollArea.value.scrollTop = savedScrollTop
+      }
+      checkScroll()
+    })
   }
 }, { immediate: true })
 
 onMounted(() => {
   resizeObserver = new ResizeObserver(checkScroll)
   if (scrollArea.value) resizeObserver.observe(scrollArea.value)
+})
+
+onActivated(() => {
+  viewActive.value = true
+})
+
+onDeactivated(() => {
+  viewActive.value = false
+  if (drawerOpen.value) jobsStore.drawerOpen = false
 })
 
 onUnmounted(() => {

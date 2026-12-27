@@ -78,7 +78,7 @@ export function createWorkspace(router: Router) {
     const route = router.currentRoute.value
     const tasks: Promise<unknown>[] = []
     const dockVisible = route.name === 'projects' && (jobs.pinned || jobs.drawerOpen)
-    if (!dockVisible) jobs.initialized = false
+    if (!dockVisible) jobs.invalidate()
     if (route.name === 'projects') {
       if (!changes || changes.some(job => job.kind !== 'live_product_clips')) {
         tasks.push(refreshProjects(projectFilter(route.query), true))

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SelectionSlider from '../components/SelectionSlider.vue'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import type { Job, PendingImportJob, ProjectPrimaryJob, VideoProject } from '../api'
@@ -30,11 +30,15 @@ const router = useRouter()
 const workspace = useWorkspace()
 
 const { busy, connected, pendingImportId, activeJobs, liveClipsActive, liveClipsAttention } = storeToRefs(session)
-const { projectPage, finecutSessions, loading: projectLoading, error: projectError } = storeToRefs(list)
+const { projectPage, finecutSessions, loading: projectLoading, hasLoaded: projectsHasLoaded, loadedFilterKey, error: projectError } = storeToRefs(list)
 const { pinned: dockPinned, drawerOpen: dockDrawerOpen, assetId: dockAssetId, liveClipJobs } = storeToRefs(jobsStore)
 
 type ProjectKindFilter = 'all' | 'roughcut' | 'finecut'
 const searchInput = ref<HTMLInputElement>()
+const gridScrollRef = ref<HTMLElement | null>(null)
+const viewActive = ref(true)
+let savedGridScrollTop = 0
+let lastRouteFilterKey = ''
 const projectSearch = ref('')
 const projectStatus = ref('all')
 const projectSort = ref<ProjectSort>('created')
@@ -47,6 +51,9 @@ const appliedSearch = computed(() => list.filter.search)
 const { chooseNewVideo } = useVideoImport()
 const hasFilters = computed(() => Boolean(appliedSearch.value) || projectStatus.value !== 'all' || projectKind.value !== 'all')
 const importDisabled = computed(() => busy.value || !connected.value || Boolean(pendingImportId.value))
+const blockingLoading = computed(() =>
+  projectLoading.value && (!projectsHasLoaded.value || loadedFilterKey.value !== JSON.stringify(list.filter)),
+)
 
 const isPinnedEffective = computed(() => dockPinned.value && !narrowViewport.value)
 
@@ -263,21 +270,40 @@ function selectAssetFromDock(assetId: string) {
   card?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
 }
 
+function onGridScroll() {
+  if (!viewActive.value || !gridScrollRef.value) return
+  savedGridScrollTop = gridScrollRef.value.scrollTop
+}
+
+function syncFromRoute() {
+  if (route.name && route.name !== 'projects') return
+  const filter = projectFilter(route.query)
+  const nextKind: ProjectKindFilter =
+    route.query.kind === 'finecut' || route.query.kind === 'roughcut' ? route.query.kind : 'all'
+  const nextKey = `${JSON.stringify(filter)}:${nextKind}`
+  if (lastRouteFilterKey && lastRouteFilterKey !== nextKey) {
+    savedGridScrollTop = 0
+    if (gridScrollRef.value) gridScrollRef.value.scrollTop = 0
+  }
+  lastRouteFilterKey = nextKey
+  projectSearch.value = filter.search
+  projectStatus.value = filter.status
+  projectSort.value = filter.sort ?? 'created'
+  projectKind.value = nextKind
+  void workspace.refreshProjects(filter)
+}
+
 watch(
   () => route.query,
   () => {
-    const filter = projectFilter(route.query)
-    projectSearch.value = filter.search
-    projectStatus.value = filter.status
-    projectSort.value = filter.sort ?? 'created'
-    projectKind.value = route.query.kind === 'finecut' || route.query.kind === 'roughcut' ? route.query.kind : 'all'
-    void workspace.refreshProjects(filter)
+    if (!viewActive.value) return
+    syncFromRoute()
   },
   { immediate: true },
 )
 
 watch([liveClipsActive, liveClipsAttention, isPinnedEffective], ([active, attention, pinned]) => {
-  if (!pinned && (active > 0 || attention > 0)) {
+  if (viewActive.value && !pinned && (active > 0 || attention > 0)) {
     void jobsStore.refreshLiveClips()
   }
 }, { immediate: true })
@@ -285,6 +311,24 @@ watch([liveClipsActive, liveClipsAttention, isPinnedEffective], ([active, attent
 onMounted(() => {
   narrowQuery.addEventListener('change', onViewportChange)
   void jobsStore.loadLayout()
+})
+
+onActivated(() => {
+  viewActive.value = true
+  void jobsStore.loadLayout()
+  syncFromRoute()
+  if (!isPinnedEffective.value && (liveClipsActive.value > 0 || liveClipsAttention.value > 0)) {
+    void jobsStore.refreshLiveClips()
+  }
+  void nextTick(() => {
+    if (gridScrollRef.value && savedGridScrollTop > 0) {
+      gridScrollRef.value.scrollTop = savedGridScrollTop
+    }
+  })
+})
+
+onDeactivated(() => {
+  viewActive.value = false
 })
 
 onUnmounted(() => {
@@ -322,7 +366,7 @@ onUnmounted(() => {
                   <LiveIcon name="close" />
                 </button>
               </div>
-              <AppButton variant="soft" size="sm" type="submit" :disabled="busy || projectLoading">搜索</AppButton>
+              <AppButton variant="soft" size="sm" type="submit" :disabled="busy || blockingLoading">搜索</AppButton>
               <AppButton
                 variant="secondary"
                 size="sm"
@@ -484,7 +528,7 @@ onUnmounted(() => {
           <AppButton variant="secondary" size="sm" :disabled="projectLoading" @click="retryProjects">重试</AppButton>
         </div>
 
-        <div class="project-grid-scroll" :aria-busy="projectLoading">
+        <div ref="gridScrollRef" class="project-grid-scroll" :aria-busy="projectLoading" @scroll.passive="onGridScroll">
           <div
             v-if="(showPendingImports && visiblePendingImports.length) || unifiedCards.length"
             class="project-card-grid"
@@ -591,7 +635,7 @@ onUnmounted(() => {
                 :project="entry.project"
                 :sort="projectSort"
                 :busy="busy"
-                :loading="projectLoading"
+                :loading="blockingLoading"
                 :highlighted="highlightedAssetId === entry.project.id"
                 :task-focused="dockAssetId === entry.project.id && (isPinnedEffective || dockDrawerOpen)"
                 @open="openProject"
@@ -605,7 +649,7 @@ onUnmounted(() => {
                 :item="entry.session"
                 :sort="projectSort"
                 :busy="busy"
-                :loading="projectLoading"
+                :loading="blockingLoading"
                 @open="openFinecutSession"
                 @delete="deleteFinecutSession"
               />
@@ -643,9 +687,9 @@ onUnmounted(() => {
         <div v-if="projectKind !== 'finecut' && (projectPage.total || projectPage.pages > 1)" class="project-pagination">
           <span>共 {{ projectPage.total }} 个项目 · 每页 {{ PROJECT_PAGE_SIZE }} 条</span>
           <div class="ui-btn-group">
-            <AppButton variant="secondary" size="sm" :disabled="busy || projectLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</AppButton>
+            <AppButton variant="secondary" size="sm" :disabled="busy || blockingLoading || projectPage.page <= 1" @click="changeProjectPage(projectPage.page - 1)">上一页</AppButton>
             <AppButton variant="secondary" size="sm" class="is-current" aria-current="page" disabled>第 {{ projectPage.page }} / {{ projectPage.pages }} 页</AppButton>
-            <AppButton variant="secondary" size="sm" :disabled="busy || projectLoading || projectPage.page >= projectPage.pages" @click="changeProjectPage(projectPage.page + 1)">下一页</AppButton>
+            <AppButton variant="secondary" size="sm" :disabled="busy || blockingLoading || projectPage.page >= projectPage.pages" @click="changeProjectPage(projectPage.page + 1)">下一页</AppButton>
           </div>
         </div>
       </div>

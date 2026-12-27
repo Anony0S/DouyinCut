@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import type { EnrichedJob } from '../api'
 import { errorMessage } from '../error-message'
 import { jobsApi, JOB_PAGE_SIZE, type JobCursor, type JobScope } from '../services/jobs'
-import { workspaceLayoutApi } from '../services/layout'
+import { getCachedWorkspaceLayout, preloadWorkspaceLayout, workspaceLayoutApi } from '../services/layout'
 
 export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref<EnrichedJob[]>([])
@@ -17,19 +17,32 @@ export const useJobsStore = defineStore('jobs', () => {
   const assetId = ref<string | null>(null)
   const assetTitle = ref('')
   const drawerOpen = ref(false)
-  const pinned = ref(false)
-  const layoutLoaded = ref(false)
+  const initialLayout = getCachedWorkspaceLayout()
+  const pinned = ref(Boolean(initialLayout?.projects_tasks_pinned))
+  const layoutLoaded = ref(Boolean(initialLayout))
 
   let refreshing: Promise<void> | undefined
   let refreshingClips: Promise<void> | undefined
   let appending: Promise<void> | undefined
   let failedOperation: 'refresh' | 'more' = 'refresh'
   let filterRevision = 0
+  let invalidationRevision = 0
+
+  function invalidate() {
+    invalidationRevision++
+    initialized.value = false
+  }
 
   async function loadLayout() {
     if (layoutLoaded.value) return
+    const cached = getCachedWorkspaceLayout()
+    if (cached) {
+      pinned.value = Boolean(cached.projects_tasks_pinned)
+      layoutLoaded.value = true
+      return
+    }
     try {
-      const layout = await workspaceLayoutApi.get()
+      const layout = await preloadWorkspaceLayout()
       pinned.value = Boolean(layout.projects_tasks_pinned)
       layoutLoaded.value = true
     } catch {
@@ -66,6 +79,7 @@ export const useJobsStore = defineStore('jobs', () => {
   function load(reset = false): Promise<void> {
     if (refreshing && !reset) return refreshing
     const rev = filterRevision
+    const invRev = invalidationRevision
     const options = { scope: assetId.value ? 'all' as JobScope : scope.value, assetId: assetId.value }
     refreshing = (async () => {
       if (appending) await appending
@@ -88,7 +102,7 @@ export const useJobsStore = defineStore('jobs', () => {
         if (rev !== filterRevision) return
         jobs.value = result
         hasMore.value = more
-        initialized.value = true
+        if (invRev === invalidationRevision) initialized.value = true
         loadError.value = ''
       } catch (cause) {
         if (rev !== filterRevision) return
@@ -99,6 +113,15 @@ export const useJobsStore = defineStore('jobs', () => {
       }
     })().finally(() => { if (rev === filterRevision) refreshing = undefined })
     return refreshing
+  }
+
+  async function ensureFresh() {
+    if (initialized.value) return
+    if (refreshing) {
+      await refreshing
+      if (initialized.value) return
+    }
+    await load()
   }
 
   // An event may arrive while opening the drawer or changing scope. That
@@ -173,6 +196,6 @@ export const useJobsStore = defineStore('jobs', () => {
   return {
     jobs, liveClipJobs, loading, loadingMore, hasMore, initialized, loadError,
     scope, assetId, assetTitle, drawerOpen, pinned, layoutLoaded,
-    loadLayout, setPinned, refreshLiveClips, refreshVisible, load, loadMore, setScope, focusProject, clearProjectFocus, retry,
+    loadLayout, setPinned, invalidate, ensureFresh, refreshLiveClips, refreshVisible, load, loadMore, setScope, focusProject, clearProjectFocus, retry,
   }
 })

@@ -50,6 +50,32 @@ async function main() {
   const empty=loaded.load('stores/jobs.ts').useJobsStore(createPinia())
   fail=true;await empty.load();assert.equal(empty.initialized,false)
   fail=false;await empty.retry();assert.equal(empty.initialized,true);assert.equal(empty.jobs.length,0);assert.equal(empty.hasMore,false)
-  console.log('Job pagination passed: bounded cursor requests, concurrent loads, refresh, failure/retry, exhaustion.')
+  // Regression M2: SSE invalidate() while a load is in flight must prevent stale response from marking initialized=true
+  // and ensureFresh() on reactivation must perform a compensating refresh.
+  data=Array.from({length:3},(_,i)=>({id:`race-${i}`,created:200-i,state:'running'}))
+  const raceStore=loaded.load('stores/jobs.ts').useJobsStore(createPinia())
+  const callsBeforeRace=calls
+  hold=true
+  const staleLoad=raceStore.load()
+  raceStore.invalidate()
+  hold=false;release()
+  await staleLoad
+  assert.equal(raceStore.initialized,false,'Stale load finishing after invalidate() must not mark store initialized')
+  await raceStore.ensureFresh()
+  assert.equal(raceStore.initialized,true,'ensureFresh() must reload after stale load')
+  assert.equal(calls,callsBeforeRace+2,'Compensating refresh must execute once')
+  const callsAfterFresh=calls
+  await raceStore.ensureFresh()
+  assert.equal(calls,callsAfterFresh,'ensureFresh() is a no-op when already fresh')
+  // Case 2: ensureFresh() called while stale load is STILL in flight must wait and then reload
+  hold=true
+  const inFlight=raceStore.load()
+  raceStore.invalidate()
+  const compensating=raceStore.ensureFresh()
+  hold=false;release()
+  await Promise.all([inFlight,compensating])
+  assert.equal(raceStore.initialized,true)
+  assert.equal(calls,callsAfterFresh+2,'ensureFresh() during in-flight stale load must wait and re-fetch once')
+  console.log('Job pagination passed: bounded cursor requests, concurrent loads, refresh, failure/retry, exhaustion, invalidation race.')
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

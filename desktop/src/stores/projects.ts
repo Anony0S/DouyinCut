@@ -32,7 +32,7 @@ export const useProjectsStore = defineStore('projects', () => {
   })
   const finecutSessions = ref<FinecutSession[]>([])
   const lastDeletedFinecutSessionId = ref('')
-  const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all', sort: 'created' }), loading = ref(false), error = ref('')
+  const filter = ref<ProjectFilter>({ page: 1, search: '', status: 'all', sort: 'created' }), loading = ref(false), hasLoaded = ref(false), loadedFilterKey = ref(''), error = ref('')
   let request = 0
   async function load(next: ProjectFilter) {
     const current = ++request; filter.value = { ...next }; loading.value = true; error.value = ''
@@ -48,6 +48,8 @@ export const useProjectsStore = defineStore('projects', () => {
         projectPage.value = result
         filter.value.page = result.page
         if (sessionsResult.ok) finecutSessions.value = sessionsResult.sessions
+        hasLoaded.value = true
+        loadedFilterKey.value = JSON.stringify(filter.value)
       }
     } catch (cause) {
       if (current === request) error.value = cause instanceof Error ? cause.message : '加载视频项目失败，请重试'
@@ -82,6 +84,8 @@ export const useProjectsStore = defineStore('projects', () => {
     lastDeletedFinecutSessionId,
     filter,
     loading,
+    hasLoaded,
+    loadedFilterKey,
     error,
     load,
     remove,

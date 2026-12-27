@@ -592,6 +592,29 @@ def register(app, settings, store, cloud_config):
                 "SELECT id,created,updated,payload,result,state FROM jobs WHERE kind='finecut' ORDER BY created DESC"
             ).fetchall()
             ver_rows = conn.execute("SELECT body FROM objects WHERE kind='finecut' ORDER BY created DESC").fetchall()
+            latest_entries: list[tuple[str, dict, dict]] = []
+            seen_sessions: set[str] = set()
+            for r in rows:
+                payload = json.loads(r["payload"])
+                req = payload["request"]
+                sid = req["session"]
+                if sid in seen_sessions:
+                    continue
+                seen_sessions.add(sid)
+                latest_entries.append((sid, r, payload))
+            progress_keys = [f"finecut-progress:{r['id']}" for _, r, _ in latest_entries]
+            progress_map: dict[str, dict] = {}
+            if progress_keys:
+                for pr in conn.execute(
+                    "SELECT key, body FROM cache WHERE key IN (SELECT value FROM json_each(?))",
+                    (json.dumps(progress_keys),),
+                ).fetchall():
+                    try:
+                        parsed = json.loads(pr["body"])
+                        if isinstance(parsed, dict):
+                            progress_map[pr["key"]] = parsed
+                    except (TypeError, ValueError):
+                        pass
         works_by_session: dict[str, set[str]] = {}
         versions_by_session: dict[str, int] = {}
         approved_by_session: dict[str, int] = {}
@@ -612,19 +635,15 @@ def register(app, settings, store, cloud_config):
             cover_by_session.setdefault(sid, item.get("id", ""))
             if sid not in duration_by_session and isinstance(item.get("duration"), (int, float)):
                 duration_by_session[sid] = int(item["duration"])
-        result = {}
-        for r in rows:
-            payload = json.loads(r["payload"])
+        result = []
+        for sid, r, payload in latest_entries:
             req = payload["request"]
-            sid = req["session"]
-            if sid in result:
-                continue
-            history = store.cached("finecut-progress:" + r["id"]) or {}
+            history = progress_map.get(f"finecut-progress:{r['id']}") or {}
             res_body = json.loads(r["result"]) if r["result"] else {}
             res_question = res_body.get("question") if isinstance(res_body, dict) else ""
             asset_id = payload.get("asset_id", "")
             names = payload.get("names") or {}
-            result[sid] = dict(
+            result.append(dict(
                 id=sid,
                 product=req["product"],
                 created=r["created"],
@@ -639,8 +658,8 @@ def register(app, settings, store, cloud_config):
                 duration_ms=duration_by_session.get(sid),
                 cover_version_id=cover_by_session.get(sid, ""),
                 has_question=bool(history.get("question") or res_question) or r["id"] in pending_jobs,
-            )
-        return list(result.values())
+            ))
+        return result
 
     @app.get("/api/v1/finecut/{session}")
     def details(session: str):

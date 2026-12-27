@@ -86,7 +86,7 @@ def _validate_encoded_mp4(output: Path, settings: Settings) -> dict:
 
 
 def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: float,
-                checkpoint=None, log_prefix: Path | None = None) -> str:
+                checkpoint=None, log_prefix: Path | None = None, cwd: Path | None = None) -> str:
     """Encode prepared inputs/filters; retry a failed hardware job once on CPU.
 
     Both non-zero FFmpeg exits and outputs that fail media probing (e.g. missing
@@ -96,6 +96,7 @@ def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: 
     """
     encoder = select_h264_encoder(settings, checkpoint)
     attempts = (encoder,) if encoder == CPU_ENCODER else (encoder, CPU_ENCODER)
+    run_kwargs = {"cwd": cwd} if cwd is not None else {}
     try:
         for candidate in attempts:
             if checkpoint:
@@ -107,7 +108,7 @@ def encode_h264(args: list[str], output: Path, settings: Settings, *, duration: 
                 processing.run_process([
                     *args, *_video_options(candidate), "-c:a", "aac", "-b:a", "128k",
                     "-movflags", "+faststart", "-f", "mp4", str(output),
-                ], checkpoint=checkpoint, timeout=max(300, int(duration) + 120), log_path=log_path)
+                ], checkpoint=checkpoint, timeout=max(300, int(duration) + 120), log_path=log_path, **run_kwargs)
                 if checkpoint:
                     checkpoint()
                 _validate_encoded_mp4(output, settings)

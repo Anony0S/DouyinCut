@@ -349,85 +349,6 @@ class LiveBatchImportTests(unittest.TestCase):
         analyze_jobs = [j for j in self.store.jobs(limit=20) if j["kind"] == "analyze"]
         self.assertEqual(analyze_jobs, [])
 
-    def test_batch_import_queues_valid_and_skips_invalid_without_aborting(self):
-        self._add_clip("clip_ok_1", product_name="商品 A", status="completed")
-        self._add_clip("clip_ok_2", product_name="商品 B", status="completed")
-        self._add_clip("clip_unnamed", product_name="", status="completed")
-        self._add_clip("clip_imported", product_name="已导入", status="imported", asset_id="asset_old")
-        self._add_clip("clip_processing", product_name="生成中", status="processing")
-        self._add_clip("clip_missing_file", product_name="缺失文件", status="completed", create_file=False)
-
-        # Empty list returns 422
-        empty_res = self.client.post(
-            "/api/v1/live/product-clips/batch-import",
-            headers=self.headers,
-            json={"clip_ids": [], "auto_roughcut": False},
-        )
-        self.assertEqual(empty_res.status_code, 422)
-
-        # auto_roughcut=True with unconfigured cloud fails whole batch with 400 and imports nothing
-        with self._patch_secrets({}):
-            cfg_fail = self.client.post(
-                "/api/v1/live/product-clips/batch-import",
-                headers=self.headers,
-                json={"clip_ids": ["clip_ok_1", "clip_ok_2"], "auto_roughcut": True},
-            )
-        self.assertEqual(cfg_fail.status_code, 400, cfg_fail.text)
-        self.assertEqual(self.store.jobs(limit=20), [])
-
-        # Configure cloud and run batch with duplicates + valid + skipped items
-        self._configure_cloud()
-        with self._patch_secrets(_full_secrets()):
-            res = self.client.post(
-                "/api/v1/live/product-clips/batch-import",
-                headers=self.headers,
-                json={
-                    "clip_ids": [
-                        "clip_ok_1",
-                        "clip_ok_1",  # duplicate
-                        "clip_unnamed",
-                        "clip_imported",
-                        "clip_processing",
-                        "clip_missing_file",
-                        "clip_nonexistent",
-                        "clip_ok_2",
-                    ],
-                    "auto_roughcut": True,
-                },
-            )
-        self.assertEqual(res.status_code, 202, res.text)
-        body = res.json()
-        self.assertTrue(body["auto_roughcut"])
-        self.assertEqual(body["queued_count"], 2)
-        self.assertEqual(body["skipped_count"], 5)
-        self.assertEqual([item["clip_id"] for item in body["queued"]], ["clip_ok_1", "clip_ok_2"])
-        self.assertTrue(all(item["auto_roughcut"] is True and item["job_id"] for item in body["queued"]))
-
-        skipped_by_id = {item["clip_id"]: item["reason"] for item in body["skipped"]}
-        self.assertEqual(
-            set(skipped_by_id.keys()),
-            {"clip_unnamed", "clip_imported", "clip_processing", "clip_missing_file", "clip_nonexistent"},
-        )
-        self.assertIn("商品名称", skipped_by_id["clip_unnamed"])
-        self.assertIn("已导入", skipped_by_id["clip_imported"])
-        self.assertIn("已生成", skipped_by_id["clip_processing"])
-        self.assertIn("不存在", skipped_by_id["clip_missing_file"])
-
-        # Unnamed clip is still completed and can be batch-imported with auto_roughcut=False
-        plain_res = self.client.post(
-            "/api/v1/live/product-clips/batch-import",
-            headers=self.headers,
-            json={"clip_ids": ["clip_unnamed", "clip_ok_1"], "auto_roughcut": False},
-        )
-        self.assertEqual(plain_res.status_code, 202, plain_res.text)
-        plain_body = plain_res.json()
-        self.assertFalse(plain_body["auto_roughcut"])
-        self.assertEqual(plain_body["queued_count"], 1)
-        self.assertEqual(plain_body["queued"][0]["clip_id"], "clip_unnamed")
-        self.assertEqual(plain_body["skipped_count"], 1)
-        self.assertEqual(plain_body["skipped"][0]["clip_id"], "clip_ok_1")
-        self.assertIn("导入中", plain_body["skipped"][0]["reason"])
-
     def test_session_product_clips_default_order_follows_split_creation_time(self):
         # Create two clips where the later-split clip has an EARLIER timeline start.
         clip_early_split = self.live.begin_segment_product_clip(
@@ -564,11 +485,14 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertEqual(fc_activity[0]["session_id"], session_id)
         self.assertEqual(fc_activity[0]["title"], "轻羽三防羽绒服")
 
-        # 6. Recording session clip carries finecut_status
+        # 6. Recording session clip carries finecut_status and finecut_only project_status (not roughcut_pending)
         detail = self.live.recording_session(self.monitor["id"], self.session_id)
         clip_row = next(c for c in detail["product_clips"] if c["id"] == "clip_fc")
+        self.assertEqual(clip_row["project_status"], "finecut_only")
         self.assertEqual(clip_row["finecut_status"]["session_id"], session_id)
         self.assertEqual(clip_row["finecut_status"]["state"], "queued")
+        listed_before = self.client.get("/api/v1/projects", headers=self.headers).json()
+        self.assertEqual(listed_before["items"], [])
 
         # 7. Calling auto_finecut again on an already-imported clip with active finecut is idempotent
         with self._patch_secrets(_full_secrets()):
@@ -594,6 +518,12 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertIn("智能精剪已完成", toasts[0][0])
         self.assertEqual((toasts[0][2] or {}).get("kind"), "finecut")
 
+        # 8b. Completed finecut-only clip stays finecut_only until explicitly promoted to roughcut
+        detail_done = self.live.recording_session(self.monitor["id"], self.session_id)
+        clip_done = next(c for c in detail_done["product_clips"] if c["id"] == "clip_fc")
+        self.assertEqual(clip_done["project_status"], "finecut_only")
+        self.assertEqual(clip_done["finecut_status"]["state"], "succeeded")
+
         # 9. Already-imported clip after completion starts a fresh finecut job & failure notifies
         with self._patch_secrets(_full_secrets()):
             res_second = self.client.post(
@@ -615,6 +545,177 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertIn("智能精剪失败", toasts[1][0])
         self.assertIn("审片超时", toasts[1][1])
         self.assertEqual((toasts[1][2] or {}).get("kind"), "finecut")
+
+        # 10. Promoting a finecut_only clip to roughcut upgrades asset purpose, writes draft, and surfaces it in /projects
+        res_promote = self.client.post(
+            "/api/v1/live/product-clips/clip_fc/import",
+            headers=self.headers,
+        )
+        self.assertEqual(res_promote.status_code, 202, res_promote.text)
+        promoted_body = res_promote.json()
+        self.assertEqual(promoted_body["asset_id"], "asset_fc001")
+        self.assertEqual(promoted_body["state"], "imported")
+        self.assertTrue(promoted_body.get("promoted_to_project"))
+        self.assertEqual(self.store.get("asset", "asset_fc001")["purpose"], "project")
+        from app.projects.service import project_detail
+        proj_detail = project_detail(self.store, "asset_fc001")
+        self.assertEqual(proj_detail["draft"]["product_name"], "轻羽三防羽绒服")
+        listed_after = self.client.get("/api/v1/projects", headers=self.headers).json()
+        self.assertEqual([item["id"] for item in listed_after["items"]], ["asset_fc001"])
+        detail_promoted = self.live.recording_session(self.monitor["id"], self.session_id)
+        clip_promoted = next(c for c in detail_promoted["product_clips"] if c["id"] == "clip_fc")
+        self.assertEqual(clip_promoted["project_status"], "roughcut_pending")
+
+    def test_promote_finecut_only_atomicity_stale_asset_delete_protection_and_cross_merge(self):
+        from app.finecut.service import delete_session as delete_finecut_session
+        from app.projects.service import ProjectDraft, project_detail, project_workflow_statuses, save_draft
+
+        self._configure_cloud()
+        clip_path = self._add_clip("clip_atomic", product_name="云朵绒卫衣")
+        with self._patch_secrets(_full_secrets()):
+            res = self.client.post(
+                "/api/v1/live/product-clips/clip_atomic/import",
+                headers=self.headers,
+                json={"auto_finecut": True},
+            )
+        self.assertEqual(res.status_code, 202, res.text)
+        fake_asset = Asset(
+            id="asset_atomic1",
+            path=str(clip_path),
+            name=clip_path.name,
+            sha256="c" * 64,
+            duration_us=40_000_000,
+            width=1080,
+            height=1920,
+            has_audio=True,
+        )
+        worker = Worker(self.settings)
+        with patch("app.worker.import_asset", return_value=fake_asset):
+            self.assertTrue(worker.run_once(kinds=("import",)))
+        with patch("app.finecut.service.produce", return_value={"versions": []}):
+            self.assertTrue(worker.run_once(kinds=("finecut",)))
+
+        detail_done = self.live.recording_session(self.monitor["id"], self.session_id)
+        clip_done = next(c for c in detail_done["product_clips"] if c["id"] == "clip_atomic")
+        self.assertEqual(clip_done["project_status"], "finecut_only")
+        self.assertEqual(clip_done["finecut_status"]["state"], "succeeded")
+        fc_session_id = clip_done["finecut_status"]["session_id"]
+
+        # 1. Draft write failure during promote rolls back BOTH asset purpose and project draft atomically
+        with patch("app.live_monitoring.service.save_draft_in_conn", side_effect=RuntimeError("db write fail")):
+            with self.assertRaises(RuntimeError):
+                self.live.import_product_clip("clip_atomic")
+        self.assertEqual(self.store.get("asset", "asset_atomic1")["purpose"], "finecut")
+        with self.store.connection() as conn:
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM objects WHERE kind='project' AND id='asset_atomic1'").fetchone()
+            )
+            self.assertEqual(project_workflow_statuses(conn, {"asset_atomic1"})["asset_atomic1"], "finecut_only")
+
+        # 2. Succeeding direct promote right after finecut completion writes draft and upgrades purpose
+        res_ok = self.client.post("/api/v1/live/product-clips/clip_atomic/import", headers=self.headers)
+        self.assertEqual(res_ok.status_code, 202, res_ok.text)
+        self.assertTrue(res_ok.json().get("promoted_to_project"))
+        self.assertEqual(self.store.get("asset", "asset_atomic1")["purpose"], "project")
+        self.assertEqual(project_detail(self.store, "asset_atomic1")["draft"]["product_name"], "云朵绒卫衣")
+
+        # 3. Repeat promote does NOT overwrite an edited user draft
+        save_draft(self.store, "asset_atomic1", ProjectDraft(product_name="用户手动改过的标题"))
+        res_repeat = self.client.post("/api/v1/live/product-clips/clip_atomic/import", headers=self.headers)
+        self.assertEqual(res_repeat.status_code, 202, res_repeat.text)
+        self.assertFalse(res_repeat.json().get("promoted_to_project", False))
+        self.assertEqual(project_detail(self.store, "asset_atomic1")["draft"]["product_name"], "用户手动改过的标题")
+
+        # 4. Deleting the last finecut session after promotion preserves the promoted project and draft
+        delete_finecut_session(self.store, fc_session_id, self.settings.data_dir)
+        self.assertEqual(self.store.get("asset", "asset_atomic1")["purpose"], "project")
+        self.assertEqual(project_detail(self.store, "asset_atomic1")["draft"]["product_name"], "用户手动改过的标题")
+        self.assertEqual(
+            [item["id"] for item in self.client.get("/api/v1/projects", headers=self.headers).json()["items"]],
+            ["asset_atomic1"],
+        )
+
+        # 5. Stale imported clip whose asset no longer exists returns 409 instead of fake success
+        self._add_clip("clip_stale", product_name="已失效商品", status="imported", asset_id="asset_missing_999")
+        res_stale = self.client.post("/api/v1/live/product-clips/clip_stale/import", headers=self.headers)
+        self.assertEqual(res_stale.status_code, 409, res_stale.text)
+
+        # 6. has_roughcut_task aligns finecut_only with project_list (asset with succeeded analyze job is NOT finecut_only)
+        task_asset = Asset(
+            id="asset_fc_with_task",
+            path=str(clip_path),
+            name=clip_path.name,
+            sha256="d" * 64,
+            duration_us=30_000_000,
+            width=1080,
+            height=1920,
+            has_audio=True,
+            purpose="finecut",
+        )
+        self.store.put("asset", task_asset.model_dump())
+        with self.store.connection() as conn:
+            self.assertEqual(
+                project_workflow_statuses(conn, {"asset_fc_with_task"})["asset_fc_with_task"],
+                "finecut_only",
+            )
+            conn.execute(
+                "INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,?,?,?)",
+                ("job_an_done", "analyze", json.dumps({"asset_id": "asset_fc_with_task"}), "succeeded", 100.0, 100.0),
+            )
+            self.assertEqual(
+                project_workflow_statuses(conn, {"asset_fc_with_task"})["asset_fc_with_task"],
+                "roughcut_pending",
+            )
+
+        # 7. Cross-session merged clip list returns finecut_status alongside finecut_only
+        cross_path = self.settings.data_dir / "recordings" / "live" / self.monitor["id"] / "cross_merged" / "cross_fc.mp4"
+        cross_path.parent.mkdir(parents=True, exist_ok=True)
+        cross_path.write_bytes(b"fake-cross-mp4")
+        with self.store.connection() as conn:
+            conn.execute(
+                "INSERT INTO live_cross_session_merged_clips("
+                "id,monitor_id,product_name,promotion_id,source_periods,path,status,size_bytes,duration_us,asset_id,import_job_id,error,created"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "cross_fc_1",
+                    self.monitor["id"],
+                    "跨场次精剪商品",
+                    "promo_cross",
+                    "[]",
+                    str(cross_path),
+                    "completed",
+                    14,
+                    35_000_000,
+                    None,
+                    None,
+                    "",
+                    200.0,
+                ),
+            )
+        with self._patch_secrets(_full_secrets()):
+            res_cross = self.client.post(
+                "/api/v1/live/product-clips/cross_fc_1/import",
+                headers=self.headers,
+                json={"auto_finecut": True},
+            )
+        self.assertEqual(res_cross.status_code, 202, res_cross.text)
+        cross_asset = Asset(
+            id="asset_cross_fc1",
+            path=str(cross_path),
+            name=cross_path.name,
+            sha256="e" * 64,
+            duration_us=35_000_000,
+            width=1080,
+            height=1920,
+            has_audio=True,
+        )
+        with patch("app.worker.import_asset", return_value=cross_asset):
+            self.assertTrue(worker.run_once(kinds=("import",)))
+        cross_list = self.live.list_cross_session_merges(self.monitor["id"])["items"]
+        cross_row = next(item for item in cross_list if item["id"] == "cross_fc_1")
+        self.assertEqual(cross_row["project_status"], "finecut_only")
+        self.assertIsNotNone(cross_row["finecut_status"])
+        self.assertEqual(cross_row["finecut_status"]["state"], "queued")
 
 
 if __name__ == "__main__":

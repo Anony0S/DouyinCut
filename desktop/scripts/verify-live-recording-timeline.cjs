@@ -194,21 +194,16 @@ async function verify() {
     assert.ok(text(root).includes('片段-当前'))
     const productClipRow = all(root, el => el.type === 'article' && el.props.class?.includes('live-product-clip-row'))[0]
     const productClipActions = all(productClipRow, el => el.props.class?.includes('live-recording-actions'))[0]
-    assert.ok(productClipActions, 'product clip actions render segmented toolbar and split action')
-    for (const action of ['open-file', 'open-folder', 'delete']) {
+    assert.ok(productClipActions, 'product clip actions render segmented toolbar and direct actions')
+    for (const action of ['open-file', 'open-folder', 'roughcut', 'finecut', 'import', 'delete']) {
       assert.ok(all(productClipActions, el => el.type === 'button' && el.props.class?.includes(`live-segment-action-${action}`)).length,
-        `product clip exposes the fixed ${action} icon button`)
+        `product clip exposes the direct ${action} button`)
     }
-    const splitCaret = all(productClipActions, el => el.type === 'button' && el.props['aria-label'] === '更多剪辑方式')[0]
-    assert.ok(splitCaret, 'product clip exposes split dropdown trigger')
-    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
-    await settle()
-    assert.ok(all(body, el => el.type === 'button' && el.props.class?.includes('live-segment-action-import')).length,
-      'split dropdown exposes import action')
-    assert.ok(all(body, el => el.type === 'button' && el.props.class?.includes('live-segment-action-finecut')).length,
-      'split dropdown exposes send-to-finecut action')
-    splitCaret.props.onClick({ currentTarget: { closest: () => null, getBoundingClientRect: () => ({ right: 400, bottom: 200, top: 170 }) } })
-    await settle()
+    assert.equal(
+      all(productClipActions, el => el.type === 'button' && el.props['aria-label'] === '更多剪辑方式').length,
+      0,
+      'product clip no longer uses a split dropdown menu',
+    )
     assert.equal(all(root, el => el.type === 'h3' && text(el) === '录制分段').length, 0, 'internal recording chunks are not shown as a session card')
     const roomUrl = all(root, el => el.type === 'a' && el.props.class === 'live-room-selected-url')[0]
     assert.ok(roomUrl, 'selected room URL is a link')
@@ -566,7 +561,7 @@ async function verifyRouteRetention() {
     const roomLink = () => all(root, el => el.props.class === 'live-room-selected-url')[0]
     const date = () => all(root, el => el.type === 'calendar-date')[0]
     const filter = () => all(root, el => el.type === 'button' && text(el) === '开播中')[0]
-    const catalog = () => all(root, el => el.type === 'button' && text(el) === '星动力商品列表')[0]
+    const catalog = () => all(root, el => el.type === 'button' && (el.props['aria-label'] === '星动力商品列表' || text(el) === '商品列表'))[0]
     const page = all(root, el => el.props.class === 'live-page')[0]
     const otherRoom = rooms().find(el => text(el).includes('直播间-乙'))
     assert.equal(roomLink().props.href, 'https://live.douyin.com/甲')

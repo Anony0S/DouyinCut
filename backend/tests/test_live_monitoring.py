@@ -12,16 +12,20 @@ from app.api import create_app
 from app.core.config import Settings
 from app.live_monitoring import LiveMonitorSettings, LiveMonitorWorker, LiveStore, normalize_douyin_url
 from app.core.storage import Store
+from app.media import live_clips
 from app.media.encoding import CPU_ENCODER
 
 
 def fake_media_process(args, **_kwargs):
+    if "-h" in args:
+        return ""
     if "-show_streams" in args:
         return json.dumps({"streams": [
             {"codec_type": "video", "codec_name": "h264"},
             {"codec_type": "audio", "codec_name": "aac"},
         ]})
-    return Path(args[-1]).write_bytes(b"clip")
+    Path(args[-1]).write_bytes(b"clip")
+    return ""
 
 
 def fake_video_info(duration_us=5_000_000):
@@ -30,6 +34,9 @@ def fake_video_info(duration_us=5_000_000):
 
 class LiveMonitoringTests(unittest.TestCase):
     def setUp(self):
+        filter_cache = patch.dict(live_clips._filter_file_option_cache, clear=True)
+        filter_cache.start()
+        self.addCleanup(filter_cache.stop)
         encoder = patch("app.media.encoding.select_h264_encoder", return_value=CPU_ENCODER)
         encoder.start()
         self.addCleanup(encoder.stop)
@@ -406,7 +413,7 @@ class LiveMonitoringTests(unittest.TestCase):
         self.assertFalse(recording_path.exists())
         self.assertEqual(self.live.segment_status(recording_path)["status"], "deleted")
 
-    def test_start_recorder_uses_stream_copy_and_1200_second_segments(self):
+    def test_start_recorder_uses_stream_copy_and_120_second_segments(self):
         monitor = self.live.create_monitor("https://live.douyin.com/room-3", "room")
         class Process:
             pid = 12345
@@ -419,7 +426,9 @@ class LiveMonitoringTests(unittest.TestCase):
                 worker._start_recorder(monitor, "https://media.example/live.flv")
         product_listener.assert_called_once_with(monitor, self.live.monitor(monitor["id"])["current_session_id"])
         args = popen.call_args.args[0]
-        self.assertIn("1200", args)
+        self.assertIn("120", args)
+        self.assertIn("-segment_list", args)
+        self.assertIn("csv", args)
         self.assertIn("copy", args)
         self.assertIn("segment", args)
         self.assertIn("-rw_timeout", args)
@@ -464,6 +473,101 @@ class LiveMonitoringTests(unittest.TestCase):
         with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=FakeFallbackLive)}):
             fallback = asyncio.run(DouyinResolver().resolve("https://live.douyin.com/82092028193"))
         self.assertEqual(fallback["stream_url"], "http://pull-hls.example/stream.m3u8")
+
+    def test_douyin_resolver_treats_offline_prompt_exception_as_not_live(self):
+        import asyncio
+        import sys
+        from types import SimpleNamespace
+        from app.live_monitoring.service import DouyinResolver
+
+        seen_cookies: list[str | None] = []
+
+        class EndedLive:
+            def __init__(self, cookies=None):
+                seen_cookies.append(cookies)
+
+            async def fetch_web_stream_data(self, url):
+                raise Exception("直播已结束")
+
+            async def fetch_app_stream_data(self, url):
+                raise Exception("直播已结束。")
+
+            async def fetch_stream_url(self, raw, quality):
+                raise AssertionError("offline prompt should not call fetch_stream_url")
+
+        class ErrorPromptLive:
+            def __init__(self, cookies=None):
+                pass
+
+            async def fetch_web_stream_data(self, url):
+                raise Exception("操作频繁，请稍后再试")
+
+        # 匿名轮询遇到“直播已结束”按未开播处理，并保留 web_rid
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=EndedLive)}):
+            resolved = asyncio.run(DouyinResolver().resolve("https://live.douyin.com/511907727458", use_cookie=False))
+            short_resolved = asyncio.run(DouyinResolver().resolve("https://v.douyin.com/abc123/", use_cookie=False))
+        self.assertEqual(resolved, {
+            "is_live": False,
+            "stream_url": None,
+            "anchor_name": "",
+            "room_id": "511907727458",
+            "stream_info": None,
+        })
+        self.assertFalse(short_resolved["is_live"])
+        self.assertEqual(short_resolved["room_id"], "")
+
+        # 带 Cookie 请求遇到“直播已结束”也不应误判为 Cookie 失败或回退重试
+        seen_cookies.clear()
+        resolver = DouyinResolver(cookie_provider=lambda: "ttwid=abc123; sessionid=topsecret")
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=EndedLive)}):
+            authed = asyncio.run(resolver.resolve("https://live.douyin.com/511907727458", use_cookie=True))
+        self.assertFalse(authed["is_live"])
+        self.assertEqual(seen_cookies, ["ttwid=abc123; sessionid=topsecret"])
+
+        # 非下播类提示仍作为检测异常抛出
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=ErrorPromptLive)}):
+            with self.assertRaisesRegex(Exception, "操作频繁"):
+                asyncio.run(DouyinResolver().resolve("https://live.douyin.com/511907727458", use_cookie=False))
+
+    def test_worker_transitions_to_offline_when_streamget_raises_live_ended_prompt(self):
+        import sys
+        from types import SimpleNamespace
+
+        monitor = self.live.create_monitor("https://live.douyin.com/511907727458", "熙薇SiVi")
+        self.live.set_liveness(monitor["id"], True)
+        self.live.set_monitor_state(monitor["id"], "error", "Exception: 直播已结束", retry_blocked=True)
+
+        class EndedLive:
+            def __init__(self, cookies=None):
+                pass
+
+            async def fetch_web_stream_data(self, url):
+                raise Exception("直播已结束")
+
+        worker = LiveMonitorWorker(self.settings, poll_seconds=20)
+        worker.notified_live.add(monitor["id"])
+        worker.reconnect_state[monitor["id"]] = {
+            "attempts": 1,
+            "next_retry_at": 1010,
+            "last_error": "ffmpeg exited",
+            "pending_error": "reconnecting",
+            "session_id": None,
+            "session_started": None,
+            "manual_broadcast": False,
+        }
+
+        with patch.dict(sys.modules, {"streamget": SimpleNamespace(DouyinLiveStream=EndedLive)}), \
+             patch.object(worker, "_notify_offline") as notify_offline:
+            worker.run_once(now=1020)
+
+        updated = self.live.monitor(monitor["id"])
+        self.assertIs(updated["is_live"], False)
+        self.assertEqual(updated["live_state"], "offline")
+        self.assertIsNone(updated["error"])
+        self.assertFalse(updated["retry_blocked"])
+        self.assertNotIn(monitor["id"], worker.reconnect_state)
+        self.assertNotIn(monitor["id"], worker.notified_live)
+        notify_offline.assert_called_once()
 
     def test_douyin_resolver_uses_local_cookie_for_origin_and_extracts_quality_info(self):
         import asyncio
@@ -2144,6 +2248,103 @@ class LiveMonitoringTests(unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(invalid.status_code, 422)
+
+    def test_cross_boundary_one_second_threshold_keeps_contiguous_runs_and_populates_window_metadata(self):
+        monitor = self.live.create_monitor("https://live.douyin.com/room-cross-1s", "cross1s")
+        session_id = self.live.start_session(monitor["id"], Path(self.temp.name))
+        started = 1000.0
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_sessions SET started=? WHERE id=?", (started, session_id))
+        directory = self.settings.data_dir / "recordings" / "live" / monitor["id"] / session_id
+        directory.mkdir(parents=True)
+        for idx in (1, 2):
+            seg = directory / f"seg-{idx - 1:06d}.ts"
+            seg.write_bytes(b"ts")
+            self.live.upsert_segment(session_id, seg, idx, "completed", 2, 120_000_000)
+        # Lecture 1: 119.5..120.5 (0.5s in seg 1 + 0.5s in seg 2 => contiguous 1.0s)
+        # Lecture 2: 121.0..121.6 (0.6s isolated => should still be rejected)
+        # Lecture 3: 119.5..122.5 via range selection, plus same-product merge metadata check
+        self.live.set_current_product(session_id, promotion_id="p-edge", product_name="跨边界品",
+                                      event_time=started, received_at=started)
+        self.live.set_current_product(session_id, promotion_id="p-mid", product_name="中间品",
+                                      event_time=started + 130.0, received_at=started + 130.0)
+        self.live.set_current_product(session_id, promotion_id="p-edge", product_name="跨边界品",
+                                      event_time=started + 140.0, received_at=started + 140.0)
+        self.live.stop_session(monitor["id"], session_id, ended=started + 240.0)
+        detail = self.live.recording_session(monitor["id"], session_id)
+        periods = [p for p in detail["product_periods"] if p["promotion_id"] == "p-edge"]
+        periods.sort(key=lambda p: p["started"])
+        first_period = periods[0]
+
+        # 119.5..120.5 (0.5s + 0.5s across boundary) should succeed, not noop
+        job_exact = self.live.request_period_product_clips(
+            first_period["id"], [], started + 119.5, started + 120.5
+        )
+        self.assertIn("id", job_exact)
+        self.assertEqual(len(job_exact["payload"]["windows"]), 2)
+        self.assertEqual([w["segment_index"] for w in job_exact["payload"]["windows"]], [1, 2])
+        self.assertEqual({w["session_id"] for w in job_exact["payload"]["windows"]}, {session_id})
+        with self.store.connection() as conn:
+            conn.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job_exact["id"],))
+
+        # 119.5..122.5 (0.5s + 2.5s across boundary) must keep BOTH segments (full 3.0s)
+        job_span = self.live.request_period_product_clips(
+            first_period["id"], [], started + 119.5, started + 122.5
+        )
+        self.assertEqual(len(job_span["payload"]["windows"]), 2)
+        total_span = sum(w["end"] - w["start"] for w in job_span["payload"]["windows"])
+        self.assertAlmostEqual(total_span, 3.0, places=6)
+        with self.store.connection() as conn:
+            conn.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job_span["id"],))
+
+        # Merged clip windows must carry segment_index and session_id
+        merged_job = self.live.request_merged_product_clip(session_id, [p["id"] for p in periods], [])
+        self.assertIn("id", merged_job)
+        for win in merged_job["payload"]["windows"]:
+            self.assertIn("segment_index", win)
+            self.assertEqual(win["session_id"], session_id)
+        with self.store.connection() as conn:
+            conn.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (merged_job["id"],))
+
+        # 119.9995..120.9995 (0.5ms edge + 999.5ms = 1.0000s) must succeed and trim <=1ms dust
+        job_subms = self.live.request_period_product_clips(
+            first_period["id"], [], started + 119.9995, started + 120.9995
+        )
+        self.assertIn("id", job_subms)
+        self.assertEqual([w["segment_index"] for w in job_subms["payload"]["windows"]], [2])
+        with self.store.connection() as conn:
+            conn.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job_subms["id"],))
+
+        # Epoch-scale float64 rounding case: 3 x 120.12s segments, exact 1.00s at 239.74..240.74
+        epoch_monitor = self.live.create_monitor("https://live.douyin.com/room-epoch-1s", "epoch1s")
+        epoch_session = self.live.start_session(epoch_monitor["id"], Path(self.temp.name))
+        epoch_started = 1_760_000_000.0
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_sessions SET started=? WHERE id=?", (epoch_started, epoch_session))
+        epoch_dir = self.settings.data_dir / "recordings" / "live" / epoch_monitor["id"] / epoch_session
+        epoch_dir.mkdir(parents=True)
+        for idx in (1, 2, 3):
+            seg = epoch_dir / f"epoch-{idx - 1:06d}.ts"
+            seg.write_bytes(b"ts")
+            self.live.upsert_segment(epoch_session, seg, idx, "completed", 2, 120_120_000)
+        self.live.set_current_product(epoch_session, promotion_id="p-epoch", product_name="浮点边界品",
+                                      event_time=epoch_started, received_at=epoch_started)
+        self.live.stop_session(epoch_monitor["id"], epoch_session, ended=epoch_started + 360.36)
+        epoch_period = self.live.recording_session(epoch_monitor["id"], epoch_session)["product_periods"][0]
+        job_epoch = self.live.request_period_product_clips(
+            epoch_period["id"], [], epoch_started + 239.74, epoch_started + 240.74
+        )
+        self.assertIn("id", job_epoch, f"exact 1.00s epoch selection must not return noop: {job_epoch}")
+        self.assertEqual([w["segment_index"] for w in job_epoch["payload"]["windows"]], [2, 3])
+
+        # Isolated <1s slice while next segment is still recording must still wait (noop)
+        with self.store.connection() as conn:
+            conn.execute("UPDATE live_segments SET status='recording', duration_us=NULL WHERE session_id=? AND segment_index=2",
+                         (session_id,))
+        pending_res = self.live.request_period_product_clips(
+            first_period["id"], [], started + 119.5, started + 122.5
+        )
+        self.assertEqual(pending_res["state"], "noop")
 
 
 if __name__ == "__main__":

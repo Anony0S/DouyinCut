@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.core.config import Settings
-from app.media import encoding
+from app.media import encoding, live_clips
 from app.media.processing import MediaError
 from app.worker import Cancelled, Paused
 
@@ -18,6 +18,9 @@ class ProductClipEncodingTests(unittest.TestCase):
         cache = patch.dict(encoding._encoders, clear=True)
         cache.start()
         self.addCleanup(cache.stop)
+        filter_cache = patch.dict(live_clips._filter_file_option_cache, clear=True)
+        filter_cache.start()
+        self.addCleanup(filter_cache.stop)
 
     def test_advertised_encoder_must_pass_real_probe_and_result_is_cached(self):
         def run(args, **kwargs):
@@ -203,6 +206,33 @@ class ProductClipEncodingTests(unittest.TestCase):
             with self.assertRaises(Cancelled):
                 encoding.select_h264_encoder(self.settings)
         self.assertNotIn(self.settings.ffmpeg, encoding._encoders)
+
+    def test_run_process_reports_winerror_206_distinct_from_missing_binary(self):
+        from app.media import processing
+
+        err = FileNotFoundError(2, "文件名或扩展名太长。", None, 206)
+        with patch("app.media.processing.subprocess.Popen", side_effect=err):
+            with self.assertRaises(MediaError) as ctx:
+                processing.run_process([self.settings.ffmpeg, "-version"])
+        self.assertIn("WinError 206", str(ctx.exception))
+        self.assertNotIn("找不到程序", str(ctx.exception))
+
+    def test_pause_and_cancel_during_signature_probe_propagate(self):
+        from app.media.live_clips import cut_product_clip
+
+        seg1 = self.output.parent / "rec-000000.ts"
+        seg2 = self.output.parent / "rec-000001.ts"
+        seg1.write_bytes(b"a")
+        seg2.write_bytes(b"b")
+        sources = [
+            (seg1, {"session_id": "s1", "segment_index": 1, "start": 0.0, "end": 2.0, "clip_start": 0.0, "clip_end": 2.0}),
+            (seg2, {"session_id": "s1", "segment_index": 2, "start": 2.0, "end": 4.0, "clip_start": 0.0, "clip_end": 2.0}),
+        ]
+        for exc_cls in (Paused, Cancelled):
+            with self.subTest(exc_cls=exc_cls):
+                with patch("app.media.processing.probe_stream_signature", side_effect=exc_cls()):
+                    with self.assertRaises(exc_cls):
+                        cut_product_clip(sources, self.output, self.settings)
 
 
 if __name__ == "__main__":

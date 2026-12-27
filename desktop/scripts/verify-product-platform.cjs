@@ -187,8 +187,7 @@ async function verifyDaduoduoControls() {
   })
   try {
     await click(button(mounted.root, '更新商品'))
-    assert.ok(text(mounted.root).includes('已拉取 50 / 295 条'))
-    assert.ok(button(mounted.root, '更新中…').props.disabled)
+    assert.ok(button(mounted.root, '更新中 50 / 295').props.disabled)
   } finally { mounted.app.unmount() }
 }
 
@@ -572,10 +571,9 @@ async function verifyPlatformAvailability() {
     onUpdated: () => { updatedCount++ },
   })
   try {
-    assert.ok(text(avail.root).includes('商品平台 星斗'))
+    assert.ok(!text(avail.root).includes('商品平台 星斗'), 'platform label now lives in card heading badge instead of inline text')
     await click(button(avail.root, '检测库存'))
-    assert.ok(text(avail.root).includes('已检测 1 / 3 件'))
-    assert.ok(button(avail.root, '检测中…').props.disabled)
+    assert.ok(button(avail.root, '检测中 1 / 3').props.disabled)
     assert.equal(updatedCount, 1)
   } finally { avail.app.unmount() }
 

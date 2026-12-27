@@ -159,16 +159,16 @@ async function verify() {
     assert.deepEqual(labels.map(el => el.text.trim()), [expected], 'clip shows only its current project status')
   }
   assertClipState('粗剪中')
-  assert.ok(button(importedRow, '打开项目'))
+  assert.ok(button(importedRow, '打开粗剪'))
   liveSession.product_clips[1].project_status = 'draft_succeeded'
   await settle()
   assertClipState('已生成剪映草稿')
-  assert.ok(button(importedRow, '打开项目'))
+  assert.ok(button(importedRow, '打开粗剪'))
   await checkConfirmation(panel.root, '删除商品片段 商品二', '/clips/i', '已导入项目和文件会保留')
   liveSession.product_clips[1].project_status = 'project_missing'
   await settle()
   assertClipState('项目已删除')
-  assert.equal(button(importedRow, '打开项目'), undefined)
+  assert.equal(button(importedRow, '打开粗剪'), undefined)
   await checkConfirmation(panel.root, '删除商品片段 商品二', '/clips/i', '保留片段文件')
   await checkConfirmation(panel.root, '删除商品片段 商品一', '/clips/c', '本地文件')
   assert.equal(button(panel.root, '删除商品片段 生成中'), undefined)

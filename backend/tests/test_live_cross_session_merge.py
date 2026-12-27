@@ -14,16 +14,20 @@ from app.core.config import Settings
 from app.core.storage import Store
 from app.live_monitoring import LiveStore
 from app.live_monitoring.service import generate_period_product_clips
+from app.media import live_clips
 from app.media.encoding import CPU_ENCODER
 
 
 def fake_media_process(args, **_kwargs):
+    if "-h" in args:
+        return ""
     if "-show_streams" in args:
         return json.dumps({"streams": [
             {"codec_type": "video", "codec_name": "h264"},
             {"codec_type": "audio", "codec_name": "aac"},
         ]})
-    return Path(args[-1]).write_bytes(b"merged-mp4-data")
+    Path(args[-1]).write_bytes(b"merged-mp4-data")
+    return ""
 
 
 def fake_video_info(duration_us=35_000_000):
@@ -32,6 +36,9 @@ def fake_video_info(duration_us=35_000_000):
 
 class LiveCrossSessionMergeTests(unittest.TestCase):
     def setUp(self):
+        filter_cache = patch.dict(live_clips._filter_file_option_cache, clear=True)
+        filter_cache.start()
+        self.addCleanup(filter_cache.stop)
         encoder = patch("app.media.encoding.select_h264_encoder", return_value=CPU_ENCODER)
         encoder.start()
         self.addCleanup(encoder.stop)
@@ -312,6 +319,86 @@ class LiveCrossSessionMergeTests(unittest.TestCase):
             conn.execute("ALTER TABLE live_cross_session_merged_clips DROP COLUMN error")
         with self.assertRaisesRegex(RuntimeError, "跨场次合并商品片段表结构不完整"):
             LiveStore(self.store)
+
+    def test_period_clip_used_covers_single_merged_and_cross_session(self):
+        monitor = self.live.create_monitor("https://live.douyin.com/clip-used", "已切分标识测试")
+        now = time.time()
+        s1, seg1, p_single, _ = self._create_session_with_period(
+            monitor["id"], started=now - 3600, duration_s=600,
+            promotion_id="p1", product_name="单切商品", period_offset=10, period_length=40,
+        )
+        with self.store.connection() as conn:
+            p_merged = "period_merged_1"
+            p_cross = "period_cross_1"
+            p_failed = "period_failed_1"
+            p_processing = "period_processing_1"
+            for pid, promo, name, off in [
+                (p_merged, "p2", "本场合切商品", 60),
+                (p_cross, "p3", "跨场合切商品", 120),
+                (p_failed, "p4", "切分失败商品", 180),
+                (p_processing, "p5", "切分中商品", 240),
+            ]:
+                conn.execute(
+                    "INSERT INTO live_product_periods(id,session_id,promotion_id,product_name,started,ended) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (pid, s1, promo, name, now - 3600 + off, now - 3600 + off + 40),
+                )
+            conn.execute(
+                "INSERT INTO live_segment_product_clips("
+                "id,session_id,segment_id,segment_index,period_id,promotion_id,product_name,start,end,path,status"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("clip_single_ok", s1, seg1, 1, p_single, "p1", "单切商品",
+                 now - 3590, now - 3550, str(self.settings.data_dir / "single_ok.mp4"), "completed"),
+            )
+            conn.execute(
+                "INSERT INTO live_segment_product_clips("
+                "id,session_id,segment_id,segment_index,period_id,promotion_id,product_name,start,end,path,status"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("clip_failed", s1, seg1, 1, p_failed, "p4", "切分失败商品",
+                 now - 3420, now - 3380, str(self.settings.data_dir / "failed.mp4"), "failed"),
+            )
+            conn.execute(
+                "INSERT INTO live_segment_product_clips("
+                "id,session_id,segment_id,segment_index,period_id,promotion_id,product_name,start,end,path,status"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("clip_processing", s1, seg1, 1, p_processing, "p5", "切分中商品",
+                 now - 3360, now - 3320, str(self.settings.data_dir / "processing.mp4"), "processing"),
+            )
+            conn.execute(
+                "INSERT INTO live_merged_product_clips("
+                "id,session_id,period_ids,promotion_id,product_name,start,end,path,status"
+                ") VALUES(?,?,?,?,?,?,?,?,?)",
+                ("clip_merged_ok", s1, json.dumps([p_merged]), "p2", "本场合切商品",
+                 now - 3540, now - 3500, str(self.settings.data_dir / "merged_ok.mp4"), "imported"),
+            )
+            conn.execute(
+                "INSERT INTO live_cross_session_merged_clips("
+                "id,monitor_id,product_name,promotion_id,source_periods,path,status,size_bytes,created"
+                ") VALUES(?,?,?,?,?,?,?,?,?)",
+                ("clip_cross_ok", monitor["id"], "跨场合切商品", "p3",
+                 json.dumps([{"period_id": p_cross, "session_id": s1}]),
+                 str(self.settings.data_dir / "cross_ok.mp4"), "completed", 100, now),
+            )
+
+        session_detail = self.client.get(
+            f"/api/v1/live/monitors/{monitor['id']}/sessions/{s1}", headers=self.headers,
+        ).json()
+        by_id = {period["id"]: period for period in session_detail["product_periods"]}
+        self.assertTrue(by_id[p_single]["clip_used"])
+        self.assertTrue(by_id[p_merged]["clip_used"])
+        self.assertTrue(by_id[p_cross]["clip_used"])
+        self.assertFalse(by_id[p_failed]["clip_used"])
+        self.assertFalse(by_id[p_processing]["clip_used"])
+
+        search_data = self.client.get(
+            f"/api/v1/live/monitors/{monitor['id']}/product-periods/search", headers=self.headers,
+        ).json()
+        search_by_id = {item["id"]: item for item in search_data["items"]}
+        self.assertTrue(search_by_id[p_single]["clip_used"])
+        self.assertTrue(search_by_id[p_merged]["clip_used"])
+        self.assertTrue(search_by_id[p_cross]["clip_used"])
+        self.assertFalse(search_by_id[p_failed]["clip_used"])
+        self.assertFalse(search_by_id[p_processing]["clip_used"])
 
 
 if __name__ == "__main__":

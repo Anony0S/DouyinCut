@@ -274,20 +274,12 @@ def sanitize_auto_finecut_snapshot(snapshot: dict) -> dict:
 
 def enqueue_auto_finecut_for_asset(store, asset_id: str, product_name: str, snapshot: dict) -> dict:
     """Create and enqueue a background finecut session for an imported asset (idempotent while active)."""
+    from ..core.storage import SessionStopping
+
     clean_product = product_name.strip()[:200]
     if not clean_product:
         raise ValueError("该商品片段暂无商品名称，无法自动精剪")
     asset = Asset.model_validate(store.get("asset", asset_id))
-    with store.connection() as conn:
-        active = conn.execute(
-            "SELECT id FROM jobs WHERE kind='finecut' AND json_extract(payload,'$.asset_id')=? "
-            "AND state IN ('queued','running','pause_requested','paused','cancel_requested') "
-            "ORDER BY created DESC LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-    if active is not None:
-        return store.job(active["id"])
-
     clean = sanitize_auto_finecut_snapshot(snapshot)
     fc = clean["finecut_settings"]
     end_ms = asset.duration_us // 1000
@@ -306,16 +298,35 @@ def enqueue_auto_finecut_for_asset(store, asset_id: str, product_name: str, snap
         session=new_id("session"),
         authorized=True,
     )
-    return store.enqueue(
-        "finecut",
-        dict(
-            asset_id=asset.id,
-            product_name=req.product,
-            config=clean["config"],
-            request=req.model_dump(),
-            names={asset.id: asset.name},
-        ),
+    payload = dict(
+        asset_id=asset.id,
+        product_name=req.product,
+        config=clean["config"],
+        request=req.model_dump(),
+        names={asset.id: asset.name},
     )
+    job_id, now = new_id("job"), time.time()
+    with store.connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        active = conn.execute(
+            "SELECT id FROM jobs WHERE kind='finecut' AND json_extract(payload,'$.asset_id')=? "
+            "AND state IN ('queued','running','pause_requested','paused','cancel_requested') "
+            "ORDER BY created DESC LIMIT 1",
+            (asset_id,),
+        ).fetchone()
+        if active is not None:
+            existing_id = active["id"]
+        else:
+            if conn.execute("SELECT 1 FROM objects WHERE kind='asset' AND id=? LIMIT 1", (asset_id,)).fetchone() is None:
+                raise ValueError("已导入的视频素材不存在，请重新切分或删除记录")
+            if conn.execute("SELECT 1 FROM runtime_state WHERE key=?", (store._SHUTDOWN_KEY,)).fetchone():
+                raise SessionStopping("桌面会话正在退出，不再接收新任务")
+            conn.execute(
+                "INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
+                (job_id, "finecut", json.dumps(payload, ensure_ascii=False), now, now),
+            )
+            existing_id = job_id
+    return store.job(existing_id)
 
 
 def register(app, settings, store, cloud_config):

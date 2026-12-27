@@ -8,7 +8,7 @@ from pydantic import Field
 
 from ..core.domain import Model
 from ..ai.roughcut import DEFAULT_INSTRUCTIONS
-from .editing_prompts import default_editing_prompt
+from .editing_prompts import default_editing_prompt, default_editing_prompt_in_conn
 
 
 class ProjectDraft(Model):
@@ -50,11 +50,11 @@ def save_workspace_layout(store, layout):
     return validated
 
 
-def new_project_draft(store, **fields):
+def new_project_draft(store, *, conn=None, **fields):
     if "instructions" in fields and "prompt_id" not in fields:
         defaults = {"prompt_id": None, "prompt_name": "", "instructions": DEFAULT_INSTRUCTIONS}
     else:
-        default_prompt = default_editing_prompt(store)
+        default_prompt = default_editing_prompt_in_conn(conn) if conn is not None else default_editing_prompt(store)
         defaults = {
             "prompt_id": default_prompt["id"] if default_prompt else None,
             "prompt_name": default_prompt["name"] if default_prompt else "",
@@ -317,8 +317,22 @@ def project_workflow_statuses(conn, asset_ids):
     active_states = ",".join(f"'{state}'" for state in ACTIVE_PROJECT_TASK_STATES)
     rows = conn.execute(f"""
         WITH assets AS (
-            SELECT value AS id FROM json_each(?)
-            WHERE EXISTS (SELECT 1 FROM objects WHERE kind='asset' AND id=value)
+            SELECT a.id,
+                   COALESCE(json_extract(a.body,'$.purpose'),'project') AS purpose,
+                   EXISTS (SELECT 1 FROM objects WHERE kind='project' AND id=a.id) AS has_draft,
+                   EXISTS (
+                       SELECT 1 FROM jobs j
+                       WHERE j.kind IN ('analyze','preview','export','jianying','cover')
+                         AND json_extract(j.payload,'$.asset_id')=a.id
+                   ) AS has_roughcut_task
+            FROM objects a
+            JOIN (
+                SELECT id, MAX(revision) AS revision
+                FROM objects
+                WHERE kind='asset' AND id IN (SELECT value FROM json_each(?))
+                GROUP BY id
+            ) latest ON latest.id=a.id AND latest.revision=a.revision
+            WHERE a.kind='asset'
         ), ranked_plans AS (
             SELECT p.id, a.id AS asset_id,
                    ROW_NUMBER() OVER (PARTITION BY a.id ORDER BY p.created DESC,p.id DESC) AS rank
@@ -329,7 +343,7 @@ def project_workflow_statuses(conn, asset_ids):
                    (SELECT MAX(revision) FROM objects WHERE kind='plan' AND id=p.id) AS revision
             FROM ranked_plans p WHERE p.rank=1
         )
-        SELECT a.id,p.id AS plan_id,
+        SELECT a.id, a.purpose, a.has_draft, a.has_roughcut_task, p.id AS plan_id,
                (SELECT j.state FROM jobs j
                 WHERE j.kind='analyze' AND json_extract(j.payload,'$.asset_id')=a.id
                 ORDER BY (j.state IN ({active_states})) DESC,j.created DESC,j.id DESC LIMIT 1) AS analysis_state,
@@ -351,6 +365,8 @@ def project_workflow_statuses(conn, asset_ids):
             status = f"draft_{draft_state}" if draft_state else "roughcut_completed"
         elif analysis_state == "cancelled":
             status = "roughcut_cancelled"
+        elif row["purpose"] == "finecut" and not row["has_draft"] and not row["has_roughcut_task"]:
+            status = "finecut_only"
         else:
             status = "roughcut_pending"
         statuses[row["id"]] = status
@@ -443,16 +459,24 @@ def finecut_clip_statuses(conn, asset_ids):
     return result
 
 
+def save_draft_in_conn(conn, asset_id, draft):
+    data = {"id": asset_id, "draft": draft.model_dump()}
+    revision = conn.execute(
+        "SELECT COALESCE(MAX(revision),0)+1 FROM objects WHERE kind='project' AND id=?",
+        (asset_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO objects VALUES ('project',?,?,?,?)",
+        (asset_id, revision, json.dumps(data, ensure_ascii=False), time.time()),
+    )
+    return draft.model_dump()
+
+
 def save_draft(store, asset_id, draft):
     store.get("asset", asset_id)
-    data = {"id": asset_id, "draft": draft.model_dump()}
     with store.connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        revision = conn.execute("SELECT COALESCE(MAX(revision),0)+1 FROM objects WHERE kind='project' AND id=?",
-                                (asset_id,)).fetchone()[0]
-        conn.execute("INSERT INTO objects VALUES ('project',?,?,?,?)",
-                     (asset_id, revision, json.dumps(data, ensure_ascii=False), time.time()))
-    return draft.model_dump()
+        return save_draft_in_conn(conn, asset_id, draft)
 
 
 def project_detail(store, asset_id):

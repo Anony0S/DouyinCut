@@ -6,7 +6,7 @@ import ConfirmPopover from "../ConfirmPopover.vue";
 import AppBadge from "../ui/AppBadge.vue";
 import AppButton from "../ui/AppButton.vue";
 import LiveIcon from "./LiveIcon.vue";
-import { buildSessionProductColors, formatOffset, productPeriodColor } from "./presentation";
+import { buildSessionProductColors, filterContiguousReadySources, formatOffset, productPeriodColor } from "./presentation";
 import { activeClipJobStates } from "./presentation";
 import { useTimelineThumbnail, type HoverFrame } from "./useTimelineThumbnail";
 import { timelineThumbnailLayout } from "./timelineThumbnailLayout";
@@ -127,7 +127,7 @@ const splitRangesByPeriod = computed(() => {
   };
 
   for (const clip of props.session.product_clips ?? []) {
-    if (clip.status === "failed") continue;
+    if (!["completed", "importing", "imported"].includes(clip.status)) continue;
     if (clip.clip_kind === "merged" && clip.source_periods?.length) {
       for (const source of clip.source_periods) {
         const period = periodMap.get(source.id);
@@ -158,10 +158,15 @@ const splitRangesByPeriod = computed(() => {
 
   for (const period of periods.value) {
     if (periodsWithClipRanges.has(period.id)) continue;
+    let added = false;
     for (const source of period.sources) {
       if (["completed", "importing", "imported"].includes(source.clip_status || "")) {
         addRange(period.id, source.start, source.end);
+        added = true;
       }
+    }
+    if (!added && period.clip_used) {
+      addRange(period.id, period.started, period.ended ?? displayEnd.value);
     }
   }
 
@@ -315,8 +320,7 @@ const mergeMissing = ref<Array<LivePeriodSource & { period_id: string }>>([]);
 const mergeSelected = computed(() => props.mergePeriodIds.length >= 2);
 const mergeDurationSeconds = computed(() => props.session.product_periods
   .filter(period => props.mergePeriodIds.includes(period.id))
-  .reduce((total, period) => total + period.sources
-    .filter(source => source.state === "ready" && source.end - source.start >= 1)
+  .reduce((total, period) => total + filterContiguousReadySources(period.sources)
     .reduce((sum, source) => sum + source.end - source.start, 0), 0));
 const splitDisabledReason = computed(() => {
   if (splitting.value || merging.value) return "";

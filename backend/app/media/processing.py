@@ -15,7 +15,7 @@ class MediaError(RuntimeError):
 
 
 def run_process(args: list[str], checkpoint: Callable | None = None, timeout: int = 3600,
-                log_path: Path | None = None) -> str:
+                log_path: Path | None = None, cwd: Path | None = None) -> str:
     """Return stdout; retain both streams in logs without pipe deadlocks."""
     import tempfile
     with (tempfile.TemporaryFile(mode="w+b") as output,
@@ -23,10 +23,21 @@ def run_process(args: list[str], checkpoint: Callable | None = None, timeout: in
         try:
             # The desktop host uses stdin for its control protocol; media tools
             # must not compete with that pipe for input.
-            process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except FileNotFoundError as exc:
-            raise MediaError(f"找不到程序 {Path(args[0]).name}，请安装或设置其路径") from exc
+            popen_kwargs = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": output,
+                "stderr": errors,
+                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            }
+            if cwd is not None:
+                popen_kwargs["cwd"] = str(cwd)
+            process = subprocess.Popen(args, **popen_kwargs)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 206:
+                raise MediaError("媒体处理命令参数过长（Windows WinError 206），请减少单次输入或检查日志") from exc
+            if isinstance(exc, FileNotFoundError):
+                raise MediaError(f"找不到程序 {Path(args[0]).name}，请安装或设置其路径") from exc
+            raise MediaError(f"无法启动媒体处理程序 {Path(args[0]).name}：{exc}") from exc
         deadline = time.monotonic() + timeout
         try:
             while process.poll() is None:
@@ -116,8 +127,16 @@ def probe(path: Path, settings: Settings, *, timeout: int = 60) -> dict:
         raise MediaError("无法确定素材时长")
 
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    raw_video_duration = video.get("duration")
+    video_duration_us = None
+    try:
+        if raw_video_duration is not None and float(raw_video_duration) > 0:
+            video_duration_us = round(float(raw_video_duration) * 1_000_000)
+    except (TypeError, ValueError):
+        video_duration_us = None
     return {
         "duration_us": round(float(duration) * 1_000_000),
+        "video_duration_us": video_duration_us,
         "width": int(video["width"]), "height": int(video["height"]),
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
         "video_start_us": _timestamp_us(video.get("start_time")),
@@ -159,6 +178,78 @@ def probe_stream_bounds(path: Path, settings: Settings, *, timeout: int = 60) ->
     }
 
 
+def probe_stream_signature(
+    path: Path,
+    settings: Settings,
+    *,
+    checkpoint: Callable | None = None,
+    timeout: int = 30,
+) -> dict:
+    """Return strict stream signatures and video/container durations for concat-copy checks."""
+    result = run_process(
+        [settings.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+        checkpoint=checkpoint,
+        timeout=timeout,
+    )
+    data = json.loads(result)
+    streams = data.get("streams", [])
+    video = _primary_video_stream(streams)
+    audios = [s for s in streams if s.get("codec_type") == "audio"]
+
+    def _parse_us(value) -> int | None:
+        try:
+            if value is not None and float(value) > 0:
+                return round(float(value) * 1_000_000)
+        except (TypeError, ValueError):
+            pass
+        return None
+
+    video_duration_us = _parse_us(video.get("duration") if video else None)
+    duration_us = _parse_us(data.get("format", {}).get("duration")) or video_duration_us
+
+    video_sig = None
+    if video:
+        codec_name = str(video.get("codec_name") or "").strip()
+        width = int(video.get("width") or 0)
+        height = int(video.get("height") or 0)
+        pix_fmt = str(video.get("pix_fmt") or "").strip()
+        r_frame_rate = str(video.get("r_frame_rate") or "").strip()
+        sar = str(video.get("sample_aspect_ratio") or "").strip()
+        if sar in {"", "0:1"}:
+            sar = "1:1"
+        time_base = str(video.get("time_base") or "").strip()
+        if (
+            codec_name
+            and width > 0
+            and height > 0
+            and pix_fmt
+            and r_frame_rate
+            and r_frame_rate != "0/0"
+            and time_base
+        ):
+            video_sig = (codec_name, width, height, pix_fmt, r_frame_rate, sar, time_base)
+
+    audio_sigs = []
+    audio_valid = True
+    for audio in audios:
+        a_codec = str(audio.get("codec_name") or "").strip()
+        a_rate = str(audio.get("sample_rate") or "").strip()
+        a_channels = int(audio.get("channels") or 0)
+        a_layout = str(audio.get("channel_layout") or "").strip()
+        a_tb = str(audio.get("time_base") or "").strip()
+        if not (a_codec and a_rate and a_channels > 0 and a_tb):
+            audio_valid = False
+            break
+        audio_sigs.append((a_codec, a_rate, a_channels, a_layout, a_tb))
+
+    return {
+        "duration_us": duration_us,
+        "video_duration_us": video_duration_us,
+        "video": video_sig,
+        "audios": tuple(audio_sigs) if audio_valid else None,
+    }
+
+
 def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = None, *,
                  final_checkpoint: Callable | None = None) -> Asset:
     path = path.expanduser().resolve(strict=True)
@@ -177,8 +268,13 @@ def import_asset(path: Path, settings: Settings, checkpoint: Callable | None = N
     current = path.stat()
     if initial.st_size != current.st_size or initial.st_mtime_ns != current.st_mtime_ns:
         raise MediaError("文件仍在写入，请等待录制结束后导入")
+    asset_fields = {
+        key: info[key]
+        for key in ("duration_us", "width", "height", "has_audio", "video_start_us", "audio_start_us")
+        if key in info
+    }
     return Asset(id=new_id("asset"), path=str(path), name=path.name,
-                 sha256=digest.hexdigest(), **info)
+                 sha256=digest.hexdigest(), **asset_fields)
 
 
 def convert_to_mp4(source: Path, target: Path, settings: Settings,

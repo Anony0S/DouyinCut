@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { ApiError } from '../../api'
 import { productPlatformApi, type SessionAvailabilityStatus } from '../../services/productPlatform'
 import AppButton from '../ui/AppButton.vue'
+import LiveIcon from './LiveIcon.vue'
 
 const props = defineProps<{
   monitorId: string
@@ -34,7 +35,13 @@ const settingsRoute = computed(() => ({
     : { cloudTab: 'product-platform' },
 }))
 const buttonLabel = computed(() => {
-  if (submitting.value || running.value) return '检测中…'
+  if (status.value?.state === 'queued') return '等待检测…'
+  if (status.value?.state === 'running') {
+    return status.value.total > 0
+      ? `检测中 ${status.value.checked} / ${status.value.total}`
+      : '检测中…'
+  }
+  if (submitting.value) return '检测中…'
   return props.hasChecked ? '刷新库存' : '检测库存'
 })
 
@@ -129,23 +136,22 @@ onUnmounted(deactivate)
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-x-2 gap-y-1" role="group" aria-label="本场商品库存检测">
-    <span v-if="platform === 'xingdou'" class="font-medium text-base-content"><span class="live-platform-prefix">商品平台 </span>星斗</span>
-    <AppButton
-      variant="secondary"
-      size="xs"
-      :disabled="busy || submitting || running || !hasProducts"
-      :title="hasProducts ? '批量检测本场讲解商品是否有货及库存' : '当前场次暂无可检测商品'"
-      @click="refreshAvailability">
-      {{ buttonLabel }}
-    </AppButton>
-    <span v-if="status?.state === 'queued'" role="status">等待检测</span>
-    <span v-else-if="status?.state === 'running'" role="status">
-      已检测 {{ status.checked }} / {{ status.total }} 件
-    </span>
-    <p v-if="effectiveError" class="basis-full flex flex-wrap items-center gap-x-2 gap-y-1 text-error" role="alert">
+  <div class="live-toolbar-platform-wrap" role="group" aria-label="本场商品库存检测">
+    <div class="live-toolbar-group is-right">
+      <slot name="before" />
+      <AppButton
+        variant="secondary"
+        size="xs"
+        :disabled="busy || submitting || running || !hasProducts"
+        :title="hasProducts ? '批量检测本场讲解商品是否有货及库存' : '当前场次暂无可检测商品'"
+        @click="refreshAvailability">
+        <LiveIcon name="refresh" :class="{ 'is-spinning': submitting || running }" />
+        <span :role="running ? 'status' : undefined">{{ buttonLabel }}</span>
+      </AppButton>
+    </div>
+    <p v-if="effectiveError" class="live-toolbar-error" role="alert">
       <span>{{ effectiveError }}</span>
-      <RouterLink v-if="needsAuth" :to="settingsRoute" class="font-medium text-accent-ink underline underline-offset-2 hover:opacity-85">前往设置</RouterLink>
+      <RouterLink v-if="needsAuth" :to="settingsRoute" class="live-toolbar-error-link">前往设置</RouterLink>
     </p>
   </div>
 </template>

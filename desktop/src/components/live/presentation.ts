@@ -1,4 +1,5 @@
 import type {
+  LiveClipFinecutStatus,
   LiveClipProjectStatus,
   LiveMonitor,
   LivePeriodPlatformProduct,
@@ -153,12 +154,73 @@ const clipProjectBadges: Record<LiveClipProjectStatus, ClipBadge> = {
   draft_cancel_requested: { label: '剪映草稿取消中', color: 'ui-badge-warning' },
   draft_failed: { label: '剪映草稿生成失败', color: 'ui-badge-error' },
   draft_succeeded: { label: '已生成剪映草稿', color: 'ui-badge-success' },
+  finecut_only: { label: '已导入 · 待精剪', color: 'ui-badge-neutral' },
   project_missing: { label: '项目已删除', color: 'ui-badge-neutral' },
 }
 
 export function productClipBadge(clip: Pick<LiveProductClip, 'status' | 'project_status'>): ClipBadge {
   if (clip.project_status) return clipProjectBadges[clip.project_status]
   return clipBadges[clip.status] || { label: clip.status, color: 'ui-badge-neutral' }
+}
+
+export type FinecutClipBadge = {
+  label: string
+  cls: 'is-running' | 'is-confirm' | 'is-ready' | 'is-error' | 'is-muted'
+  badgeColor: string
+  title: string
+}
+
+export function finecutClipBadge(fc?: LiveClipFinecutStatus | null, interactive = true): FinecutClipBadge | null {
+  if (!fc || !fc.session_id) return null
+  if (['queued', 'running', 'pause_requested', 'paused', 'cancel_requested'].includes(fc.state)) {
+    return {
+      label: fc.state === 'queued' ? '精剪排队中' : '精剪中',
+      cls: 'is-running',
+      badgeColor: 'ui-badge-info',
+      title: interactive ? '后台正在智能精剪，点击查看实时进度' : '后台正在智能精剪',
+    }
+  }
+  if (fc.state === 'succeeded') {
+    return fc.has_question
+      ? {
+          label: '精剪待确认',
+          cls: 'is-confirm',
+          badgeColor: 'ui-badge-warning',
+          title: fc.version_count > 0
+            ? (interactive ? '智能精剪成片已生成，有待确认项，点击进入处理' : '智能精剪成片已生成，有待确认项')
+            : (interactive ? '素材核对未自动通过，点击进入确认并继续剪辑' : '素材核对未自动通过，待确认后继续剪辑'),
+        }
+      : {
+          label: '精剪已完成',
+          cls: 'is-ready',
+          badgeColor: 'ui-badge-success',
+          title: interactive ? '智能精剪成片已就绪，点击进入预览或发布' : '智能精剪成片已就绪',
+        }
+  }
+  if (fc.state === 'failed') {
+    return {
+      label: '精剪失败',
+      cls: 'is-error',
+      badgeColor: 'ui-badge-error',
+      title: fc.error
+        ? (interactive ? `智能精剪失败：${fc.error}（点击查看详情）` : `智能精剪失败：${fc.error}`)
+        : (interactive ? '智能精剪失败，点击查看详情或重试' : '智能精剪失败'),
+    }
+  }
+  if (fc.state === 'cancelled') {
+    return {
+      label: '精剪已取消',
+      cls: 'is-muted',
+      badgeColor: 'ui-badge-neutral',
+      title: interactive ? '智能精剪已取消，点击查看会话' : '智能精剪已取消',
+    }
+  }
+  return {
+    label: '精剪状态未知',
+    cls: 'is-muted',
+    badgeColor: 'ui-badge-neutral',
+    title: interactive ? '智能精剪状态未知，点击查看会话详情' : '智能精剪状态未知',
+  }
 }
 
 const stockNumberFormat = new Intl.NumberFormat('zh-CN')
@@ -251,6 +313,61 @@ export function liveness(monitor: LiveMonitor) {
 }
 export function isRecording(monitor: LiveMonitor) {
   return monitor.live_state === 'recording'
+}
+function sourceDurationUs(source: { start: number; end: number }): number {
+  return Math.max(0, Math.round((source.end - source.start) * 1_000_000))
+}
+export function filterContiguousReadySources<
+  T extends { state: string; segment_index: number; start: number; end: number },
+>(sources: ReadonlyArray<T>, minRunSeconds = 1): T[] {
+  const minRunUs = Math.round(minRunSeconds * 1_000_000)
+  const ordered = sources
+    .filter(source => source.state === 'ready' && sourceDurationUs(source) > 0)
+    .sort((a, b) => a.segment_index - b.segment_index || a.start - b.start)
+  if (!ordered.length) return []
+  const runs: T[][] = [[ordered[0]]]
+  for (let i = 1; i < ordered.length; i++) {
+    const source = ordered[i]
+    const prev = runs[runs.length - 1][runs[runs.length - 1].length - 1]
+    const gapUs = Math.round(Math.abs(source.start - prev.end) * 1_000_000)
+    if (source.segment_index === prev.segment_index + 1 && gapUs <= 50_000) {
+      runs[runs.length - 1].push(source)
+    } else {
+      runs.push([source])
+    }
+  }
+  const kept: T[] = []
+  for (const run of runs) {
+    if (run.reduce((sum, item) => sum + sourceDurationUs(item), 0) >= minRunUs) {
+      kept.push(...run)
+    }
+  }
+  return kept
+}
+export function countShortSealedRuns<
+  T extends { state: string; segment_index: number; start: number; end: number },
+>(sources: ReadonlyArray<T>, minRunSeconds = 1): number {
+  const minRunUs = Math.round(minRunSeconds * 1_000_000)
+  const ordered = sources
+    .filter(source => source.state !== 'recording' && sourceDurationUs(source) > 0)
+    .sort((a, b) => a.segment_index - b.segment_index || a.start - b.start)
+  if (!ordered.length) return 0
+  const runs: T[][] = [[ordered[0]]]
+  for (let i = 1; i < ordered.length; i++) {
+    const source = ordered[i]
+    const prev = runs[runs.length - 1][runs[runs.length - 1].length - 1]
+    const gapUs = Math.round(Math.abs(source.start - prev.end) * 1_000_000)
+    if (
+      source.state === prev.state
+      && source.segment_index === prev.segment_index + 1
+      && gapUs <= 50_000
+    ) {
+      runs[runs.length - 1].push(source)
+    } else {
+      runs.push([source])
+    }
+  }
+  return runs.filter(run => run.reduce((sum, item) => sum + sourceDurationUs(item), 0) < minRunUs).length
 }
 export function monitorNeedsAttention(monitor: LiveMonitor) {
   const latest = [...monitor.sessions].sort((a, b) => b.started - a.started)[0]

@@ -7,6 +7,7 @@ import LiveIcon from '../components/live/LiveIcon.vue'
 import AppBadge from '../components/ui/AppBadge.vue'
 import AppButton from '../components/ui/AppButton.vue'
 import {
+  finecutClipBadge,
   formatBytes,
   formatLiveTime,
   formatOffset,
@@ -322,18 +323,28 @@ async function openMergeClipFile(clip: LiveCrossSessionMergeClip, reveal: boolea
   }
 }
 
+function shouldShowMergeProjectBadge(clip: LiveCrossSessionMergeClip) {
+  return !(clip.status === 'imported' && clip.project_status === 'finecut_only' && Boolean(finecutClipBadge(clip.finecut_status)))
+}
+
 async function importMergeClip(clip: LiveCrossSessionMergeClip) {
   actionBusyId.value = `import:${clip.id}`
   try {
     const result = await liveMonitoringApi.importProductClip(clip.id)
     if ('asset_id' in result) {
       await openProjectInWorkbench(result.asset_id)
-      pushToast('success', '已在主工作台打开对应视频项目')
+      pushToast(
+        'success',
+        result.promoted_to_project
+          ? '已转入粗剪视频项目，并在主工作台打开'
+          : '已在主工作台打开对应视频项目',
+      )
     } else {
       pushToast('success', '已提交导入剪辑任务，完成后可点击“打开项目”进入粗剪')
     }
     await loadMerges(true)
   } catch (cause) {
+    await loadMerges(true)
     pushToast('error', cause instanceof Error ? cause.message : '导入剪辑失败')
   } finally {
     actionBusyId.value = null
@@ -370,6 +381,9 @@ function deleteConfirmMessage(clip: LiveCrossSessionMergeClip) {
   const name = clip.product_name || clip.promotion_id || '该商品'
   if (clip.project_status === 'project_missing') {
     return `只删除“${name}”的跨场次合并记录，保留片段文件。`
+  }
+  if (clip.project_status === 'finecut_only') {
+    return `只删除“${name}”的跨场次合并记录，已有精剪会话和素材文件会保留。`
   }
   return clip.status === 'imported'
     ? `只删除“${name}”的跨场次合并记录，已导入的视频项目和素材文件会保留。`
@@ -621,6 +635,13 @@ onBeforeUnmount(() => {
                       {{ item.product_name || `商品 ${item.promotion_id}` }}
                     </strong>
                     <span
+                      v-if="item.clip_used"
+                      class="ui-badge ui-badge-success ui-badge-xs shrink-0 gap-1"
+                      title="该讲解已切出商品片段">
+                      <LiveIcon name="check" class="size-3" />
+                      <span>已切分</span>
+                    </span>
+                    <span
                       class="ui-badge ui-badge-xs shrink-0"
                       :class="periodStateInfo(item).color"
                       :title="periodStateInfo(item).tip">
@@ -788,8 +809,18 @@ onBeforeUnmount(() => {
                       <strong class="truncate text-sm font-semibold" :title="clip.product_name || clip.promotion_id">
                         {{ clip.product_name || (clip.promotion_id ? `商品 ${clip.promotion_id}` : '跨场次合并片段') }}
                       </strong>
-                      <span class="ui-badge ui-badge-xs shrink-0" :class="productClipBadge(clip).color">
+                      <span
+                        v-if="shouldShowMergeProjectBadge(clip)"
+                        class="ui-badge ui-badge-xs shrink-0"
+                        :class="productClipBadge(clip).color">
                         {{ productClipBadge(clip).label }}
+                      </span>
+                      <span
+                        v-if="finecutClipBadge(clip.finecut_status, false)"
+                        class="ui-badge ui-badge-xs shrink-0"
+                        :class="finecutClipBadge(clip.finecut_status, false)!.badgeColor"
+                        :title="finecutClipBadge(clip.finecut_status, false)!.title">
+                        {{ finecutClipBadge(clip.finecut_status, false)!.label }}
                       </span>
                     </div>
 
@@ -894,6 +925,16 @@ onBeforeUnmount(() => {
                     disabled>
                     <LiveIcon name="refresh" class="animate-spin" />
                     导入中…
+                  </AppButton>
+                  <AppButton
+                    v-else-if="clip.status === 'imported' && clip.asset_id && clip.project_status === 'finecut_only'"
+                    variant="secondary"
+                    size="xs"
+                    :disabled="actionBusyId === `import:${clip.id}`"
+                    title="加入粗剪视频项目并在主工作台打开"
+                    @click="importMergeClip(clip)">
+                    <LiveIcon name="arrow" />
+                    转去粗剪
                   </AppButton>
                   <AppButton
                     v-else-if="clip.status === 'imported' && clip.asset_id && clip.project_status !== 'project_missing'"

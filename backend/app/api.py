@@ -846,21 +846,8 @@ def create_app(settings: Settings | None = None, token: str | None = None, *, fr
 
     from .live_monitoring.service import (
         AutoRoughcutConfigError,
-        LiveProductClipBatchImportRequest,
         LiveProductClipImportRequest,
     )
-
-    @app.post("/api/v1/live/product-clips/batch-import", status_code=202)
-    def batch_import_live_product_clips(body: LiveProductClipBatchImportRequest):
-        try:
-            return live_store.batch_import_product_clips(
-                body.clip_ids,
-                auto_roughcut=body.auto_roughcut,
-            )
-        except AutoRoughcutConfigError as exc:
-            raise HTTPException(400, str(exc)) from None
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
 
     @app.post("/api/v1/live/product-clips/{clip_id}/import", status_code=202)
     def import_live_product_clip(clip_id: str, body: LiveProductClipImportRequest | None = None):

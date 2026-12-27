@@ -14,7 +14,7 @@ export type LivePeriodPlatformProduct = {
   checked_at: number | null
   error: string
 }
-export type LiveProductPeriod = { id:string; session_id:string; promotion_id:string; product_name:string; started:number; ended:number|null; sources:LivePeriodSource[]; mapping_error:string; clip_job:LiveClipJob|null; platform_product?:LivePeriodPlatformProduct|null }
+export type LiveProductPeriod = { id:string; session_id:string; promotion_id:string; product_name:string; started:number; ended:number|null; sources:LivePeriodSource[]; mapping_error:string; clip_job:LiveClipJob|null; clip_used?:boolean; platform_product?:LivePeriodPlatformProduct|null }
 export type LiveSplitResult = Job | {state:'confirmation_required'; missing_segments:LivePeriodSource[]; available_count:number} | {state:'noop'; message:string}
 export type LiveProductEvent = { id:string; promotion_id:string; product_name:string; explain_type:number|null; event_time:number; received_at:number; source:string }
 export type LiveProductClipSource = {id:string;started:number;ended:number|null}
@@ -22,6 +22,7 @@ type ProjectTaskState = 'queued' | 'running' | 'pause_requested' | 'paused' | 'c
 export type LiveClipProjectStatus =
   | `roughcut_${ProjectTaskState | 'pending' | 'completed' | 'cancelled'}`
   | `draft_${ProjectTaskState | 'succeeded'}`
+  | 'finecut_only'
   | 'project_missing'
 export type LiveClipFinecutStatus = {
   session_id: string
@@ -34,15 +35,6 @@ export type LiveClipFinecutStatus = {
 }
 export type LiveProductClip = { id:string; segment_id:string; segment_index:number; period_id:string; promotion_id:string; product_name:string; start:number; end:number; path:string; status:string; project_status:LiveClipProjectStatus|null; finecut_status?:LiveClipFinecutStatus|null; size_bytes:number; duration_us:number|null; asset_id:string|null; import_job_id:string|null; error:string; clip_kind:'single'|'merged'; source_periods:LiveProductClipSource[]; created?:number }
 export type LiveProductClipImportOptions = { autoRoughcut?: boolean; autoFinecut?: boolean }
-export type LiveProductClipBatchImportQueuedItem = { clip_id: string; job_id: string; auto_roughcut: boolean }
-export type LiveProductClipBatchImportSkippedItem = { clip_id: string; reason: string }
-export type LiveProductClipBatchImportResult = {
-  queued: LiveProductClipBatchImportQueuedItem[]
-  skipped: LiveProductClipBatchImportSkippedItem[]
-  queued_count: number
-  skipped_count: number
-  auto_roughcut: boolean
-}
 export type LiveMergeResult = Job | {state:'confirmation_required';missing_sources:Array<LivePeriodSource & {period_id:string}>;available_count:number} | {state:'noop';message:string}
 export type LiveProductPeriodSearchItem = {
   id: string
@@ -62,6 +54,7 @@ export type LiveProductPeriodSearchItem = {
   mapping_error: string
   sources: LivePeriodSource[]
   first_ready_source: LivePeriodSource | null
+  clip_used?: boolean
   platform_product?: LivePeriodPlatformProduct | null
 }
 export type LiveProductPeriodSearchResult = {
@@ -89,6 +82,7 @@ export type LiveCrossSessionMergeClip = {
   path: string
   status: string
   project_status: LiveClipProjectStatus | null
+  finecut_status?: LiveClipFinecutStatus | null
   size_bytes: number
   duration_us: number | null
   asset_id: string | null
@@ -149,7 +143,7 @@ export const liveMonitoringApi = {
   remove: (id:string) => api<{deleted_monitor_id:string;recordings_retained:boolean}>(`/live/monitors/${encodeURIComponent(id)}`,'DELETE'),
   openSegment: (id:string,reveal=false) => api<{opened:boolean;revealed:boolean;path:string}>(`/live/segments/${encodeURIComponent(id)}/open`,'POST',{reveal}),
   importProductClip: (id:string, options?: LiveProductClipImportOptions) =>
-    api<Job|{asset_id:string;state:'imported'}>(
+    api<Job|{asset_id:string;state:'imported';promoted_to_project?:boolean}>(
       `/live/product-clips/${encodeURIComponent(id)}/import`,
       'POST',
       options?.autoFinecut
@@ -157,12 +151,6 @@ export const liveMonitoringApi = {
         : options?.autoRoughcut
           ? { auto_roughcut: true }
           : undefined,
-    ),
-  batchImportProductClips: (clipIds: string[], options?: LiveProductClipImportOptions) =>
-    api<LiveProductClipBatchImportResult>(
-      '/live/product-clips/batch-import',
-      'POST',
-      { clip_ids: clipIds, auto_roughcut: Boolean(options?.autoRoughcut) },
     ),
   openProductClip: (id:string,reveal=false) => api<{opened:boolean;revealed:boolean;path:string}>(`/live/product-clips/${encodeURIComponent(id)}/open`,'POST',{reveal}),
   deleteProductClip: (id:string) => api<{deleted_clip_id:string;file_deleted:boolean;project_file_retained:boolean}>(`/live/product-clips/${encodeURIComponent(id)}`,'DELETE'),

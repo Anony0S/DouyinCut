@@ -48,7 +48,6 @@ const selectedId = ref(""),
 const selectedSession = ref<LiveSession>();
 const selectedPeriodId = ref("");
 const mergePeriodIds = ref<string[]>([]);
-const clipSelectionResetTick = ref(0);
 const refreshError = ref("");
 let refreshVersion = 0;
 let chooseRoomDefault = false;
@@ -272,6 +271,15 @@ const cardEmptyMessage = computed(() => readingSession.value ? "正在读取场�
 const selectionOutsideWindow = computed(() => selectedSession.value
   && !sessions.value.some(item => item.id === selectedSession.value?.id));
 const selectedBindingKey = computed(() => JSON.stringify(selectedMonitor.value?.product_platform ?? null));
+const PLATFORM_LABELS: Record<string, string> = {
+  daduoduo: "达多多",
+  xingdou: "星斗",
+  xingdongli: "星动力",
+};
+const selectedPlatformLabel = computed(() => {
+  const platform = selectedMonitor.value?.product_platform?.platform;
+  return platform ? PLATFORM_LABELS[platform] ?? "" : "";
+});
 const sessionHasNamedProducts = computed(() =>
   Boolean(selectedSession.value?.product_periods.some(period => period.product_name.trim())),
 );
@@ -493,15 +501,22 @@ async function remove(monitor: LiveMonitor) {
 }
 async function importProductClip(clipId: string, autoRoughcut = false) {
   await session.act(async () => {
-    const result = await liveMonitoringApi.importProductClip(
-      clipId,
-      autoRoughcut ? { autoRoughcut: true } : undefined,
-    );
-    session.message = autoRoughcut
-      ? "商品视频片段已提交导入，完成后将按默认模板自动粗剪"
-      : "商品视频片段已提交导入；完成后会打开对应视频项目";
-    await refresh();
-    if (!autoRoughcut && "asset_id" in result) await workspace.openProject(result.asset_id);
+    try {
+      const result = await liveMonitoringApi.importProductClip(
+        clipId,
+        autoRoughcut ? { autoRoughcut: true } : undefined,
+      );
+      session.message = autoRoughcut
+        ? "商品视频片段已提交导入，完成后将按默认模板自动粗剪"
+        : "asset_id" in result && result.promoted_to_project
+          ? "已转入粗剪视频项目，正在打开项目"
+          : "商品视频片段已提交导入；完成后会打开对应视频项目";
+      await refresh();
+      if (!autoRoughcut && "asset_id" in result) await workspace.openProject(result.asset_id);
+    } catch (cause) {
+      await refresh();
+      throw cause;
+    }
   });
 }
 async function sendClipToFinecut(clip: LiveSession["product_clips"][number]) {
@@ -517,22 +532,6 @@ async function sendClipToFinecut(clip: LiveSession["product_clips"][number]) {
 }
 async function openFinecutSession(sessionId: string) {
   await workspace.openFinecut(sessionId);
-}
-async function batchImportProductClips(clipIds: string[], autoRoughcut: boolean) {
-  if (!clipIds.length) return;
-  await session.act(async () => {
-    const result = await liveMonitoringApi.batchImportProductClips(clipIds, { autoRoughcut });
-    const suffix = autoRoughcut ? "（将按默认模板自动粗剪）" : "";
-    if (result.queued_count > 0 && result.skipped_count > 0) {
-      session.message = `已排队导入 ${result.queued_count} 条商品片段${suffix}，跳过 ${result.skipped_count} 条`;
-    } else if (result.queued_count > 0) {
-      session.message = `已排队导入 ${result.queued_count} 条商品片段${suffix}`;
-    } else {
-      session.message = `未排队任何商品片段，跳过 ${result.skipped_count} 条`;
-    }
-    clipSelectionResetTick.value++;
-    await refresh();
-  });
 }
 async function openClipFile(clipId: string, reveal: boolean) {
   await session.act(async () => {
@@ -898,11 +897,10 @@ onDeactivated(() => {
           :session="selectedSession"
           :selected-period-id="selectedPeriodId"
           :merge-period-ids="mergePeriodIds"
-          :reset-selection-key="`${selectedDate}:${clipSelectionResetTick}`"
           :monitor-id="selectedMonitor.id"
+          :platform-name="selectedPlatformLabel"
           :busy="busy"
           @import-product-clip="importProductClip"
-          @batch-import-product-clips="batchImportProductClips"
           @send-to-finecut="sendClipToFinecut"
           @open-finecut="openFinecutSession"
           @open="workspace.openProject"
@@ -913,54 +911,82 @@ onDeactivated(() => {
           @update:merge-period-ids="mergePeriodIds = $event"
           @product-searched="refresh"
           @open-file="openClipFile">
+          <template #toolbar-left>
+            <AppButton
+              variant="secondary"
+              size="xs"
+              :disabled="openingCrossSearch"
+              title="搜索当前直播间所有场次的商品讲解并跨场次合并"
+              @click="browseCrossSearch(selectedMonitor.id)">
+              <LiveIcon name="search" />
+              跨场次搜品
+            </AppButton>
+          </template>
           <template #catalog>
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <AppButton
-                variant="soft"
-                size="xs"
-                :disabled="openingCrossSearch"
-                title="搜索当前直播间所有场次的商品讲解并跨场次合并"
-                @click="browseCrossSearch(selectedMonitor.id)">
-                <LiveIcon name="search" />
-                跨场次搜品
-              </AppButton>
-              <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
-                :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" @synced="refresh" />
-              <template v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'">
-                <LiveSessionAvailability
-                  :monitor-id="selectedMonitor.id"
-                  :session-id="selectedSession.id"
-                  platform="xingdongli"
-                  :binding-key="selectedBindingKey"
-                  :has-products="sessionHasNamedProducts"
-                  :has-checked="sessionHasCheckedProducts"
-                  :busy="busy"
-                  @updated="refresh" />
-                <AppButton variant="secondary" size="xs" :disabled="openingProducts"
-                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</AppButton>
+            <LiveRoomPlatform
+              v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
+              :key="selectedMonitor.id"
+              :monitor="selectedMonitor"
+              :busy="busy"
+              @synced="refresh" />
+            <LiveSessionAvailability
+              v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'"
+              :monitor-id="selectedMonitor.id"
+              :session-id="selectedSession.id"
+              platform="xingdongli"
+              :binding-key="selectedBindingKey"
+              :has-products="sessionHasNamedProducts"
+              :has-checked="sessionHasCheckedProducts"
+              :busy="busy"
+              @updated="refresh">
+              <template #before>
+                <AppButton
+                  variant="secondary"
+                  size="xs"
+                  :disabled="openingProducts"
+                  title="打开星动力商品列表"
+                  aria-label="星动力商品列表"
+                  @click="browseProducts(selectedMonitor.id)">
+                  <LiveIcon name="store" />
+                  商品列表
+                </AppButton>
               </template>
-              <LiveSessionAvailability
-                v-else-if="selectedMonitor.product_platform?.platform === 'xingdou'"
-                :monitor-id="selectedMonitor.id"
-                :session-id="selectedSession.id"
-                platform="xingdou"
-                :binding-key="selectedBindingKey"
-                :has-products="sessionHasNamedProducts"
-                :has-checked="sessionHasCheckedProducts"
-                :busy="busy"
-                @updated="refresh" />
-            </div>
+            </LiveSessionAvailability>
+            <LiveSessionAvailability
+              v-else-if="selectedMonitor.product_platform?.platform === 'xingdou'"
+              :monitor-id="selectedMonitor.id"
+              :session-id="selectedSession.id"
+              platform="xingdou"
+              :binding-key="selectedBindingKey"
+              :has-products="sessionHasNamedProducts"
+              :has-checked="sessionHasCheckedProducts"
+              :busy="busy"
+              @updated="refresh" />
           </template>
         </LiveSessionPanel>
         <div v-else class="live-content-columns">
           <section v-for="title in ['商品讲解', '商品视频片段']" :key="title"
-            class="ui-panel live-content-card">
-            <div class="live-content-card-heading"><h3>{{ title }}</h3></div>
-            <div v-if="title === '商品讲解'" class="live-subheading">
-              <span>讲解列表</span>
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+            class="ui-panel live-content-card"
+            :class="title === '商品讲解' ? 'live-events-card' : 'live-product-clips-card'">
+            <div class="live-content-card-heading">
+              <div>
+                <span class="live-section-icon">
+                  <LiveIcon :name="title === '商品讲解' ? 'bag' : 'layers'" />
+                </span>
+                <h3>{{ title }}</h3>
+                <span class="ui-badge live-count">0</span>
+                <span
+                  v-if="title === '商品讲解' && selectedPlatformLabel"
+                  class="ui-badge ui-badge-platform"
+                  :title="`当前直播间已绑定${selectedPlatformLabel}商品平台`">
+                  {{ selectedPlatformLabel }}
+                </span>
+              </div>
+            </div>
+            <div v-if="title === '商品讲解'" class="live-events-toolbar" role="toolbar" aria-label="商品讲解操作栏">
+              <div class="live-toolbar-group">
                 <AppButton
-                  variant="soft"
+                  variant="secondary"
                   size="xs"
                   :disabled="openingCrossSearch"
                   title="搜索当前直播间所有场次的商品讲解并跨场次合并"
@@ -968,10 +994,23 @@ onDeactivated(() => {
                   <LiveIcon name="search" />
                   跨场次搜品
                 </AppButton>
-                <LiveRoomPlatform v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
-                  :key="selectedMonitor.id" :monitor="selectedMonitor" :busy="busy" />
-                <AppButton v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'" variant="secondary" size="xs" :disabled="openingProducts"
-                  @click="browseProducts(selectedMonitor.id)">星动力商品列表</AppButton>
+              </div>
+              <LiveRoomPlatform
+                v-if="selectedMonitor.product_platform?.platform === 'daduoduo'"
+                :key="selectedMonitor.id"
+                :monitor="selectedMonitor"
+                :busy="busy" />
+              <div v-else-if="selectedMonitor.product_platform?.platform === 'xingdongli'" class="live-toolbar-group is-right">
+                <AppButton
+                  variant="secondary"
+                  size="xs"
+                  :disabled="openingProducts"
+                  title="打开星动力商品列表"
+                  aria-label="星动力商品列表"
+                  @click="browseProducts(selectedMonitor.id)">
+                  <LiveIcon name="store" />
+                  商品列表
+                </AppButton>
               </div>
             </div>
             <div class="live-card-empty"><strong>{{ cardEmptyMessage }}</strong></div>

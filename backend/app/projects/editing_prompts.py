@@ -55,9 +55,14 @@ def list_editing_prompts(store: Store) -> list[dict]:
         return _read_prompts(conn)
 
 
-def default_editing_prompt(store: Store) -> dict | None:
-    prompts = list_editing_prompts(store)
+def default_editing_prompt_in_conn(conn) -> dict | None:
+    prompts = _read_prompts(conn)
     return next((item for item in prompts if item.get("is_default")), prompts[0] if prompts else None)
+
+
+def default_editing_prompt(store: Store) -> dict | None:
+    with store.connection() as conn:
+        return default_editing_prompt_in_conn(conn)
 
 
 def change_editing_prompt(store: Store, prompt_id: str | None, draft: EditingPromptDraft | None):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import inspect
 import json
@@ -15,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from typing import Literal
@@ -29,11 +31,11 @@ from ..core.domain import Model, new_id
 from ..core.storage import DATABASE_BUSY_MESSAGE, Store, is_database_busy, retry_database_busy
 from ..product_platform.availability import LiveProductAvailabilityWatcher, resolve_session_period_availability
 from ..product_platform.schemas import RoomPlatformBinding
-from ..projects.service import finecut_clip_statuses, new_project_draft, project_workflow_statuses
+from ..projects.service import finecut_clip_statuses, new_project_draft, project_workflow_statuses, save_draft_in_conn
 from ..work_directory import REQUIRED_COLUMNS
 from .catalog import ProductCatalogRefresher
 
-SEGMENT_SECONDS = 1200
+SEGMENT_SECONDS = 120
 POLL_SECONDS = 20
 AUTO_RECONNECT_MAX_ATTEMPTS = 3
 AUTO_RECONNECT_BACKOFF_SECONDS = (10, 30, 60)
@@ -46,8 +48,8 @@ PRODUCT_RETRY_STABLE_SECONDS = 60
 PRODUCT_RETRY_DELAYS = (5, 10, 20, 40, 60)
 COOKIE_WARNING_COOLDOWN_SECONDS = 600
 PRODUCT_CLIP_JOB = "live_product_clips"
+USED_CLIP_STATUSES = ("completed", "importing", "imported")
 ACTIVE_JOB_STATES = ("queued", "running", "pause_requested", "paused", "cancel_requested")
-BATCH_IMPORT_MAX_CLIPS = 100
 
 
 class AutoRoughcutConfigError(ValueError):
@@ -57,11 +59,6 @@ class AutoRoughcutConfigError(ValueError):
 class LiveProductClipImportRequest(Model):
     auto_roughcut: bool = False
     auto_finecut: bool = False
-
-
-class LiveProductClipBatchImportRequest(Model):
-    clip_ids: list[str] = Field(min_length=1, max_length=BATCH_IMPORT_MAX_CLIPS)
-    auto_roughcut: bool = False
 
 
 def prepare_auto_roughcut_snapshot(store: Store) -> dict:
@@ -145,6 +142,48 @@ class LiveCrossSessionMerge(Model):
     period_ids: list[str] = Field(min_length=2, max_length=1000)
     product_name: str = Field(default="", max_length=200)
     confirmed_missing_sources: list[str] = Field(default_factory=list, max_length=1000)
+
+
+def _source_duration_us(source: dict) -> int:
+    return max(0, round((float(source["end"]) - float(source["start"])) * 1_000_000))
+
+
+def _contiguous_ready_sources(sources: list[dict], *, min_run_seconds: float = 1.0) -> list[dict]:
+    """Keep contiguous ready runs whose combined microsecond duration meets min_run_seconds.
+
+    Uses integer microseconds so IEEE-754 epoch timestamp subtraction (e.g. 0.99999976s
+    for an exact 1.00s cross-boundary selection) never falsely rejects a 1-second span,
+    and sub-millisecond boundary edges still contribute to the contiguous run total.
+    """
+    min_run_us = round(min_run_seconds * 1_000_000)
+    ordered = sorted(
+        (
+            source for source in sources
+            if source.get("state") == "ready" and _source_duration_us(source) > 0
+        ),
+        key=lambda source: (int(source["segment_index"]), float(source["start"])),
+    )
+    if not ordered:
+        return []
+    runs: list[list[dict]] = [[ordered[0]]]
+    for source in ordered[1:]:
+        prev = runs[-1][-1]
+        gap_us = round(abs(float(source["start"]) - float(prev["end"])) * 1_000_000)
+        if int(source["segment_index"]) == int(prev["segment_index"]) + 1 and gap_us <= 50_000:
+            runs[-1].append(source)
+        else:
+            runs.append([source])
+    kept: list[dict] = []
+    for run in runs:
+        if sum(_source_duration_us(item) for item in run) >= min_run_us:
+            kept.extend(run)
+    return kept
+
+
+def _trim_submillisecond_edges(windows: list[dict]) -> list[dict]:
+    """Drop degenerate <=1ms zero-frame edge slivers after contiguous >=1s validation."""
+    trimmed = [window for window in windows if _source_duration_us(window) > 1_000]
+    return trimmed or windows
 
 
 def normalize_douyin_url(raw: str) -> str:
@@ -786,9 +825,19 @@ class LiveStore:
                     recorded_ts = 0.0
             clip["created"] = recorded_ts
         item["product_clips"].sort(key=lambda clip: (clip["created"], clip["start"], clip["id"]), reverse=True)
+        used_period_ids = LiveStore._cross_session_used_period_ids(conn, session["monitor_id"])
+        for clip in item["product_clips"]:
+            if clip["status"] not in USED_CLIP_STATUSES:
+                continue
+            if clip["clip_kind"] == "merged":
+                used_period_ids.update(source["id"] for source in clip["source_periods"] if source.get("id"))
+            elif clip.get("period_id"):
+                used_period_ids.add(clip["period_id"])
         item["product_periods"] = LiveStore._period_details(
             conn, session, all_segments,
             [clip for clip in item["product_clips"] if clip["clip_kind"] == "single"], period_jobs)
+        for period in item["product_periods"]:
+            period["clip_used"] = period["id"] in used_period_ids
         current_product = conn.execute(
             "SELECT promotion_id,product_name,event_time,received_at "
             "FROM live_session_current_product WHERE session_id=?",
@@ -1240,11 +1289,31 @@ class LiveStore:
                          (ended, session_id))
 
     @staticmethod
+    def _cross_session_used_period_ids(conn, monitor_id: str) -> set[str]:
+        used: set[str] = set()
+        rows = conn.execute(
+            "SELECT source_periods FROM live_cross_session_merged_clips "
+            "WHERE monitor_id=? AND status IN ('completed','importing','imported')",
+            (monitor_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                sources = json.loads(row["source_periods"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(sources, list):
+                continue
+            for source in sources:
+                if isinstance(source, dict) and source.get("period_id"):
+                    used.add(str(source["period_id"]))
+        return used
+
+    @staticmethod
     def _period_details(conn, session, segments, clips, period_jobs):
         """Use one media timeline for both the lecture list and its split requests.
 
         Deleted segments retain their duration, so later offsets never close the gap.
-        A missing/unknown duration is an error, never a guessed 20-minute boundary.
+        A missing/unknown duration is an error, never a guessed segment boundary.
         """
         timeline, offset_us, mapping_error = [], 0, ""
         unmapped_start = None
@@ -1381,7 +1450,7 @@ class LiveStore:
             if (start is not None or end is not None) and (
                 not math.isfinite(selected_start) or not math.isfinite(selected_end)
                 or selected_start < period_start or selected_end > period_end
-                or selected_end - selected_start < 1
+                or round((selected_end - selected_start) * 1_000_000) < 1_000_000
             ):
                 raise ValueError("切分范围必须位于该次商品讲解内，且至少 1 秒")
             sources = period["sources"]
@@ -1392,21 +1461,26 @@ class LiveStore:
                         "clip_end": source["clip_end"] - max(0, source["end"] - selected_end)}
                        for source in sources if min(source["end"], selected_end) > max(source["start"], selected_start)]
             missing = [source for source in sources if source["state"] in {"deleted", "missing", "failed"}]
-            available = [source for source in sources if source["state"] == "ready"
-                         and source["end"] - source["start"] >= 1]
+            available = [
+                {**source, "session_id": period["session_id"]}
+                for source in _contiguous_ready_sources(sources)
+            ]
             pending = any(source["state"] == "recording" for source in sources)
             if not available and missing and not pending:
                 raise ValueError("没有对应的可用录制分段，无法切分商品（源分段已删除、文件不存在或文件异常）")
             if missing and {source["segment_id"] for source in missing} != set(confirmed_missing_segment_ids):
                 return {"state": "confirmation_required", "missing_segments": missing,
                         "available_count": len(available)}
-            windows = [source for source in available
-                       if source["clip_status"] not in {"completed", "importing", "imported"}]
+            windows = _contiguous_ready_sources([
+                source for source in available
+                if source["clip_status"] not in {"completed", "importing", "imported"}
+            ])
             if not windows:
                 return {"state": "noop", "message": "已封存部分均已生成，其他部分等待封存后可补切" if pending and available
                         else "等待对应录制分段封存后再切分" if pending
                         else "该次讲解的可用片段均已生成，无需重复切分" if available
                         else "没有至少 1 秒的可切分讲解区间"}
+            windows = _trim_submillisecond_edges(windows)
             target_segments = {source["segment_id"] for source in windows}
             placeholders = ",".join("?" * len(ACTIVE_JOB_STATES))
             for row in conn.execute(f"SELECT payload FROM jobs WHERE kind=? AND state IN ({placeholders})",
@@ -1449,14 +1523,14 @@ class LiveStore:
                     if source["state"] in {"missing", "deleted", "failed"}:
                         missing.append({"period_id": period["id"], **source})
                         period_missing = True
-                    elif source["state"] == "recording":
-                        continue
-                    elif source["state"] == "ready" and source["end"] - source["start"] >= 1:
-                        period_windows.append({"period_id": period["id"], "segment_id": source["segment_id"],
-                                               "start": source["start"], "end": source["end"],
-                                               "clip_start": source["clip_start"], "clip_end": source["clip_end"],
-                                               "promotion_id": period["promotion_id"],
-                                               "product_name": period["product_name"]})
+                for source in _trim_submillisecond_edges(_contiguous_ready_sources(period["sources"])):
+                    period_windows.append({"period_id": period["id"], "session_id": session_id,
+                                           "segment_id": source["segment_id"],
+                                           "segment_index": source["segment_index"],
+                                           "start": source["start"], "end": source["end"],
+                                           "clip_start": source["clip_start"], "clip_end": source["clip_end"],
+                                           "promotion_id": period["promotion_id"],
+                                           "product_name": period["product_name"]})
                 if not period_windows and not period_missing:
                     waiting_periods.append(period["id"])
                 windows.extend(period_windows)
@@ -1595,6 +1669,7 @@ class LiveStore:
                 }
             matched_ids = {row["id"] for row in matched_rows}
             session_ids = list(dict.fromkeys(row["session_id"] for row in matched_rows))
+            cross_used_period_ids = self._cross_session_used_period_ids(conn, monitor_id)
             items = []
             for session_id in session_ids:
                 session = conn.execute("SELECT * FROM live_sessions WHERE id=?", (session_id,)).fetchone()
@@ -1606,6 +1681,22 @@ class LiveStore:
                 single_clips = [dict(row) for row in conn.execute(
                     "SELECT * FROM live_segment_product_clips WHERE session_id=?", (session_id,)
                 )]
+                used_period_ids = set(cross_used_period_ids)
+                used_period_ids.update(
+                    clip["period_id"] for clip in single_clips
+                    if clip["status"] in USED_CLIP_STATUSES and clip.get("period_id")
+                )
+                for merged_row in conn.execute(
+                    "SELECT period_ids FROM live_merged_product_clips "
+                    "WHERE session_id=? AND status IN ('completed','importing','imported')",
+                    (session_id,),
+                ):
+                    try:
+                        merged_ids = json.loads(merged_row["period_ids"])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(merged_ids, list):
+                        used_period_ids.update(str(pid) for pid in merged_ids if pid)
                 periods = self._period_details(conn, session, all_segments, single_clips, {})
                 for period in periods:
                     if period["id"] not in matched_ids:
@@ -1614,10 +1705,7 @@ class LiveStore:
                     duration_seconds = max(0.0, end_time - float(period["started"]))
                     if min_duration_seconds > 0 and duration_seconds < min_duration_seconds:
                         continue
-                    ready_sources = [
-                        source for source in period["sources"]
-                        if source["state"] == "ready" and source["end"] - source["start"] >= 1
-                    ]
+                    ready_sources = _contiguous_ready_sources(period["sources"])
                     available_seconds = sum(source["end"] - source["start"] for source in ready_sources)
                     has_missing = any(source["state"] in {"missing", "deleted", "failed"} for source in period["sources"])
                     has_recording = any(source["state"] == "recording" for source in period["sources"])
@@ -1643,6 +1731,7 @@ class LiveStore:
                         "mapping_error": period["mapping_error"],
                         "sources": period["sources"],
                         "first_ready_source": first_ready,
+                        "clip_used": period["id"] in used_period_ids,
                     })
             if sort == "time_asc":
                 items.sort(key=lambda item: (item["started"], item["id"]))
@@ -1673,9 +1762,11 @@ class LiveStore:
                 (monitor_id,),
             ).fetchall()
             clips = [dict(row) for row in rows]
-            statuses = project_workflow_statuses(
-                conn, {clip["asset_id"] for clip in clips if clip["status"] == "imported" and clip["asset_id"]},
-            )
+            imported_asset_ids = {
+                clip["asset_id"] for clip in clips if clip["status"] == "imported" and clip["asset_id"]
+            }
+            statuses = project_workflow_statuses(conn, imported_asset_ids)
+            fc_statuses = finecut_clip_statuses(conn, imported_asset_ids)
             active_jobs = {}
             placeholders = ",".join("?" * len(ACTIVE_JOB_STATES))
             for row in conn.execute(
@@ -1690,6 +1781,9 @@ class LiveStore:
                 clip["source_periods"] = json.loads(clip["source_periods"])
                 clip["project_status"] = (
                     statuses.get(clip["asset_id"], "project_missing") if clip["status"] == "imported" else None
+                )
+                clip["finecut_status"] = (
+                    fc_statuses.get(clip["asset_id"]) if clip["status"] == "imported" and clip["asset_id"] else None
                 )
                 clip["job"] = active_jobs.get(clip["id"])
             return {
@@ -1760,20 +1854,19 @@ class LiveStore:
                             **source,
                         })
                         period_missing = True
-                    elif source["state"] == "recording":
-                        continue
-                    elif source["state"] == "ready" and source["end"] - source["start"] >= 1:
-                        period_windows.append({
-                            "period_id": period["id"],
-                            "session_id": period["session_id"],
-                            "segment_id": source["segment_id"],
-                            "start": source["start"],
-                            "end": source["end"],
-                            "clip_start": source["clip_start"],
-                            "clip_end": source["clip_end"],
-                            "promotion_id": period["promotion_id"],
-                            "product_name": period["product_name"],
-                        })
+                for source in _trim_submillisecond_edges(_contiguous_ready_sources(period["sources"])):
+                    period_windows.append({
+                        "period_id": period["id"],
+                        "session_id": period["session_id"],
+                        "segment_id": source["segment_id"],
+                        "segment_index": source["segment_index"],
+                        "start": source["start"],
+                        "end": source["end"],
+                        "clip_start": source["clip_start"],
+                        "clip_end": source["clip_end"],
+                        "promotion_id": period["promotion_id"],
+                        "product_name": period["product_name"],
+                    })
                 if not period_windows and not period_missing:
                     waiting_periods.append(period["id"])
                 windows.extend(period_windows)
@@ -1895,7 +1988,6 @@ class LiveStore:
         auto_roughcut_snapshot: dict | None = None,
         auto_finecut: bool = False,
         auto_finecut_snapshot: dict | None = None,
-        _require_completed: bool = False,
     ):
         if auto_roughcut and auto_finecut:
             raise ValueError("不能同时开启自动粗剪与智能精剪")
@@ -1919,6 +2011,7 @@ class LiveStore:
                 else prepare_auto_finecut_snapshot(self.store)
             )
         imported_asset_for_finecut: tuple[str, str] | None = None
+        imported_result: dict | None = None
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM live_segment_product_clips WHERE id=?", (clip_id,)).fetchone()
@@ -1945,13 +2038,52 @@ class LiveStore:
                         raise ValueError("该商品片段暂无商品名称，无法自动精剪")
                     imported_asset_for_finecut = (asset_id, product_name)
                 else:
-                    if _require_completed or auto_roughcut:
+                    if auto_roughcut:
                         raise ValueError("该商品视频片段已导入")
-                    return {"asset_id": clip["asset_id"], "state": "imported"}
+                    asset_id = clip.get("asset_id") or ""
+                    if not asset_id:
+                        raise ValueError("已导入的视频素材不存在，请重新切分或删除记录")
+                    asset_row = conn.execute(
+                        "SELECT revision, body FROM objects WHERE kind='asset' AND id=? ORDER BY revision DESC LIMIT 1",
+                        (asset_id,),
+                    ).fetchone()
+                    if asset_row is None:
+                        raise ValueError("已导入的视频素材不存在，请重新切分或删除记录")
+                    try:
+                        asset_body = json.loads(asset_row["body"])
+                    except ValueError:
+                        asset_body = {}
+                    promoted = False
+                    if asset_body.get("purpose") == "finecut":
+                        asset_body["purpose"] = "project"
+                        conn.execute(
+                            "INSERT INTO objects VALUES ('asset',?,?,?,?)",
+                            (
+                                asset_id,
+                                int(asset_row["revision"]) + 1,
+                                json.dumps(asset_body, ensure_ascii=False),
+                                time.time(),
+                            ),
+                        )
+                        promoted = True
+                        has_draft = (
+                            conn.execute(
+                                "SELECT 1 FROM objects WHERE kind='project' AND id=? LIMIT 1",
+                                (asset_id,),
+                            ).fetchone()
+                            is not None
+                        )
+                        product_name = (clip.get("product_name") or "").strip()
+                        if not has_draft and product_name:
+                            draft = new_project_draft(self.store, conn=conn, product_name=product_name)
+                            save_draft_in_conn(conn, asset_id, draft)
+                    imported_result = {"asset_id": asset_id, "state": "imported"}
+                    if promoted:
+                        imported_result["promoted_to_project"] = True
             else:
                 if clip["status"] not in {"completed", "importing"}:
                     raise ValueError("只有已生成的商品视频片段可以导入")
-                if clip["status"] == "importing" and (_require_completed or auto_roughcut or auto_finecut):
+                if clip["status"] == "importing" and (auto_roughcut or auto_finecut):
                     raise ValueError("该商品视频片段正在导入中")
                 if not Path(clip["path"]).is_file():
                     raise ValueError("商品视频片段文件已不存在")
@@ -1978,57 +2110,12 @@ class LiveStore:
                 conn.execute("INSERT INTO jobs(id,kind,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
                              (job_id, "import", json.dumps(payload, ensure_ascii=False), now, now))
                 conn.execute(f"UPDATE {table} SET status='importing',import_job_id=? WHERE id=?", (job_id, clip_id))
+        if imported_result is not None:
+            return imported_result
         if imported_asset_for_finecut is not None:
             asset_id, product_name = imported_asset_for_finecut
             return enqueue_auto_finecut_for_asset(self.store, asset_id, product_name, fc_snapshot)
         return self.store.job(job_id)
-
-    def batch_import_product_clips(
-        self,
-        clip_ids: list[str],
-        *,
-        auto_roughcut: bool = False,
-        auto_roughcut_snapshot: dict | None = None,
-    ):
-        deduped = list(dict.fromkeys(cid.strip() for cid in clip_ids if isinstance(cid, str) and cid.strip()))
-        if not deduped:
-            raise ValueError("请至少选择一个商品视频片段")
-        if len(deduped) > BATCH_IMPORT_MAX_CLIPS:
-            raise ValueError(f"单次最多批量导入 {BATCH_IMPORT_MAX_CLIPS} 条商品视频片段")
-        snapshot = None
-        if auto_roughcut:
-            snapshot = (
-                _sanitize_auto_roughcut_snapshot(auto_roughcut_snapshot)
-                if auto_roughcut_snapshot is not None
-                else prepare_auto_roughcut_snapshot(self.store)
-            )
-        queued = []
-        skipped = []
-        for clip_id in deduped:
-            try:
-                job = self.import_product_clip(
-                    clip_id,
-                    auto_roughcut=auto_roughcut,
-                    auto_roughcut_snapshot=snapshot,
-                    _require_completed=True,
-                )
-            except KeyError:
-                skipped.append({"clip_id": clip_id, "reason": "找不到对应商品视频片段"})
-            except ValueError as exc:
-                skipped.append({"clip_id": clip_id, "reason": str(exc)})
-            else:
-                queued.append({
-                    "clip_id": clip_id,
-                    "job_id": job["id"],
-                    "auto_roughcut": bool(auto_roughcut),
-                })
-        return {
-            "queued": queued,
-            "skipped": skipped,
-            "queued_count": len(queued),
-            "skipped_count": len(skipped),
-            "auto_roughcut": bool(auto_roughcut),
-        }
 
     def finish_product_clip_import(self, clip_id: str, asset_id: str):
         with self.store.connection() as conn:
@@ -2250,7 +2337,12 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
                     raise ValueError("录制分段不在直播录制目录中，拒绝切分")
                 if not original.is_file():
                     raise ValueError("对应录制分段文件已不存在")
-                sources.append((segment, original, piece))
+                enriched_piece = {
+                    **piece,
+                    "session_id": segment["session_id"],
+                    "segment_index": segment["segment_index"],
+                }
+                sources.append((segment, original, enriched_piece))
             target.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".cross-merge-", dir=target.parent) as directory:
                 stage = Path(directory)
@@ -2297,7 +2389,12 @@ def generate_period_product_clips(store, settings: Settings, payload: dict,
             raise ValueError("录制分段不在直播录制目录中，拒绝切分")
         if not original.is_file():
             raise ValueError("对应录制分段文件已不存在")
-        sources.append((segment, original, piece))
+        enriched_piece = {
+            **piece,
+            "session_id": segment["session_id"],
+            "segment_index": segment["segment_index"],
+        }
+        sources.append((segment, original, enriched_piece))
     # The first source anchors the database record; start/end describe the whole
     # output. Source parts are never independent clip records.
     anchor = sources[0][0]
@@ -2350,6 +2447,22 @@ def _clean_douyin_cookie(raw: str | None) -> str:
     if "\r" in value or "\n" in value:
         value = re.sub(r"[\r\n]+", " ", value).strip()
     return value
+
+
+_DOUYIN_OFFLINE_PROMPTS = frozenset({
+    "直播已结束",
+    "该直播已结束",
+    "本场直播已结束",
+    "主播已下播",
+    "直播未开始",
+})
+
+
+def _is_douyin_offline_prompt_error(exc: BaseException) -> bool:
+    if not isinstance(exc, Exception) or isinstance(exc, (OSError, TimeoutError, ImportError)):
+        return False
+    message = str(exc).strip().rstrip("。！!.")
+    return message in _DOUYIN_OFFLINE_PROMPTS
 
 
 def _sanitize_stream_error(exc: BaseException) -> str:
@@ -2596,10 +2709,33 @@ class DouyinResolver:
     @staticmethod
     async def _fetch_once(streamget_mod, url: str, *, cookie: str = ""):
         live = streamget_mod.DouyinLiveStream(cookies=cookie) if cookie else streamget_mod.DouyinLiveStream()
-        if "v.douyin.com" in url:
-            raw = await live.fetch_app_stream_data(url=url)
-        else:
-            raw = await live.fetch_web_stream_data(url=url)
+        try:
+            if "v.douyin.com" in url:
+                raw = await live.fetch_app_stream_data(url=url)
+            else:
+                raw = await live.fetch_web_stream_data(url=url)
+        except Exception as exc:
+            # streamget raises `Exception(json_data["prompts"])` when Douyin's
+            # web/enter returns empty room data with a prompt like "直播已结束".
+            if _is_douyin_offline_prompt_error(exc):
+                logging.getLogger("douyincut.live-monitor").debug(
+                    "直播间解析返回已下播提示（%s），按未开播处理",
+                    str(exc).strip(),
+                )
+                is_short_link = "v.douyin.com" in url
+                room_id = "" if is_short_link else urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+                live_url = "" if is_short_link else url
+                raw = {"status": 4, "live_url": live_url}
+                if room_id:
+                    raw["room_id"] = room_id
+                return raw, SimpleNamespace(
+                    is_live=False,
+                    anchor_name="",
+                    live_url=live_url,
+                    flv_url=None,
+                    record_url=None,
+                )
+            raise
         data = await live.fetch_stream_url(raw, None)
         return raw, data
 
@@ -2894,6 +3030,7 @@ class LiveMonitorWorker:
         safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", monitor["name"]).strip(" ._")[:60] or "douyin"
         prefix = f"{safe_name}_{datetime.now():%Y%m%d-%H%M%S}"
         pattern = directory / f"{prefix}-%06d.ts"
+        segment_list = directory / "segments.csv"
         input_options = (
             ["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
             if stream_url.lower().startswith(("http://", "https://")) else []
@@ -2902,6 +3039,7 @@ class LiveMonitorWorker:
                 *input_options,
                 "-i", stream_url, "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
                 "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-reset_timestamps", "1",
+                "-segment_list", str(segment_list), "-segment_list_type", "csv",
                 "-segment_format", "mpegts", str(pattern)]
         process = None
         try:
@@ -3174,6 +3312,26 @@ class LiveMonitorWorker:
             if stop_event.is_set() and not failed:
                 self._mark_listener_stopped(session_id, monitor_id)
 
+    @staticmethod
+    def _segment_list_duration_us(path: Path) -> int | None:
+        list_path = path.parent / "segments.csv"
+        if not list_path.is_file():
+            return None
+        try:
+            text = list_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        for row in csv.reader(text.splitlines()):
+            if len(row) < 3 or row[0].strip() != path.name:
+                continue
+            try:
+                span = float(row[2]) - float(row[1])
+            except ValueError:
+                continue
+            if span > 0:
+                return round(span * 1_000_000)
+        return None
+
     def _probe_sealed_segment(self, session_id: str, path: Path, index: int, size: int, *,
                               timeout: int = 60, force: bool = False):
         key = str(path.resolve())
@@ -3182,7 +3340,14 @@ class LiveMonitorWorker:
         duration_us = None
         try:
             from ..media.processing import probe
-            duration_us = probe(path, self.settings, timeout=timeout)["duration_us"]
+            info = probe(path, self.settings, timeout=timeout)
+            # Prefer the primary video stream duration over container duration so per-segment
+            # B-frame audio lead offsets never accumulate into timeline drift across long sessions.
+            duration_us = info.get("video_duration_us")
+            if duration_us is None:
+                duration_us = self._segment_list_duration_us(path)
+            if duration_us is None:
+                duration_us = info["duration_us"]
         except Exception as exc:
             self.segment_probe_retry_at[key] = time.monotonic() + SEGMENT_PROBE_RETRY_SECONDS
             logging.getLogger("douyincut.live-monitor").warning(

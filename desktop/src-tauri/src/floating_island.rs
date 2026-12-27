@@ -51,12 +51,17 @@ pub enum FloatingWorkbenchAction {
         #[serde(rename = "sessionId")]
         session_id: Option<String>,
     },
+    Finecut {
+        #[serde(rename = "sessionId")]
+        session_id: Option<String>,
+    },
     Projects {
         #[serde(rename = "assetId")]
         asset_id: Option<String>,
         title: Option<String>,
         scope: Option<String>,
     },
+    Publish,
     Settings {
         section: String,
     },
@@ -925,6 +930,21 @@ pub fn floating_island_snooze(
     Ok(if until > now { until } else { 0 })
 }
 
+pub(crate) fn navigate_workbench(
+    app: &tauri::AppHandle,
+    action: &FloatingWorkbenchAction,
+) -> Result<bool, String> {
+    let Some(main) = main_window(app) else {
+        return Ok(false);
+    };
+    let detail = serde_json::to_string(action).map_err(|error| error.to_string())?;
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('douyincut-activity-navigate', {{ detail: {detail} }}))"
+    );
+    main.eval(&script).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub fn floating_island_open_workbench(
     window: WebviewWindow,
@@ -937,13 +957,7 @@ pub fn floating_island_open_workbench(
     on_main_window_focus(app, true);
     crate::session::restore_main_window(app);
     if !matches!(action, FloatingWorkbenchAction::Restore) {
-        if let Some(main) = main_window(app) {
-            let detail = serde_json::to_string(&action).map_err(|error| error.to_string())?;
-            let script = format!(
-                "window.dispatchEvent(new CustomEvent('douyincut-activity-navigate', {{ detail: {detail} }}))"
-            );
-            main.eval(&script).map_err(|error| error.to_string())?;
-        }
+        let _ = navigate_workbench(app, &action)?;
     }
     Ok(())
 }

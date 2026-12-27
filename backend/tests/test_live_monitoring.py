@@ -1345,7 +1345,11 @@ class LiveMonitoringTests(unittest.TestCase):
         worker = Worker(self.settings)
         with patch("app.live_monitoring.notifications.show_toast") as toast:
             worker._notify_live_product_split({"period_id": period_id})
-            toast.assert_called_once_with("room 商品切分完成", "商品视频片段已生成，可在直播监控中查看")
+            toast.assert_called_once_with(
+                "room 商品切分完成",
+                "商品视频片段已生成，点击查看直播监控",
+                action={"kind": "live-monitoring", "roomId": monitor["id"], "sessionId": session_id},
+            )
 
             toast.reset_mock()
             self.live.update_settings(monitor["id"], LiveMonitorSettings(notify_split_complete=False))

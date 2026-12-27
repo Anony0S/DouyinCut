@@ -62,6 +62,9 @@ impl SessionHost {
             .arg("--work-dir")
             .arg(work)
             .arg("--host-controlled")
+            .env("DOUYINCUT_TOAST_APP_ID", crate::notifications::app_user_model_id())
+            .env("DOUYINCUT_TOAST_DISPLAY_NAME", crate::notifications::display_name())
+            .env("DOUYINCUT_TOAST_PROTOCOL", crate::notifications::protocol_scheme())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log));
@@ -285,6 +288,7 @@ pub fn show_error(message: &str) {
 }
 
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    crate::notifications::register_windows_notifications(app.handle());
     #[cfg(all(windows, not(debug_assertions)))]
     create_tray(app)?;
     crate::updates::startup(app.handle());
@@ -293,7 +297,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .listen_for_activation(move || {
             let restore_app = activation_app.clone();
             let main_thread_app = activation_app.clone();
-            let _ = main_thread_app.run_on_main_thread(move || restore_main_window(&restore_app));
+            let _ = main_thread_app.run_on_main_thread(move || {
+                crate::notifications::handle_instance_activation(&restore_app);
+            });
         })
         .map_err(std::io::Error::other)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();

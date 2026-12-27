@@ -624,8 +624,8 @@ function openRecordingTarget() {
   selectedSession.value = undefined;
   selectedPeriodId.value = "";
   pendingRecordingMonitorId = "";
-  chooseRoomDefault = false;
-  requestedSessionId = target.sessionId;
+  chooseRoomDefault = !target.sessionId;
+  requestedSessionId = target.sessionId || "";
   void refresh().then(async () => {
     await nextTick();
     if (timer !== undefined) await roomList.value?.revealSelection(target.id);

@@ -58,6 +58,12 @@ def main():
         runtime_log.replace(runtime_log.with_name("desktop-runtime.previous.log"))
     env["DOUYINCUT_LOG_FILE"] = str(runtime_log)
     backend_env = env.copy()
+    backend_env.setdefault("DOUYINCUT_TOAST_APP_ID", "com.douyincut.desktop.dev")
+    backend_env.setdefault("DOUYINCUT_TOAST_DISPLAY_NAME", "DouyinCut Dev")
+    backend_env.setdefault("DOUYINCUT_TOAST_PROTOCOL", "douyincut-dev")
+    dev_icon = ROOT / "desktop" / "src-tauri" / "icons" / "icon.png"
+    if dev_icon.is_file():
+        backend_env.setdefault("DOUYINCUT_TOAST_ICON", str(dev_icon))
     media_tools = find_project_media_tools()
     if media_tools:
         backend_env["DOUYINCUT_FFMPEG"] = str(media_tools[0])

@@ -3374,7 +3374,7 @@ class LiveMonitorWorker:
                     )
                     self.live.set_monitor_state(monitor_id, "error", message, retry_blocked=True)
                     if current_monitor["notify_offline"] or current_monitor["notify_live"]:
-                        self._notify_reconnect_exhausted(current_monitor)
+                        self._notify_reconnect_exhausted(current_monitor, session_id=session_id)
             else:
                 self.reconnect_state.pop(monitor_id, None)
                 live_logger.error("直播录制异常退出：%s（session=%s，退出码=%s）%s",
@@ -3407,21 +3407,38 @@ class LiveMonitorWorker:
         self.pending_recording_stops.pop(monitor_id)
         self.processes.pop(monitor_id)
 
-    def _notify_live(self, monitor: dict):
+    def _notify_live(self, monitor: dict, *, session_id: str | None = None):
         from .notifications import show_toast
-        show_toast(f"{monitor['name'] or '抖音直播间'} 开播了",
-                   "正在自动录制" if monitor["auto_record"] and not monitor["retry_blocked"]
-                   else "打开 DouyinCut 直播监控可开始录制")
+        action = {"kind": "live-monitoring", "roomId": monitor["id"]}
+        if session_id:
+            action["sessionId"] = session_id
+        show_toast(
+            f"{monitor['name'] or '抖音直播间'} 开播了",
+            "正在自动录制" if monitor["auto_record"] and not monitor["retry_blocked"]
+            else "点击打开 DouyinCut 直播监控可开始录制",
+            action=action,
+        )
 
-    def _notify_offline(self, monitor: dict):
+    def _notify_offline(self, monitor: dict, *, session_id: str | None = None):
         from .notifications import show_toast
-        show_toast(f"{monitor['name'] or '抖音直播间'} 已下播", "本场直播录制已结束并完成收尾")
+        action = {"kind": "live-monitoring", "roomId": monitor["id"]}
+        if session_id:
+            action["sessionId"] = session_id
+        show_toast(
+            f"{monitor['name'] or '抖音直播间'} 已下播",
+            "本场直播录制已结束并完成收尾",
+            action=action,
+        )
 
-    def _notify_reconnect_exhausted(self, monitor: dict):
+    def _notify_reconnect_exhausted(self, monitor: dict, *, session_id: str | None = None):
         from .notifications import show_toast
+        action = {"kind": "live-monitoring", "roomId": monitor["id"]}
+        if session_id:
+            action["sessionId"] = session_id
         show_toast(
             f"{monitor['name'] or '抖音直播间'} 录制异常中断",
             f"连续自动重连 {self.auto_reconnect_max_attempts} 次后仍失败，当前直播可手动开始录制",
+            action=action,
         )
 
     def run_once(self, now: float | None = None, stop: threading.Event | None = None):
@@ -3510,6 +3527,7 @@ class LiveMonitorWorker:
                     return await asyncio.wait_for(self._resolve(monitor["url"]), timeout=8)
                 resolved = asyncio.run(resolve_with_timeout())
                 is_live = bool(resolved.get("is_live"))
+                ended_session_id = self.processes[monitor_id][1] if (not is_live and monitor_id in self.processes) else None
                 if not is_live and monitor_id in self.processes:
                     self._end_recorder(monitor, "offline", now=now, allow_reconnect=False)
                 if not self.live.set_liveness(monitor_id, is_live):
@@ -3524,7 +3542,7 @@ class LiveMonitorWorker:
                     self.live.clear_broadcast_requests(monitor_id)
                     self.live.set_monitor_state(monitor_id, "offline", retry_blocked=False)
                     if was_live and monitor["notify_offline"]:
-                        self._notify_offline(monitor)
+                        self._notify_offline(monitor, session_id=ended_session_id)
                     continue
                 if monitor_id not in self.notified_live:
                     self.notified_live.add(monitor_id)

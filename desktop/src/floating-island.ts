@@ -16,6 +16,7 @@ export type FloatingWorkbenchAction =
   | { kind: 'live-monitoring'; roomId?: string; sessionId?: string }
   | { kind: 'finecut'; sessionId?: string }
   | { kind: 'projects'; assetId?: string; title?: string; scope?: string }
+  | { kind: 'publish' }
   | { kind: 'settings'; section: 'storage' | 'update' }
 
 type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>
@@ -102,4 +103,10 @@ export async function notifyFloatingIslandRefresh(): Promise<void> {
   const invoke = tauriInvoke()
   if (!invoke) return
   await invoke('notify_floating_island_refresh')
+}
+
+export async function takePendingNotificationNavigation(): Promise<FloatingWorkbenchAction | null> {
+  const invoke = tauriInvoke()
+  if (!invoke) return null
+  return (await invoke('take_pending_notification_navigation')) as FloatingWorkbenchAction | null
 }

@@ -58,7 +58,7 @@ Source: "..\..\desktop\src-tauri\runtime\media\*"; DestDir: "{app}\media"; Flags
 Source: "..\..\desktop\dist\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "com.douyincut.desktop"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
@@ -198,8 +198,10 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    // Remove current-user autostart registration if enabled
+    // Remove current-user autostart and notification protocol registrations
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DouyinCut');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\com.douyincut.desktop');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\douyincut');
 
     // Preserve work directory data, settings, and credentials
     // Work directory location is stored in user config, not in app directory

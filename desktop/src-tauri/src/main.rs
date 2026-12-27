@@ -11,6 +11,7 @@ mod product_window;
 mod live_search_window;
 mod creator_window;
 mod floating_island;
+mod notifications;
 mod taskbar;
 
 fn main() {
@@ -46,10 +47,18 @@ fn main() {
     if cfg!(debug_assertions) {
         identifier.push_str(".dev");
     }
+    let startup_navigation = notifications::parse_cli_navigation();
+    if let Some(ref action) = startup_navigation {
+        notifications::stage_pending_navigation(&identifier, action);
+    }
     let instance = match instance::CurrentUserInstance::acquire(&identifier) {
-        Ok(instance::InstanceAcquisition::Primary(instance)) => instance,
+        Ok(instance::InstanceAcquisition::Primary(instance)) => {
+            notifications::clear_staged_navigation(&identifier);
+            instance
+        }
         Ok(instance::InstanceAcquisition::AlreadyRunning) => return,
         Err(message) => {
+            notifications::clear_staged_navigation(&identifier);
             session::show_error(&message);
             return;
         }
@@ -57,6 +66,10 @@ fn main() {
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(instance)
+        .manage(notifications::PendingNavigationHost::new(
+            identifier,
+            startup_navigation,
+        ))
         .manage(updates::UpdateHost::default())
         .manage(creator_window::CreatorWindowState::default())
         .manage(floating_island::FloatingIslandHost::default())
@@ -106,6 +119,7 @@ fn main() {
             floating_island::floating_island_update_options,
             floating_island::reset_floating_island_position,
             floating_island::notify_floating_island_refresh,
+            notifications::take_pending_notification_navigation,
             taskbar::flash_taskbar_for_job_status_change
         ])
         .on_window_event(session::handle_window_event)

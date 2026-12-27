@@ -489,10 +489,11 @@ class Worker:
 
     def _notify_live_product_split(self, payload):
         monitor_id = payload.get("monitor_id")
+        session_id = payload.get("session_id")
         if monitor_id:
             with self.store.connection() as conn:
                 row = conn.execute(
-                    "SELECT m.name,c.notify_split_complete FROM live_monitors m "
+                    "SELECT m.id AS monitor_id,m.name,c.notify_split_complete FROM live_monitors m "
                     "JOIN live_monitor_controls c ON c.monitor_id=m.id WHERE m.id=?",
                     (monitor_id,),
                 ).fetchone()
@@ -502,20 +503,35 @@ class Worker:
                 return
             with self.store.connection() as conn:
                 row = conn.execute(
-                    "SELECT m.name,c.notify_split_complete FROM live_product_periods p "
+                    "SELECT m.id AS monitor_id,m.name,s.id AS session_id,c.notify_split_complete "
+                    "FROM live_product_periods p "
                     "JOIN live_sessions s ON s.id=p.session_id "
                     "JOIN live_monitors m ON m.id=s.monitor_id "
                     "JOIN live_monitor_controls c ON c.monitor_id=m.id WHERE p.id=?",
                     (period_id,),
                 ).fetchone()
+            if row is not None and not session_id:
+                session_id = row["session_id"]
         if row is None or not row["notify_split_complete"]:
             return
         from .live_monitoring.notifications import show_toast
-        show_toast(f"{row['name'] or '抖音直播间'} 商品切分完成", "商品视频片段已生成，可在直播监控中查看")
+        action = {"kind": "live-monitoring", "roomId": row["monitor_id"]}
+        if session_id:
+            action["sessionId"] = session_id
+        show_toast(
+            f"{row['name'] or '抖音直播间'} 商品切分完成",
+            "商品视频片段已生成，点击查看直播监控",
+            action=action,
+        )
 
     def _notify_finecut_complete(self, job: dict, result):
         payload = job.get("payload") or {}
         product = str(payload.get("product_name") or (payload.get("request") or {}).get("product") or "商品视频").strip()
+        session_id = str(
+            (payload.get("request") or {}).get("session")
+            or (result.get("session") if isinstance(result, dict) else "")
+            or ""
+        ).strip()
         history = self.store.cached("finecut-progress:" + job["id"]) or {}
         res_question = result.get("question") if isinstance(result, dict) else ""
         needs_confirm = bool(history.get("question") or res_question)
@@ -530,27 +546,33 @@ class Worker:
                 if not can_handoff(ver):
                     needs_confirm = True
                     break
+        action = {"kind": "finecut"}
+        if session_id:
+            action["sessionId"] = session_id
         from .live_monitoring.notifications import show_toast
         if needs_confirm:
             body = (
-                "成片已生成但有待确认项，可点击顶部任务栏或直播监控进入处理"
+                "成片已生成但有待确认项，点击进入智能精剪处理"
                 if version_ids
-                else "素材核对未自动通过，可点击顶部任务栏或直播监控确认同款并继续剪辑"
+                else "素材核对未自动通过，点击进入智能精剪确认并继续剪辑"
             )
-            show_toast(f"「{product[:40]}」智能精剪待确认", body)
+            show_toast(f"「{product[:40]}」智能精剪待确认", body, action=action)
         else:
             show_toast(
                 f"「{product[:40]}」智能精剪已完成",
-                "成片已就绪，可点击顶部任务栏或直播监控查看预览并发布",
+                "成片已就绪，点击进入智能精剪查看预览并发布",
+                action=action,
             )
 
     def _notify_finecut_failed(self, job: dict, message: str):
         payload = job.get("payload") or {}
         product = str(payload.get("product_name") or (payload.get("request") or {}).get("product") or "商品视频").strip()
+        session_id = str((payload.get("request") or {}).get("session") or "").strip()
         prefix = "导入失败，无法开始智能精剪" if job.get("kind") == "import" else "智能精剪失败"
         detail = (message or "请打开智能精剪查看详情").strip()
+        action = {"kind": "finecut", "sessionId": session_id} if session_id else {"kind": "projects", "scope": "attention"}
         from .live_monitoring.notifications import show_toast
-        show_toast(f"「{product[:40]}」{prefix}", detail[:160])
+        show_toast(f"「{product[:40]}」{prefix}", detail[:160], action=action)
 
     def _run_slot(
         self,

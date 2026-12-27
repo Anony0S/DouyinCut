@@ -17,7 +17,7 @@ import FinecutSkillsManagerModal from './components/finecut/FinecutSkillsManager
 import WorkspaceView from './views/WorkspaceView.vue'
 import FinecutView from './views/FinecutView.vue'
 import { activityPreferences, appearanceReady } from './appearance'
-import { notifyFloatingIslandRefresh, type FloatingWorkbenchAction } from './floating-island'
+import { notifyFloatingIslandRefresh, takePendingNotificationNavigation, type FloatingWorkbenchAction } from './floating-island'
 import { matchesMainWindowSize } from './window-preferences'
 import { hasUnsavedChanges as hasRegisteredUnsavedChanges } from './exit-guards'
 import { jobsApi } from './services/jobs'
@@ -261,17 +261,20 @@ function continueExit() {
 }
 function onExitRequest() { void inspectExitRequest() }
 function onUpdateRequest() { void inspectExitRequest('update') }
-async function onActivityNavigate(event: Event) {
-  const action = (event as CustomEvent<FloatingWorkbenchAction>).detail
-  if (!action) return
+async function navigateWorkbenchAction(action: FloatingWorkbenchAction) {
+  if (action.kind === 'restore') return
   if (action.kind === 'settings') {
     session.openSettings(action.section)
     return
   }
+  if (action.kind === 'publish') {
+    if (route.name !== 'publish') await workspace.go('publish')
+    return
+  }
   if (action.kind === 'live-monitoring') {
     if (route.name !== 'live-monitoring') await workspace.go('live-monitoring')
-    if (action.roomId && action.sessionId && route.name === 'live-monitoring') {
-      session.recordingTarget = { id: action.roomId, sessionId: action.sessionId }
+    if (action.roomId && route.name === 'live-monitoring') {
+      session.recordingTarget = { id: action.roomId, sessionId: action.sessionId || '' }
     }
     return
   }
@@ -291,6 +294,11 @@ async function onActivityNavigate(event: Event) {
     if (!jobs.pinned || window.matchMedia('(max-width: 1160px)').matches) jobs.drawerOpen = true
   }
 }
+async function onActivityNavigate(event: Event) {
+  const action = (event as CustomEvent<FloatingWorkbenchAction>).detail
+  if (!action) return
+  await navigateWorkbenchAction(action)
+}
 watch(() => session.activityRevision, () => {
   if (activityPreferences.value.enabled && activityPreferences.value.floating) {
     void notifyFloatingIslandRefresh().catch(() => {})
@@ -301,6 +309,7 @@ onMounted(()=>{
   window.addEventListener('douyincut-update-request',onUpdateRequest)
   window.addEventListener('douyincut-activity-navigate',onActivityNavigate)
   window.addEventListener('keydown',onGlobalKeydown)
+  void takePendingNotificationNavigation().then(action=>{if(action) void navigateWorkbenchAction(action)}).catch(()=>{})
 })
 onUnmounted(()=>{window.removeEventListener('douyincut-exit-request',onExitRequest);window.removeEventListener('douyincut-update-request',onUpdateRequest);window.removeEventListener('douyincut-activity-navigate',onActivityNavigate);window.removeEventListener('keydown',onGlobalKeydown);workspace.stop();for(const timer of toastTimers.values()) window.clearTimeout(timer);toastTimers.clear()})
 </script>

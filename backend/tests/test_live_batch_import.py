@@ -580,15 +580,19 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertEqual(res_again.status_code, 202, res_again.text)
         self.assertEqual(res_again.json()["id"], fc_job["id"])
 
-        # 8. Finecut completion & failure emit Windows toast notifications
-        toasts: list[tuple[str, str]] = []
+        # 8. Finecut completion & failure emit Windows toast notifications with target page actions
+        toasts: list[tuple[str, str, dict | None]] = []
         with (
             patch("app.finecut.service.produce", return_value={"versions": []}),
-            patch("app.live_monitoring.notifications.show_toast", side_effect=lambda t, b: toasts.append((t, b)) or True),
+            patch(
+                "app.live_monitoring.notifications.show_toast",
+                side_effect=lambda t, b, *, action=None: toasts.append((t, b, action)) or True,
+            ),
         ):
             self.assertTrue(worker.run_once(kinds=("finecut",)))
         self.assertEqual(len(toasts), 1)
         self.assertIn("智能精剪已完成", toasts[0][0])
+        self.assertEqual((toasts[0][2] or {}).get("kind"), "finecut")
 
         # 9. Already-imported clip after completion starts a fresh finecut job & failure notifies
         with self._patch_secrets(_full_secrets()):
@@ -601,12 +605,16 @@ class LiveBatchImportTests(unittest.TestCase):
         self.assertNotEqual(res_second.json()["id"], fc_job["id"])
         with (
             patch("app.finecut.service.produce", side_effect=RuntimeError("审片超时")),
-            patch("app.live_monitoring.notifications.show_toast", side_effect=lambda t, b: toasts.append((t, b)) or True),
+            patch(
+                "app.live_monitoring.notifications.show_toast",
+                side_effect=lambda t, b, *, action=None: toasts.append((t, b, action)) or True,
+            ),
         ):
             self.assertTrue(worker.run_once(kinds=("finecut",)))
         self.assertEqual(len(toasts), 2)
         self.assertIn("智能精剪失败", toasts[1][0])
         self.assertIn("审片超时", toasts[1][1])
+        self.assertEqual((toasts[1][2] or {}).get("kind"), "finecut")
 
 
 if __name__ == "__main__":

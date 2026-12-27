@@ -227,6 +227,7 @@ const stagedIdea = ref('') // next-version idea drafted while a job is running
 const activeWork = ref('')
 const activeVersion = ref('')
 const previewTab = ref<'video' | 'cover'>('video')
+const showDouyinSafeZone = ref(false)
 const selectedSourceIdx = ref(0)
 const sourcePlayer = ref<HTMLVideoElement | null>(null)
 const sourceAtMs = ref(0)
@@ -3377,6 +3378,17 @@ onUnmounted(() => {
           </div>
           <div class="ml-auto flex items-center gap-2 shrink-0">
             <button
+              v-if="previewTab === 'video'"
+              type="button"
+              class="ui-btn ui-btn-xs"
+              :class="showDouyinSafeZone ? 'ui-btn-soft is-active' : 'ui-btn-secondary'"
+              :aria-pressed="showDouyinSafeZone"
+              title="叠加抖音 20:9 全面屏裁剪与带货界面遮挡参考线"
+              @click="showDouyinSafeZone = !showDouyinSafeZone"
+            >
+              <span>抖音安全区</span>
+            </button>
+            <button
               type="button"
               class="ui-btn ui-btn-secondary ui-btn-xs"
               title="收起右侧详情卡片"
@@ -3412,6 +3424,18 @@ onUnmounted(() => {
                   @pause="onVideoPause"
                   @seeked="onVideoTimeUpdate"
                 />
+                <div
+                  v-if="previewTab === 'video' && showDouyinSafeZone"
+                  class="fc-safezone-overlay"
+                  aria-hidden="true"
+                >
+                  <div class="fc-sz-crop-left" />
+                  <div class="fc-sz-crop-right" />
+                  <div class="fc-sz-top"><span>顶部状态 / 返回栏</span></div>
+                  <div class="fc-sz-right-ui"><span>互动栏</span></div>
+                  <div class="fc-sz-bottom"><span>底部文案 · 小黄车遮挡区</span></div>
+                  <div class="fc-sz-frame"><span class="fc-sz-badge">抖音安全区</span></div>
+                </div>
                 <img
                   class="fc-cover-frame"
                   :class="{ 'is-view-hidden': previewTab !== 'cover' }"

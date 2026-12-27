@@ -740,8 +740,15 @@ def test_voice_continuity_issue_blocks_consecutive_and_excessive_silent_scenes()
     assert prod.voice_continuity_issue(cut_consec) == ""
 
 
-def test_normalize_caption_positions_locks_lower_and_ass_y_1110():
-    from app.finecut.ass_layout import build_scene_ass
+def test_normalize_caption_positions_locks_lower_and_douyin_safe_zone():
+    from app.finecut.ass_layout import (
+        DOUYIN_SAFE_BOTTOM,
+        DOUYIN_SAFE_LEFT,
+        DOUYIN_SAFE_RIGHT,
+        DOUYIN_SAFE_TOP,
+        build_scene_ass,
+    )
+    from app.finecut.media import Renderer
     from app.finecut.protocol import Cover, Cut, Scene, Shot, TimedCaption, normalize_caption_positions
 
     def make_cut():
@@ -755,6 +762,7 @@ def test_normalize_caption_positions_locks_lower_and_ass_y_1110():
                     duration=3000,
                     panels=[Shot(source=0, start=0)],
                     captions=[TimedCaption(start_ms=0, end_ms=3000, text="这是牛仔的*洗水工艺*")],
+                    badge="01 版型实拍",
                     line="upper",
                     evidence="上身版型",
                 ),
@@ -782,15 +790,57 @@ def test_normalize_caption_positions_locks_lower_and_ass_y_1110():
     out_explicit = normalize_caption_positions(make_cut(), "把字幕移到上方")
     assert out_explicit.scenes[0].line == "upper"
 
-    # ASS lower caption renders centered at (360, 1110), and editorial_card lower at (360, 1068)
-    ass_normal = build_scene_ass(out.scenes[0], "Microsoft YaHei", duration_ms=3000, tag_anchors=[])
+    # ASS lower caption renders inside Douyin e-commerce safe zone (360, 932), editorial_card at (360, 918)
+    ass_normal = build_scene_ass(out.scenes[0], "Microsoft YaHei", duration_ms=3000, tag_anchors=[], preview_at_ms=0)
     assert ass_normal is not None
-    assert r"\an2\pos(360,1110)" in ass_normal
+    assert rf"\an2\pos(360,{DOUYIN_SAFE_BOTTOM})" in ass_normal
+    # Top-left badge clears left 20:9 centerCrop and top Douyin chrome
+    assert rf"\an7\pos({DOUYIN_SAFE_LEFT + 4},{DOUYIN_SAFE_TOP + 4})" in ass_normal
 
     editorial = out.scenes[0].model_copy(update={"layout": "editorial_card", "editorial_title": "版型对比"})
-    ass_editorial = build_scene_ass(editorial, "Microsoft YaHei", duration_ms=3000, tag_anchors=[])
+    ass_editorial = build_scene_ass(editorial, "Microsoft YaHei", duration_ms=3000, tag_anchors=[], preview_at_ms=0)
     assert ass_editorial is not None
-    assert r"\an2\pos(360,1068)" in ass_editorial
+    assert r"\an2\pos(360,918)" in ass_editorial
+
+    # Verify split_2 / split_3 / editorial_card / pip stay inside horizontal [DOUYIN_SAFE_LEFT, DOUYIN_SAFE_RIGHT]
+    renderer = Renderer.__new__(Renderer)
+    renderer.assets = {}
+    renderer._dim_cache = {}
+    renderer._source_dims = lambda _shot: (720, 1280)
+    renderer.source = lambda shot: ["-ss", "0", "-i", f"src_{shot.source}.mp4"]
+    renderer.window = lambda shot: (shot.start, shot.start + 3000)
+
+    split2 = Scene(
+        voice=None,
+        duration=2000,
+        layout="split_2",
+        panels=[Shot(source=0, start=0, tag="正面上身"), Shot(source=0, start=1000, tag="侧身轮廓")],
+        evidence="split2",
+    )
+    _, _, anchors2 = renderer._compose_scene_graph(split2, n_frames=60)
+    assert len(anchors2) == 2
+    for kind, lx, ty, bw, bh, _ in anchors2:
+        assert kind == "header_bar"
+        assert lx >= DOUYIN_SAFE_LEFT and lx + bw <= DOUYIN_SAFE_RIGHT
+        assert ty >= DOUYIN_SAFE_TOP + 60
+
+    split3 = Scene(
+        voice=None,
+        duration=2000,
+        layout="split_3",
+        panels=[
+            Shot(source=0, start=0, tag="白色"),
+            Shot(source=0, start=500, tag="黑色"),
+            Shot(source=0, start=1000, tag="灰色"),
+        ],
+        evidence="split3",
+    )
+    _, _, anchors3 = renderer._compose_scene_graph(split3, n_frames=60)
+    assert len(anchors3) == 3
+    for kind, lx, ty, bw, bh, _ in anchors3:
+        assert kind == "header_bar"
+        assert lx >= DOUYIN_SAFE_LEFT and lx + bw <= DOUYIN_SAFE_RIGHT
+        assert ty >= DOUYIN_SAFE_TOP + 60
 
 
 def test_ai_cover_backdrop_sharp_frame_cache_and_fallback(tmp_path, monkeypatch):

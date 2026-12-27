@@ -13,6 +13,10 @@ from uuid import uuid4
 
 from ..media.processing import MediaError, run_process
 from .ass_layout import (
+    DOUYIN_SAFE_BOTTOM,
+    DOUYIN_SAFE_LEFT,
+    DOUYIN_SAFE_RIGHT,
+    DOUYIN_SAFE_TOP,
     build_cover_ass as _build_cover_ass,
     build_scene_ass as _build_scene_ass,
     ensure_renderable_glyphs as _ensure_renderable_glyphs,
@@ -33,7 +37,7 @@ from .resources import (
 
 # Leave room for cover, reference stills and context in the JSON request.
 REVIEW_URI_LIMIT = 8_000_000
-RENDER_ENGINE_VERSION = "finecut-render-v2.3"
+RENDER_ENGINE_VERSION = "finecut-render-v2.4"
 
 # Report cumulative decoded sample energy. Missing statistics fail closed.
 LEVEL_FILTER = "astats=metadata=1:reset=0,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-"
@@ -680,7 +684,7 @@ class Renderer:
                         )
                     )
                     if active_shot.tag:
-                        tag_anchors.append((360, 148, 300, active_shot.tag))
+                        tag_anchors.append((360, 232 if scene.badge else 174, 280, active_shot.tag))
                 else:
                     # Compute exact integer frame slices summing to n_frames.
                     edges = [0]
@@ -703,7 +707,7 @@ class Renderer:
                         filters.append(f"[{lbl}_f]trim=end_frame={sl_frames},setpts=PTS-STARTPTS[{lbl}]")
                         concat_refs.append(f"[{lbl}]")
                         if sh.tag:
-                            tag_anchors.append((360, 148, 300, sh.tag, s_ms, e_ms))
+                            tag_anchors.append((360, 232 if scene.badge else 174, 280, sh.tag, s_ms, e_ms))
                     filters.append("".join(concat_refs) + f"concat=n={len(concat_refs)}:v=1:a=0[base]")
             else:
                 shot = scene.panels[0]
@@ -724,23 +728,23 @@ class Renderer:
                         )
                     )
                 if shot.tag:
-                    tag_anchors.append((360, 148, 300, shot.tag))
+                    tag_anchors.append((360, 232 if scene.badge else 174, 280, shot.tag))
 
         elif effective_layout in ("split_2", "split_3"):
             count = len(scene.panels)
             has_any_tag = any(bool(s.tag) for s in scene.panels)
             if count == 2:
-                panel_w, panel_h = 338, 680  # ~1:2 framing preserves ~88% of 9:16 width
-                xs = [16, 366]
-                bar_h = 64
-                bar_y = 202
-                card_y = (bar_y + bar_h) if has_any_tag else 240
+                panel_w, panel_h = 284, 568  # 1:2 framing inside Douyin 20:9 safe zone [68, 652]
+                xs = [DOUYIN_SAFE_LEFT, 368]
+                bar_h = 54
+                bar_y = 230
+                card_y = (bar_y + bar_h) if has_any_tag else 258
             else:
-                panel_w, panel_h = 226, 560  # preserves ~72% of 9:16 width across 3 panels
-                xs = [12, 246, 480]
-                bar_h = 56
-                bar_y = 278
-                card_y = (bar_y + bar_h) if has_any_tag else 310
+                panel_w, panel_h = 188, 496  # 3 panels strictly inside Douyin 20:9 safe zone [68, 652]
+                xs = [DOUYIN_SAFE_LEFT, 266, 464]
+                bar_h = 48
+                bar_y = 266
+                card_y = (bar_y + bar_h) if has_any_tag else 292
 
             for i, shot in enumerate(scene.panels):
                 src_shot = self._shifted_shot(shot, preview_at_ms) if is_preview else shot
@@ -785,24 +789,22 @@ class Renderer:
 
         elif effective_layout == "editorial_card":
             count = len(scene.panels)
-            card_top = 260
-            card_h = 820
-            margin_x = 24
-            gap = 12
+            card_top = 308
+            card_h = 620
             if count == 1:
-                widths = [672]
-                xs = [24]
+                widths = [DOUYIN_SAFE_RIGHT - DOUYIN_SAFE_LEFT]
+                xs = [DOUYIN_SAFE_LEFT]
             elif count == 2:
-                widths = [330, 330]
-                xs = [24, 366]
+                widths = [286, 286]
+                xs = [DOUYIN_SAFE_LEFT, 366]
             else:
-                widths = [216, 216, 216]
-                xs = [24, 252, 480]
+                widths = [188, 188, 188]
+                xs = [DOUYIN_SAFE_LEFT, 266, 464]
 
             # Warm ivory editorial canvas as input 0.
             dur_arg = 1.0 if is_preview else max(0.5, n_frames / 30.0 + 0.5)
             args.extend(["-f", "lavfi", "-i", f"color=c=0xF5F3EF:s=720x1280:r=30:d={dur_arg:.3f}"])
-            canvas_boxes = ["drawbox=x=36:y=244:w=648:h=2:color=0xDDD7CE:t=fill"]
+            canvas_boxes = [f"drawbox=x={DOUYIN_SAFE_LEFT + 8}:y=296:w={DOUYIN_SAFE_RIGHT - DOUYIN_SAFE_LEFT - 16}:h=2:color=0xDDD7CE:t=fill"]
             for px, pw in zip(xs, widths):
                 # Subtle soft card border behind each panel.
                 canvas_boxes.append(
@@ -829,7 +831,7 @@ class Renderer:
                 filters.append(f"[{cur_bg}][{p_lbl}]overlay=x={px}:y={card_top}:shortest=1[{nxt_bg}]")
                 cur_bg = nxt_bg
                 if shot.tag:
-                    tag_anchors.append((px + pw // 2, card_top + 18, pw - 20, shot.tag))
+                    tag_anchors.append((px + pw // 2, card_top + 16, pw - 16, shot.tag))
 
         elif effective_layout == "pip":
             main_shot, inset_shot = scene.panels[0], scene.panels[1]
@@ -838,12 +840,12 @@ class Renderer:
             args.extend(self.source(src_main))
             args.extend(self.source(src_inset))
 
-            pip_w, pip_h = 272, 436  # ~37.8% width x ~34.1% height (even dims)
+            pip_w, pip_h = 236, 376  # ~32.8% width x ~29.4% height inside Douyin safe zone
             border = 4
             framed_w = pip_w + border * 2
             framed_h = pip_h + border * 2
-            pip_x = 720 - framed_w - 24
-            pip_y = (1280 - framed_h - 244) if scene.line == "upper" else 156
+            pip_x = DOUYIN_SAFE_RIGHT - framed_w - 8  # x=400..644 (76px from right edge)
+            pip_y = (DOUYIN_SAFE_BOTTOM - framed_h - 12) if scene.line == "upper" else (DOUYIN_SAFE_TOP + 16)
 
             filters.extend(
                 self._shot_pipeline(
@@ -880,7 +882,7 @@ class Renderer:
             filters.append("[pip_in_rgba][pip_mask]alphamerge[pip_in]")
             filters.append(f"[pip_main][pip_in]overlay=x={pip_x}:y={pip_y}:shortest=1[base]")
             if main_shot.tag:
-                tag_anchors.append((180, 148, 280, main_shot.tag))
+                tag_anchors.append((220, 232 if scene.badge else 174, 240, main_shot.tag))
             if inset_shot.tag:
                 tag_anchors.append((pip_x + framed_w // 2, pip_y + 16, pip_w - 20, inset_shot.tag))
         else:

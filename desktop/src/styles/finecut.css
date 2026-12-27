@@ -2173,6 +2173,7 @@
 }
 
 .fc-media-box {
+  position: relative;
   width: min(100cqw, calc(100cqh * 9 / 16));
   max-width: 100%;
   max-height: 100%;
@@ -2181,6 +2182,113 @@
   justify-content: center;
   min-width: 0;
   min-height: 0;
+}
+
+/* Douyin 20:9 full-screen centerCrop + e-commerce UI safe-zone reference overlay (720x1280 proportions) */
+.fc-safezone-overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.fc-sz-crop-left,
+.fc-sz-crop-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9.44%;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(239 68 68 / 22%) 0 4px,
+    rgb(239 68 68 / 10%) 4px 8px
+  );
+}
+
+.fc-sz-crop-left {
+  left: 0;
+  border-right: 1px dashed rgb(248 113 113 / 82%);
+}
+
+.fc-sz-crop-right {
+  right: 0;
+  border-left: 1px dashed rgb(248 113 113 / 82%);
+}
+
+.fc-sz-top {
+  position: absolute;
+  top: 0;
+  left: 9.44%;
+  right: 9.44%;
+  height: 12.5%;
+  background: rgb(15 23 42 / 34%);
+  border-bottom: 1px dashed rgb(255 255 255 / 62%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+  color: rgb(255 255 255 / 88%);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 75%);
+}
+
+.fc-sz-right-ui {
+  position: absolute;
+  top: 40.6%;
+  bottom: 27.19%;
+  right: 9.44%;
+  width: 11.1%;
+  background: rgb(15 23 42 / 24%);
+  border-left: 1px dashed rgb(255 255 255 / 45%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  writing-mode: vertical-rl;
+  color: rgb(255 255 255 / 78%);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 75%);
+}
+
+.fc-sz-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 9.44%;
+  right: 9.44%;
+  height: 27.19%;
+  background: rgb(15 23 42 / 36%);
+  border-top: 1px dashed rgb(255 255 255 / 68%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 6px;
+  color: rgb(255 255 255 / 90%);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 75%);
+}
+
+.fc-sz-frame {
+  position: absolute;
+  left: 9.44%;
+  right: 9.44%;
+  top: 12.5%;
+  bottom: 27.19%;
+  border: 1px dashed rgb(52 211 153 / 88%);
+  box-sizing: border-box;
+}
+
+.fc-sz-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(16 185 129 / 82%);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
 }
 
 .fc-prepare-player {

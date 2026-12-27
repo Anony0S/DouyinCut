@@ -17,6 +17,17 @@ _BREAK_AFTER = set("，。！？、；：｜·,!? ")
 _CHAPTER_BADGE_RE = re.compile(r"^\s*(\d{1,2})\s*(?:[·.|、\-]\s*|\s+)(.+?)\s*$")
 BADGE_DISPLAY_MS = 3000
 
+CANVAS_W = 720
+CANVAS_H = 1280
+# Douyin 20:9 full-screen centerCrop + e-commerce UI safe zone on 720x1280 canvas:
+# - Left/Right 68px (~9.44% each side) protects against 19.5:9-20:9 horizontal centerCrop.
+# - Top 160px (12.5%) clears status bar + Douyin back/search/tab chrome.
+# - Bottom 348px (27.2%, y <= 932) clears author + copy + 🛒视频同款 card + progress bar.
+DOUYIN_SAFE_LEFT = 68
+DOUYIN_SAFE_RIGHT = CANVAS_W - DOUYIN_SAFE_LEFT
+DOUYIN_SAFE_TOP = 160
+DOUYIN_SAFE_BOTTOM = 932
+
 
 def ass_escape(text: str) -> str:
     if any(ch in LABEL_FORBIDDEN for ch in text):
@@ -146,8 +157,8 @@ def _ass_header(play_x: int, play_y: int, font_family: str) -> list[str]:
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Caption,{font_family},44,&H00FFFFFF,&H000000FF,&H00161616,&H78000000,"
-        "-1,0,0,0,100,100,1,0,1,3.2,1.8,2,48,48,170,1",
+        f"Style: Caption,{font_family},42,&H00FFFFFF,&H000000FF,&H00161616,&H78000000,"
+        "-1,0,0,0,100,100,1,0,1,3.2,1.8,2,84,84,348,1",
         f"Style: BadgeText,{font_family},25,&H00FFFFFF,&H000000FF,&H00101010,&H00000000,"
         "-1,0,0,0,100,100,0.8,0,1,1.0,0.5,4,0,0,0,1",
         f"Style: TagText,{font_family},22,&H00FFFFFF,&H000000FF,&H00101010,&H00000000,"
@@ -190,7 +201,7 @@ def _append_pill_events(
         eff_font = max(16, int(eff_font * (max_w - pad_x) / max(1.0, units * eff_font * 1.06)))
         pill_w = max_w
     pill_w = max(84, pill_w)
-    left_x = max(12, min(720 - pill_w - 12, center_x - pill_w // 2))
+    left_x = max(DOUYIN_SAFE_LEFT, min(DOUYIN_SAFE_RIGHT - pill_w, center_x - pill_w // 2))
     cx = left_x + pill_w // 2
     cy = top_y + height // 2
     rect = ass_rounded_rect(pill_w, height, height // 2)
@@ -280,8 +291,8 @@ def _append_header_bar_events(
     start_s = ass_time(start_ms)
     end_s = ass_time(end_ms)
     units = _visual_units(plain)
-    base_fs = 36 if bar_w >= 300 else 30
-    pad_x = 24
+    base_fs = 32 if bar_w >= 250 else 26
+    pad_x = 18
     eff_font = base_fs
     est_w = units * eff_font * 1.04 + pad_x
     if est_w > bar_w:
@@ -350,15 +361,21 @@ def build_scene_ass(
     if has_editorial and scene.editorial_title:
         title_text = scene.editorial_title
         plain_units = _visual_units(strip_emphasis(title_text))
-        title_fs = 44 if plain_units <= 12 else (38 if plain_units <= 16 else 32)
+        if scene.badge:
+            title_fs = 34 if plain_units <= 11 else (30 if plain_units <= 15 else 26)
+        else:
+            title_fs = 40 if plain_units <= 11 else (34 if plain_units <= 15 else 28)
         formatted, line_cnt = format_ass_wrapped(
             title_text,
-            max_units=13.0,
+            max_units=11.0,
             max_lines=2,
             base_color="&H0022201E&",
             accent_color="&H002D6DC8&",
         )
-        cy = 158 if line_cnt == 1 else 150
+        if scene.badge:
+            cy = 252 if line_cnt == 1 else 248
+        else:
+            cy = 232 if line_cnt == 1 else 228
         if animate:
             in_ms = min(220, max(110, duration_ms // 5))
             out_ms = min(120, max(60, duration_ms // 8))
@@ -423,21 +440,24 @@ def build_scene_ass(
         chapter_num, chapter_title = split_chapter_badge(scene.badge)
         plain_title = strip_emphasis(chapter_title)
         title_units = _visual_units(plain_title)
-        badge_fs = 35 if title_units <= 6 else (31 if title_units <= 9 else 26)
-        card_h = 64
-        radius = 14
-        bx, by = 30, 116
+        badge_fs = 32 if title_units <= 6 else (28 if title_units <= 9 else 24)
+        card_h = 56
+        radius = 12
+        bx, by = DOUYIN_SAFE_LEFT + 4, DOUYIN_SAFE_TOP + 4
         if scene.layout == "editorial_card":
-            by = 48
+            by = DOUYIN_SAFE_TOP - 2
+            card_h = 48
+            badge_fs = min(badge_fs, 28)
         elif scene.layout in ("split_2", "split_3"):
-            by = 74
+            by = DOUYIN_SAFE_TOP + 2
+            card_h = 54
 
-        num_w = 62 if chapter_num else 10
-        pad_left = 18 if chapter_num else 16
-        pad_right = 22
+        num_w = 56 if chapter_num else 10
+        pad_left = 16 if chapter_num else 14
+        pad_right = 20
         # ASS Fontsize is total line height; CJK glyph advance in YaHei/Noto is ~0.82 * fs.
         text_w = int(round(title_units * badge_fs * 0.84 + max(0, len(plain_title) - 1) * 1.4))
-        card_w = max(num_w + 96, min(520, num_w + pad_left + text_w + pad_right))
+        card_w = max(num_w + 88, min(DOUYIN_SAFE_RIGHT - bx, num_w + pad_left + text_w + pad_right))
 
         card_path = ass_rounded_rect(card_w, card_h, radius)
         accent_path = ass_left_rounded_rect(num_w, card_h, radius)
@@ -490,13 +510,14 @@ def build_scene_ass(
             f"{{\\an7{accent_pos}\\1c&H3CB7F6&\\1a&H00&\\bord0\\shad0\\p1}}{accent_path}{{\\p0}}"
         )
         if chapter_num:
+            num_fs = 26 if card_h <= 50 else 29
             lines.append(
                 f"Dialogue: 12,{badge_start},{badge_end},BadgeText,,0,0,0,,"
-                f"{{\\an5{num_pos}\\fs32\\b1\\fsp1.0\\c&H17191C&\\bord0\\shad0}}{ass_escape(chapter_num)}"
+                f"{{\\an5{num_pos}\\fs{num_fs}\\b1\\fsp1.0\\c&H17191C&\\bord0\\shad0}}{ass_escape(chapter_num)}"
             )
         formatted_badge, _ = format_ass_wrapped(
             chapter_title,
-            max_units=16.0,
+            max_units=14.0,
             max_lines=1,
             base_color="&H0017191C&",
             accent_color="&H00175AC8&",
@@ -509,15 +530,15 @@ def build_scene_ass(
     # 4. Timed captions with *keyword* warm-gold emphasis, Douyin safe-zone positioning & crisp micro-pop.
     if captions:
         pos_map = {
-            "upper": (8, 360, 192),
-            "middle": (5, 360, 620),
-            "lower": (2, 360, 1110),
+            "upper": (8, 360, 236),
+            "middle": (5, 360, 560),
+            "lower": (2, 360, DOUYIN_SAFE_BOTTOM),
         }
         an, px, py = pos_map[scene.line]
         if scene.layout == "editorial_card" and scene.line == "lower":
-            py = 1068
+            py = 918
         elif scene.layout == "editorial_card" and scene.line == "upper":
-            py = 285
+            py = 330
 
         for idx, cap in enumerate(captions):
             c_start = max(0, cap.start_ms)
@@ -550,10 +571,10 @@ def build_scene_ass(
                     cap_anim = ""
 
             plain_units = _visual_units(strip_emphasis(cap.text))
-            cap_fs = 44 if plain_units <= 12 else (40 if plain_units <= 22 else 36)
+            cap_fs = 42 if plain_units <= 10 else (38 if plain_units <= 20 else 34)
             formatted_cap, _ = format_ass_wrapped(
                 cap.text,
-                max_units=11.5,
+                max_units=11.0,
                 max_lines=3,
                 base_color="&H00FFFFFF&",
                 accent_color="&H0048D6FF&",

@@ -133,3 +133,8 @@
 
 - 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.34.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.35.0.json.sig`、`DouyinCut-0.35.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 243 个程序文件的逐段字节哈希；对照 v0.34.0 清单需更新 61 项（33,667,769 字节，约 32.1 MiB）、清理 40 项旧前端哈希产物。
 - 本次自 v0.34.0 起后端与原生 Rust 代码无业务变更；构建前通过前端 `vue-tsc` + `vite build`、`check:ui-migration`（153 文件 0 遗留）以及全部 27 项前端自动化与真实浏览器对比度 / 缩略图布局验证脚本，并在开发版 Tauri 桌面端由用户实机验证大小屏切换、直播间栏展开收起、添加弹窗、片段下拉菜单与粗剪参数区。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启。
+
+#### 2026-12-28 v0.36.0 签名构建与附件核验
+
+- 完成 `-SignedRelease -SkipTests:$false` 构建并通过冻结会话、随包媒体及 OSS 子进程验证。沿用与 v0.35.0 相同的 Ed25519 公钥，核验 `DouyinCut-0.36.0.json.sig`、`DouyinCut-0.36.0-setup.exe.sha256.sig`、安装包 SHA-256 及 `.pack` 内全部 243 个程序文件的逐段字节哈希；对照 v0.35.0 清单需更新 55 项（33,802,301 字节，约 32.2 MiB）、清理 40 项旧前端哈希产物。
+- 构建前通过 56 项原生 Rust 单元测试（含通知协议跳转、周期更新检查、下载速率采样及就绪提醒去重）、涉及本次变更的 8 个后端测试模块（`test_live_batch_import`、`test_live_cross_session_merge`、`test_live_monitoring`、`test_live_product_periods_media`、`test_product_clip_encoding`、`test_finecut_agent_v2`、`test_notifications`、`test_roughcut`，181 项中 169 项通过、12 项环境跳过），以及前端 `vue-tsc` + `vite build`、`check:ui-migration`（155 文件 0 遗留）和 12 项核心前端校验脚本（`verify-updates`、`verify-activity`、`verify-exit-guards`、`verify-routing`、`verify-job-pagination`、`verify-finecut`、`verify-roughcut`、`verify-publish-assistant`、`verify-live-batch-import`、`verify-live-recording-timeline`、`verify-product-platform`、`verify-delete-confirmation-wiring`）。未在本次发布中重跑独立隔离安装器覆盖用例，未验证真实客户端在线更新重启及真实 Windows 通知中心点击唤醒效果。
